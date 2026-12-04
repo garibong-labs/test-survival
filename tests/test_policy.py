@@ -158,6 +158,39 @@ def test_pre_framework_rejects_incomplete_raw_grid(baseline):
         Baseline(exp,config)
 
 
+def test_baseline_measured_under_the_cumulative_rule_is_refused(baseline):
+    exp,config,root = baseline
+    Baseline(exp,config)
+    curves = read_csv(root/'results/survival.csv')
+    old = [{k:v for k,v in r.items() if not k.endswith(('_broken','_recovered','_never_failed'))} for r in curves]
+    write_csv(root/'results/survival.csv',old,list(old[0]))
+    with pytest.raises(ConfigError,match='Baseline was measured under the removed cumulative survival rule.*b1174d6'):
+        Baseline(exp,config)
+
+
+def test_baseline_with_survival_measured_again_but_old_coverage_is_refused(baseline):
+    """`--until survive` on an old baseline writes the new survival columns and
+    leaves the coverage of the removed rule on disk."""
+    from test_survival.config import load, stage_hash
+    exp,config,root = baseline
+    # Coverage written by the removed rule holds no passing-only column.
+    row = {'index':'1','sha':'s','scope_executable':'1','scope_dev-scope_covered':'1','scope_dev-scope_percent':'100.0'}
+    write_csv(root/'results/changed-lines.csv',[row],list(row))
+    with pytest.raises(ConfigError,match='Baseline coverage was measured under the removed cumulative survival rule.*b1174d6'):
+        Baseline(exp,config)
+    write_csv(root/'results/changed-lines.csv',[{**row,'scope_dev-scope_covered_passing':'1'}],[*row,'scope_dev-scope_covered_passing'])
+    Baseline(exp,config)
+    # A framework baseline also records whether its cover stage is current.
+    (root/'experiment.yaml').write_text((root.parent/'baseline.yaml').read_text())
+    current = stage_hash(load(root),'cover')
+    for state in (dict(status='completed',config_hash='stale'),dict(status='running',config_hash=current)):
+        write_json(root/'state/cover.json',state)
+        with pytest.raises(ConfigError,match='Baseline coverage is not current'):
+            Baseline(exp,config)
+    write_json(root/'state/cover.json',dict(status='completed',config_hash=current))
+    Baseline(exp,config)
+
+
 def test_baseline_write_and_symlink_guard(baseline):
     exp,config,root = baseline
     with pytest.raises(ConfigError,match='read-only'):

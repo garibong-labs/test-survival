@@ -155,15 +155,17 @@ class Measurements:
             row = old.get(k)
             if row and usable_lines(row) and self.valid_origin(row, universe=prior_universe) and not self.stale_carry(row):
                 kept[k] = row
+            elif row and row.get('selection_action') != 'carried':
+                # The method was executed at this index. That verdict outranks a
+                # carry from an earlier index: only its coverage is repaired.
+                requested.append(t)
+                verdicts[k] = {n:row[n] for n in ('state', 'message', 'flaky') if n in row}
             elif self.selector and index and not self.selector.decision(self.history.get(k), index, sha, context):
                 kept[k] = carry(self.history[k])
             else:
                 # Includes every method whose most recent execution did not pass.
-                requested.append(t)
-                # A coverage repair keeps the verdict of the execution it repairs.
                 # A carry the selector no longer accepts is not a verdict of this index.
-                if row and row.get('selection_action') != 'carried':
-                    verdicts[k] = {n:row[n] for n in ('state', 'message', 'flaky') if n in row}
+                requested.append(t)
         if not self.unique and self.imported:
             # All roots are imported; local children need projections only.
             # Reuse their parent's universe without starting a Java session.

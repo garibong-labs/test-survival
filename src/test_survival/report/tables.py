@@ -1,7 +1,7 @@
 from ..denominators import denominator_counts, control_excluded
 from ..config import group_names,group_labels
 """Report tables retain the reference's ordering, punctuation, and rounding."""
-from collections import Counter
+from collections import Counter, defaultdict
 from statistics import median
 from ..io import result_exists, read_csv,read_json,atomic_text,write_json
 from ..panel import notify
@@ -24,14 +24,19 @@ def build(exp,config):
     atomic_text(exp/'results/table1-survival-by-event.md','\n'.join(lines)+'\n')
     notify(exp)
     lines=['# Table 2. Breaking and recovering commits','','Broken: methods that passed at the previous evaluated commit and do not pass here, with their failure kinds. Recovered: methods that did not pass at the previous evaluated commit and pass here.','','| Index | '+' | '.join(labels[g]+' '+kind for g in groups for kind in ('broken','recovered'))+' |','|---:|'+'---|---:|'*len(groups)]
-    for index in sorted({int(r['index']) for r in changes}):
+    # One pass: a method can break and recover many times over the range.
+    broke=defaultdict(Counter);recovered=Counter()
+    for r in changes:
+        slot=(int(r['index']),r['group'])
+        if r['change']=='broke':broke[slot][r['state']]+=1
+        else:recovered[slot]+=1
+    for index in sorted({i for i,_ in [*broke,*recovered]}):
         cells=[]
         for g in groups:
-            subset=[r for r in changes if int(r['index'])==index and r['group']==g]
-            kinds=Counter(r['state'] for r in subset if r['change']=='broke')
+            kinds=broke[index,g]
             broken=sum(kinds.values())
             cells.append(str(broken)+(' ('+', '.join(f'{k}: {v}' for k,v in sorted(kinds.items()))+')' if broken else ''))
-            cells.append(str(len(subset)-broken))
+            cells.append(str(recovered[index,g]))
         lines.append('| '+str(index)+' | '+' | '.join(cells)+' |')
     atomic_text(exp/'results/table2-breaking-commits.md','\n'.join(lines)+'\n')
     notify(exp)
@@ -42,13 +47,13 @@ def build(exp,config):
             if key.endswith(('_covered','_covered_passing','_executable','_broken')) and row[key]!='':row[key]=int(row[key])
     coverage=read_json(exp/'results/coverage-consistency.json')
     lines=['# Table 3. Changed-line coverage','','Coverage is the union over every group method executed at the index, passing or failing. "Passing only" restricts the union to methods passing at the index. Changed-line coordinates are the post-image added/modified lines. Build failures and missing coverage remain unavailable.','']
-    totals={};passing_totals={}
+    totals={};passing_totals={};broken_totals={}
     for category in ['all','scope','other']:
         lines += ['## '+category.capitalize()+' files','','| Index | Subject | Executable lines | '+' | '.join(labels[g]+' covered' for g in groups)+' | '+' | '.join(labels[g]+' passing only' for g in groups)+' | '+' | '.join(labels[g]+' broken' for g in groups)+' |','|---:|---|---:|'+'---:|'*(3*len(groups))]
         if scope_only and category != 'scope':
             lines.append('Unavailable: batch execution measures scope files only.')
             totals[category] = dict(executable=None, **{g:None for g in groups})
-            passing_totals[category] = {g:None for g in groups}
+            passing_totals[category] = {g:None for g in groups}; broken_totals[category] = {g:None for g in groups}
             continue
         visible=[r for r in rows if r[category+'_executable'] not in ['',0]]
         for row in visible:
@@ -63,9 +68,9 @@ def build(exp,config):
         broken={g:sum(r[g+'_broken'] for r in common) for g in groups}
         # Legacy execution holds no per-method lines: its passing-only values are unavailable.
         passing={g:sum(r[category+'_'+g+'_covered_passing'] for r in common) if all(r.get(category+'_'+g+'_covered_passing','')!='' for r in common) else None for g in groups}
-        totals[category]=dict(executable=n,**covered,methods_broken_in_listed_commits=broken)
+        totals[category]=dict(executable=n,**covered)
         # Kept apart from the per-group counts above, whose keys are group names.
-        passing_totals[category]=passing
+        passing_totals[category]=passing;broken_totals[category]=broken
         lines.append('| Total | Common measured commits | '+str(n)+' | '+' | '.join(pct(covered[g],n) for g in groups)+' | '+' | '.join(pct(passing[g],n) if passing[g] is not None else 'unavailable' for g in groups)+' | '+' | '.join(str(broken[g]) for g in groups)+' |')
         lines.append('')
     lines.append(f'Production-change commits: {len(rows)}. Commits with zero executable changed lines: {coverage["zero_executable_change_commits"]}. Commits without an executable-line measurement: {coverage["unavailable_commits"]}.')
@@ -98,7 +103,7 @@ def build(exp,config):
         lines.append('| '+file+' | '+str(len(keys))+' | '+' | '.join(pct(covered[g],len(keys)) if covered[g] is not None else 'unavailable' for g in groups)+' |')
     atomic_text(exp/'results/coverage-t.md','\n'.join(lines)+'\n')
     notify(exp)
-    coverage.update(totals=totals,totals_passing_only=passing_totals,baseline=baseline);write_json(exp/'results/coverage-consistency.json',coverage)
+    coverage.update(totals=totals,totals_passing_only=passing_totals,totals_broken_in_listed_commits=broken_totals,baseline=baseline);write_json(exp/'results/coverage-consistency.json',coverage)
     outcomes(exp,groups,labels,counts)
     per_test_table(exp,config,groups,labels)
 

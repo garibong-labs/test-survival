@@ -805,6 +805,72 @@ def test_policy_resume_does_not_keep_the_verdict_of_a_rejected_carry(tmp_path):
         assert (row['state'],row.get('remeasured_state'),row['selection_action'])==('fail',None,'executed')
 
 
+def test_policy_resume_keeps_an_execution_recorded_at_the_same_index(tmp_path):
+    """The saved row of index 3 is an execution that failed. On resume the pass
+    of index 2 is carriable, but it does not replace that execution."""
+    from test_survival.policy.affected import Decisions
+    from test_survival.policy.segments import key, segment
+    from test_policy import test_test
+    passing=test_test('passing'); flipping=test_test('flipping'); s=segment(2,1,[passing,flipping],[])
+    b=SimpleNamespace(exp=tmp_path,by_index={i:{'sha':str(i)} for i in range(1,4)})
+    runs=SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
+    context=observation()['dependency_record']['context']
+    consumers=[('reset','g',s)]
+    def decisions(calls):
+        d=Decisions(b,runs)
+        d.selector=SimpleNamespace(context=lambda *a:context,decision=lambda prior,*a,**kw:None if prior else 'missing observation')
+        def physical(index,wanted,context):
+            calls.append((index,sorted(t['method'] for t in wanted.values())))
+            return {k:executed({**t,**observation(),'state':'fail' if (index,t['method'])==(3,'flipping') else 'pass'},index,str(index),context)
+                    for k,t in wanted.items()}
+        d.physical=physical
+        return d
+    first=decisions([])
+    first.measure(1,consumers,boundary=True)
+    for index in (2,3):
+        first.history.pop(('reset','g',2,key(flipping)))  # as if a changed dependency selected it
+        first.measure(index,consumers)
+    calls=[]; resumed=decisions(calls)
+    resumed.measure(1,consumers,boundary=True)
+    rows={index:{r['method']:r for r in resumed.measure(index,consumers)['reset','g']} for index in (2,3)}
+    assert calls==[(1,['flipping','passing']),(2,['flipping']),(3,['flipping'])]
+    assert [(rows[i]['flipping']['state'],rows[i]['flipping']['selection_action']) for i in (2,3)]==[('pass','executed'),('fail','executed')]
+    assert rows[3]['passing']['selection_action']=='carried'
+
+
+def test_baseline_coverage_repair_keeps_an_execution_recorded_at_the_same_index(tmp_path, monkeypatch):
+    """`a` was executed at 4 (pass) and at 6 (fail), both without usable lines.
+    Repairing 4 makes its pass carriable, but 6 holds its own execution: its
+    verdict stays and only its lines are measured again."""
+    from test_batch_baseline import fixture, setup_worker
+    from test_survival.stages import control, survive
+    from test_survival.adapters.java_maven import JavaMavenAdapter
+    config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=1
+    jobs=[];setup_worker(monkeypatch,jobs)
+    worker=JavaMavenAdapter.worker
+    first=[True]
+    def instrumented(self,job):
+        raw=worker(self,job)
+        for t in raw['methods']:
+            slot=(job['index'],t['method'])
+            t['state']='fail' if slot==(6,'a') else 'pass'
+            lineless=first[0] and slot in ((4,'a'),(6,'a'))
+            if lineless: t.pop('lines')
+            # A launch without coverage records no bounded dependencies.
+            t['dependency_record']=dict(version=4,selection='affected',unbounded=lineless,files=['src/main/java/A.java'],
+                                        **({'reason':'missing execution'} if lineless else {}))
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
+    monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
+    monkeypatch.setattr(Selector,'interval',lambda self,old,new:(['src/main/java/A.java'] if new=='4' else [],False))
+    control.run(tmp_path,config);survive.run(tmp_path,config)
+    row=lambda index:{t['method']:t for t in read_json(tmp_path/f'results/raw/{index}-dev.json')['methods']}['a']
+    assert [(row(i)['state'],row(i)['selection_action'],'lines' in row(i)) for i in (4,6)]==[('pass','executed',False),('fail','executed',False)]
+    first[0]=False; jobs.clear(); survive.run(tmp_path,config)
+    assert {j['index']:sorted(t['method'] for t in j['methods']) for j in jobs}=={4:['a'],6:['a']}
+    assert [(row(i)['state'],row(i)['selection_action'],'lines' in row(i)) for i in (4,6)]==[('pass','executed',True),('fail','executed',True)]
+
+
 @pytest.mark.parametrize('still_failing',[False,True])
 def test_baseline_resume_measures_again_a_pass_carried_over_a_recorded_failure(tmp_path, monkeypatch, still_failing):
     """A saved record that carries a pass across a later failure is not reused:

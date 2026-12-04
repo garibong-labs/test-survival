@@ -352,7 +352,7 @@ def survive(b, plan, pools, step):
                           window_digests,members=members())
             prefetched_until = end
         before_evaluation = members()
-        regenerated = set()
+        regenerated = set(); entered = []; boundary_rows = []
         for p, policy in policies.items():
             stats = {}
             for g in b.groups:
@@ -374,13 +374,10 @@ def survive(b, plan, pools, step):
                 for g in triggered:
                     # Fill keeps the members passing at this commit and replaces the others.
                     s = regenerate(current[p][g],passing[p][g],pools[(g,index)],action=policy['action'],developer=g in b.dev,seed=b.options['fill_seed'],index=index)
-                    current[p][g] = s; segments[p][g].append(s); passing[p][g] = {key(t) for t in s['tests']}
+                    current[p][g] = s; segments[p][g].append(s); entered.append((p,g))
                     regenerated.update(execution_id(t) for t in s['tests'])
-                    _, _, _, stats[g] = evaluate(s,passing[p][g],[],evaluated=False)
-                # Non-triggered groups do not report their changes a second time on the regeneration row.
-                for g in b.groups:
-                    stats[g]['broken'] = stats[g]['recovered'] = 0
-                row_for(commit,p,'regenerate',stats)
+                # The regeneration row follows the boundary measurement below.
+                boundary_rows.append((p,stats))
         if regenerated:
             # Every policy has evaluated this commit, so the new compositions are
             # executed once, in one batch across policies and sources, for the
@@ -391,10 +388,23 @@ def survive(b, plan, pools, step):
             runs.run_index(index,sorted(regenerated),members=before_evaluation|members(),label='regenerate',evaluated=before_evaluation)
             for digest in sorted(regenerated):
                 runs.get(index,digest)  # inventory check of the record just written
-            for p in policies:
-                for g,s in current[p].items():
-                    if s['start'] != index: continue
-                    selection_at[p].record(index,g,assemble(s['tests'], {h:runs.get(index,h) for h in {execution_id(t) for t in s['tests']}}))
+        observed = {}
+        for p,g in entered:
+            s = current[p][g]
+            observed[p,g] = assemble(s['tests'], {h:runs.get(index,h) for h in {execution_id(t) for t in s['tests']}})
+            selection_at[p].record(index,g,observed[p,g])
+        for p,stats in boundary_rows:
+            for g in b.groups:
+                if (p,g) in observed:
+                    # A new segment starts from its members' verdicts at the
+                    # regeneration commit, not from an assumed pass.
+                    s = current[p][g]
+                    passing[p][g] = {r['id'] for r in observed[p,g] if r['state'] == 'pass'}
+                    _, _, _, stats[g] = evaluate(s,passing[p][g],[],evaluated=False)
+                # A segment's first row reports no change; other groups do not
+                # report their changes a second time.
+                stats[g]['broken'] = stats[g]['recovered'] = 0
+            row_for(commit,p,'regenerate',stats)
         release_checkout(b.exp, b.execution_config, index)
     for p in policies:
         directory = b.exp/'results/policy'/p

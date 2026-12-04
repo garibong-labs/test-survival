@@ -408,7 +408,12 @@ def status(exp, config, *, display=None):
         from .io import read_csv
         records = read_csv(survival)
         if records:
-            rows.append('Passing at the last index: ' + ', '.join(f'{k[:-6]}={v}' for k, v in records[-1].items() if k.endswith('_alive')))
+            # The file of the removed cumulative rule has no `<group>_broken` column;
+            # its count is not the number passing at that index.
+            cumulative = not any(k.endswith('_broken') for k in records[-1])
+            rows.append(('Never failed up to the last index (cumulative rule, not measured by this tool): ' if cumulative
+                         else 'Passing at the last index: ')
+                        + ', '.join(f'{k[:-6]}={v}' for k, v in records[-1].items() if k.endswith('_alive')))
     path = exp / 'state/log.txt'
     if path.exists():
         lines = path.read_text().splitlines()

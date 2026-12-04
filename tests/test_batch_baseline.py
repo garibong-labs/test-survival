@@ -372,6 +372,18 @@ def test_batch_control_progress_requires_reusable_measurement(tmp_path, monkeypa
     assert len(completed) == total == 4
 
 
+
+def test_status_labels_counts_of_the_removed_cumulative_rule(tmp_path):
+    from test_survival.io import write_csv
+    from test_survival.pipeline import status
+    config = validate(dict(name='old', anchor='t', project={'repo':str(tmp_path)}))
+    write_csv(tmp_path/'results/survival.csv', [dict(index=0, dev_alive=3, dev_lost=0)], ['index','dev_alive','dev_lost'])
+    text = status(tmp_path, config)
+    assert 'cumulative rule' in text and 'dev=3' in text and 'Passing at the last index' not in text
+    write_csv(tmp_path/'results/survival.csv', [dict(index=0, dev_alive=3, dev_broken=0)], ['index','dev_alive','dev_broken'])
+    assert 'Passing at the last index: dev=3' in status(tmp_path, config)
+
+
 @pytest.mark.parametrize('checkpoint', ['fresh', 'prepared', 'scoped'])
 def test_batch_status_before_screening(tmp_path, monkeypatch, capsys, checkpoint):
     import yaml

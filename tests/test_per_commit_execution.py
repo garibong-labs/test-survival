@@ -227,6 +227,29 @@ def test_policy_judges_every_segment_member_at_every_evaluated_commit(baseline, 
     assert not calls
 
 
+@pytest.mark.parametrize('selection', ['all','affected'])
+def test_new_segment_starts_from_its_members_verdicts_at_the_regeneration_commit(baseline, monkeypatch, selection):
+    # c fails at the regeneration commit (index 1) and passes from index 2 on.
+    states={(1,'c'):'fail'}
+    execute, exp, b, plan, tests, calls = policy_fixture(baseline, monkeypatch, states)
+    if selection=='affected':
+        from test_survival.policy import affected
+        b.execution_config['survival']['selection']='affected'
+        class Measured:
+            def __init__(self, b, runs): pass
+            def measure(self, index, consumers, *, boundary=False):
+                return {(p,g):[dict(t, id=key(t), state=states.get((index,t['id']), 'pass'), lines=[], selection_action='executed',
+                                    last_executed_index=index) for t in s['tests']] for p,g,s in consumers}
+        monkeypatch.setattr(affected, 'Decisions', Measured)
+        monkeypatch.setattr(affected, 'baseline_tests', lambda _: {'dev-scope':[]})
+    execute.survive(b,plan,{('dev-scope',1):tests},Steps(b,plan))
+    out=exp/'results/policy/policy'
+    rows=[r for r in read_csv(out/'survival.csv') if int(r['index'])>=1 and r['event']==('regenerate' if r['index']=='1' else 'evaluate')]
+    assert [(r['index'],r['dev-scope_alive'],r['dev-scope_broken'],r['dev-scope_recovered'],r['dev-scope_segment_denominator']) for r in rows]==[
+        ('1','2','0','0','3'), ('2','3','0','1','3'), ('3','3','0','0','3'), ('4','3','0','0','3')]
+    assert [(r['index'],r['id'],r['change']) for r in read_csv(out/'state-changes.csv')]==[('2','shared|A#c','recovered')]
+
+
 def test_policy_remeasures_a_cumulative_rule_marker(baseline, monkeypatch):
     execute, exp, b, plan, tests, calls = policy_fixture(baseline, monkeypatch, {(2,'a'):'fail'})
     step=Steps(b,plan)

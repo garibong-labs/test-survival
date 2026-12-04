@@ -1,6 +1,6 @@
 # Regeneration policies
 
-Policies run after a completed baseline; both legacy and batch baselines are accepted. Policy outputs use a separate
+Policies run after a completed baseline; both legacy and batch baselines are accepted. The baseline's survival and coverage must both come from the per-commit rule: a baseline whose `survival.csv` or `changed-lines.csv` has the columns of the removed cumulative rule, or whose cover stage is not completed for its current configuration, is refused. Policy outputs use a separate
 experiment directory from the read-only baseline. Add a `policies` section to a new experiment's
 `experiment.yaml` (the ordinary experiment settings are still required). Paths in
 `baseline` and `baseline_config` resolve relative to `project.repo`.
@@ -185,8 +185,11 @@ window the indices do not depend on one another, since every member is required
 at every index, so they are measured in parallel.
 
 Segment 1 imports baseline raw evidence. At a regeneration commit the old segment
-is evaluated first, then a second `regenerate` row opens the new segment. Reset
-uses the entire pool. Fill keeps the members passing at the trigger commit and
+is evaluated first, then a second `regenerate` row opens the new segment. That
+row counts the members of the new segment that pass at the regeneration commit,
+from their measurement there, and reports no `broken` or `recovered`; a member
+that does not pass there and passes at the next evaluated commit is a recovery.
+Reset uses the entire pool. Fill keeps the members passing at the trigger commit and
 replaces the others: a member that broke earlier and passes again at the trigger
 is kept, and a member that does not pass there is replaced. LLM fill replaces
 within a focal method (KTester) or target class (Ouédraogo), up to the number

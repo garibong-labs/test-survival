@@ -69,8 +69,9 @@ def aggregate(exp,config):
             if len(data) != len(rows): raise RuntimeError('Duplicate coverage lines')
             result[g] = data
             # Legacy execution has one coverage run per group and no per-method lines.
-            passing[g] = ({(r['file'],int(r['line'])) for r in rows if r['covered_passing']=='yes'}
-                          if not rows or 'covered_passing' in rows[0] else None)
+            # A map without lines names no columns; the execution mode then decides.
+            measured = 'covered_passing' in rows[0] if rows else config['survival'].get('execution') == 'batch'
+            passing[g] = {(r['file'],int(r['line'])) for r in rows if r['covered_passing']=='yes'} if measured else None
         return result, passing
 
     missing=[];identical=[];mismatches=[]

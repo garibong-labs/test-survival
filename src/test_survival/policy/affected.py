@@ -162,7 +162,11 @@ class Decisions:
             for t in s['tests']:
                 k = key(t)
                 prior = self.history.get((*slot,k))
-                if not boundary and not self.selector.decision(prior,index,sha,context,start=s['start']):
+                if saved_rows.get(k, {}).get('selection_action') == 'executed':
+                    # The member was executed at this index. That verdict outranks a
+                    # carry from an earlier index: only its coverage is repaired.
+                    wanted[k] = t
+                elif not boundary and not self.selector.decision(prior,index,sha,context,start=s['start']):
                     rows[k] = carry(prior)
                     if self.production:
                         if universe is None:
@@ -237,7 +241,7 @@ def survive(b, plan, pools, step):
         index = int(commit['index']); evaluable = index > 0 and b.evaluable(index)
         consumers = [(p,g,s) for p,gs in current.items() for g,s in gs.items() if s['segment'] > 1]
         measured = decisions.measure(index,consumers) if evaluable else {}
-        regenerated = []
+        regenerated = []; boundary_rows = []
         for p,policy in policies.items():
             stats = {}
             for g in b.groups:
@@ -254,15 +258,25 @@ def survive(b, plan, pools, step):
             for g in triggered:
                 # Fill keeps the members passing at this commit and replaces the others.
                 s = regenerate(current[p][g],passing[p][g],pools[g,index],action=policy['action'],developer=g in b.dev,seed=b.options['fill_seed'],index=index)
-                current[p][g] = s; segments[p][g].append(s); passing[p][g] = {key(t) for t in s['tests']}
+                current[p][g] = s; segments[p][g].append(s)
                 regenerated.append((p,g,s))
-                _,_,_,stats[g] = evaluate(s,passing[p][g],[],evaluated=False)
-            if triggered:
-                for g in b.groups: stats[g]['broken'] = stats[g]['recovered'] = 0
-                emit(commit,p,'regenerate',stats)
-        if regenerated:
-            boundary = decisions.measure(index,regenerated,boundary=True)
-            for p,g,_ in regenerated: record(p,g,index,boundary[p,g],'regenerate')
+            # The regeneration row follows the boundary measurement below.
+            if triggered: boundary_rows.append((p,stats))
+        boundary = decisions.measure(index,regenerated,boundary=True) if regenerated else {}
+        for p,g,s in regenerated:
+            record(p,g,index,boundary[p,g],'regenerate')
+            # A new segment starts from its members' verdicts at the
+            # regeneration commit, not from an assumed pass.
+            passing[p][g] = {r['id'] for r in boundary[p,g] if r['state'] == 'pass'}
+        entered = {(p,g) for p,g,_ in regenerated}
+        for p,stats in boundary_rows:
+            for g in b.groups:
+                if (p,g) in entered:
+                    _,_,_,stats[g] = evaluate(current[p][g],passing[p][g],[],evaluated=False)
+                # A segment's first row reports no change; other groups do not
+                # report their changes a second time.
+                stats[g]['broken'] = stats[g]['recovered'] = 0
+            emit(commit,p,'regenerate',stats)
         progress_counts = {a:sum(ledger.completed[a] for ledger in selection_at.values()) for a in ('executed','carried')}
         write_json(b.exp/'results/policy/selection-progress.json',
                    dict(config_hash=step.digest, index=index, **progress_counts))

@@ -4,7 +4,7 @@ from pathlib import Path
 from shlex import quote
 import subprocess
 
-from ..config import ConfigError, as_written, load, validate
+from ..config import ConfigError, as_written, load, stage_hash, validate
 from ..io import result_exists, read_csv, read_json
 from .config import merge
 
@@ -66,6 +66,16 @@ class Baseline:
             if g+'_broken' not in self.curves[0]:
                 raise ConfigError('Baseline was measured under the removed cumulative survival rule (last supported by '
                                   'tool commit b1174d6); run the baseline again with this tool: '+g)
+        # Survival measured again while cover is still pending leaves the old
+        # coverage on disk: it counted only methods alive under the removed rule.
+        cover = read_json(self.path/'state/cover.json')
+        if cover is not None and (cover.get('status') != 'completed' or cover.get('config_hash') != stage_hash(self.config, 'cover')):
+            raise ConfigError('Baseline coverage is not current for its survival results; run the baseline through cover and report first')
+        changed = read_csv(self.path/'results/changed-lines.csv')
+        for g in self.groups:
+            if changed and not any(name.endswith('_'+g+'_covered_passing') for name in changed[0]):
+                raise ConfigError('Baseline coverage was measured under the removed cumulative survival rule (last supported by '
+                                  'tool commit b1174d6); run the baseline through cover and report again with this tool: '+g)
             if int(self.curves[0][g+'_alive']) != len(self.frozen[g]):
                 raise ConfigError('Baseline index zero differs from frozen denominator: '+g)
         self.dev = {g['name']: g for g in self.config['dev']['groups']}

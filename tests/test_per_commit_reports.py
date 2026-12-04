@@ -114,7 +114,8 @@ def test_per_test_files_agree_with_changed_lines(tmp_path, monkeypatch):
     # Passing-only totals sit beside the totals, whose keys are group names.
     consistency = read_json(tmp_path/'results/coverage-consistency.json')
     assert consistency['totals_passing_only']['scope'] == {'dev':4, 'child':3, 'o':0}
-    assert set(consistency['totals']['scope']) == {'executable','dev','child','o','methods_broken_in_listed_commits'}
+    assert set(consistency['totals']['scope']) == {'executable','dev','child','o'}
+    assert consistency['totals_broken_in_listed_commits']['scope'] == {'dev':1, 'child':0, 'o':0}
     # Building the files reads recorded lines only.
     assert per_test.build(tmp_path, config) == len(pairs) and len(jobs) == count
     # A disagreement with changed-lines.csv is an error, never a silent difference.
@@ -163,6 +164,22 @@ def test_disabled_changed_line_coverage_writes_no_per_test_files(tmp_path, monke
     config['coverage']['changed_line'] = False
     assert per_test.build(tmp_path, config) is None
     assert not list((tmp_path/'results').glob('per-test-changed-lines*'))
+
+
+def test_legacy_passing_only_coverage_is_unavailable_for_a_map_without_lines(tmp_path, monkeypatch):
+    """A legacy line map holds no passing-only column. Without any executable
+    line it has no row to show that, and the value must not become a measured 0."""
+    config, _ = measured(tmp_path, monkeypatch)
+    for group in ('dev','child','o'):
+        path = tmp_path/f'results/coverage/4-{group}-lines.csv'
+        resolve_path(path).unlink(); write_csv(path, [], ['file','line','covered'])
+    cover.aggregate(tmp_path, config)
+    row = {int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}[4]
+    assert (row['scope_executable'], row['scope_dev_covered'], row['scope_dev_covered_passing']) == ('0','0','0')  # batch measures it
+    config['survival']['execution'] = 'legacy'
+    cover.aggregate(tmp_path, config)
+    row = {int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}[4]
+    assert (row['scope_executable'], row['scope_dev_covered'], row['scope_dev_covered_passing']) == ('0','0','')
 
 
 def test_legacy_execution_writes_no_per_test_files(tmp_path, monkeypatch):

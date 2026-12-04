@@ -172,10 +172,9 @@ def compare(root,policy=False):
                     elif index and event['evaluated']=='yes':
                         observed={key(r):r for r in observations(index,g,s)}
                         for t in s['tests']:
-                            k=key(t)
-                            if states[g][k][0]=='pass':
-                                value=observed[k]['state']
-                                states[g][k]=(value,index if value!='pass' else None)
+                            # Every member is judged at every evaluated index.
+                            k=key(t);value=observed[k]['state']
+                            states[g][k]=(value,index if value!='pass' else None)
                     for k,value in states[g].items():result[str((index,g,s['segment'],k,event['event']))]=value
             return result
         for p in ('reset','fill'):
