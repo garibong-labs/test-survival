@@ -54,7 +54,7 @@ def test_four_baseline_workers_preserve_aggregate_and_coverage_bytes(tmp_path,mo
         observed=[dict(t,state='fail' if (job['index'],t['id']) in ((1,'a'),(2,'b')) else 'pass',flaky=False)
                   for t in job['methods']]
         result=dict(index=job['index'],sha=job['sha'],group='dev',status='evaluated',files=[],
-                    input_sha256=job['input_sha256'],runner_sha256=job['runner_sha256'],methods=observed+job['dead_methods'])
+                    input_sha256=job['input_sha256'],runner_sha256=job['runner_sha256'],methods=observed)
         write_json(self.exp/job['output'],result)
         if gate:gate.leave()
         return result
@@ -76,18 +76,18 @@ def test_four_baseline_workers_preserve_aggregate_and_coverage_bytes(tmp_path,mo
         for row in commits:write_json(exp/f'results/builds/{row["index"]}.json',dict(sha=row['sha'],build='ok'))
         survive.run(exp,config); cover.run(exp,config)
         outputs[name]={n:(exp/'results'/n).read_bytes() for n in
-                       ('survival.csv','first-failures.csv','alive-entering.json','changed-lines.csv','coverage-consistency.json')}
+                       ('survival.csv','state-changes.csv','test-outcomes.csv','changed-lines.csv','coverage-consistency.json')}
     assert outputs['parallel']==outputs['sequential']
     assert gates['parallel'].peak==4
     requests={j['index']:{t['id'] for t in j['methods']} for j in jobs['parallel']}
-    assert all(requests[i]==set('abc') for i in range(1,5))
-    assert requests[5]==set('ac')  # b died at completed 2; a's index 1 is still running.
+    # Every method is requested at every index, whatever earlier indices have reported.
+    assert all(requests[i]==set('abc') for i in range(1,7))
+    assert [r['dev_alive'] for r in read_csv(exp/'results/survival.csv')]==['3','2','2','3','3','3','3']
     exp=tmp_path/'parallel'; before={p:p.read_bytes() for p in (exp/'results/raw').glob('*.json')}
     config['runner']['workers']['survive']=1
     survive.run(exp,config)
     assert len(jobs['parallel'])==6 and before=={p:p.read_bytes() for p in before}
-    # A sequential cache with more dead markers waits for the missing earlier
-    # record, rather than being needlessly remeasured with a lagging dead set.
+    # Only the missing record is measured; a later cached record is kept.
     exp=tmp_path/'sequential'; prior=(exp/'results/raw/2-dev.json').read_bytes()
     (exp/'results/raw/1-dev.json').unlink(); config['runner']['workers']['survive']=4
     count=len(jobs['sequential']); survive.run(exp,config)
@@ -130,19 +130,15 @@ def test_four_policy_workers_preserve_curves_coverage_and_regeneration(baseline,
         if gate and job['index']<=6:gate.enter(job['index'])
         methods=[]
         for t in job['methods']:
-            fail=(job['index'],t['id']) in ((2,'a'),(3,'b'))
-            # Coverage missing only for an extra, already-dead execution must
-            # not mark the actual alive-entry policy measurement unavailable.
-            missing=job['index']==6 and t['id']=='a'
-            methods.append(dict(t,state='fail' if fail or missing else 'pass',
-                                **({} if missing else {'lines':[['src/main/java/A.java',1]]})))
+            fail=(job['index'],t['id']) in ((2,'a'),(3,'b'),(4,'b'))
+            methods.append(dict(t,state='fail' if fail else 'pass',lines=[['src/main/java/A.java',1]]))
         with lock:completed.add(job['index'])
         if gate and job['index']<=6:gate.leave()
         return dict(methods=methods,coverage_reason='batch JVM failed or timed out')
     monkeypatch.setattr(JavaMavenAdapter,'worker',worker)
     def output():
         return {(p,n):(exp/f'results/policy/{p}/{n}').read_bytes() for p in ('early','late') for n in
-                ('survival.csv','first-failures.csv','alive.json','coverage-commits.csv','coverage-total.json','coverage-missing.csv')}
+                ('survival.csv','state-changes.csv','coverage-commits.csv','coverage-total.json','coverage-missing.csv')}
     b.execution_config['runner']['workers']['survive']=1
     execute.survive(b,plan,pools,Steps(b,plan)); policy_cover.run(b,None); expected=output()
     assert builds and set(builds.values())=={1} and live=={0}
@@ -154,9 +150,10 @@ def test_four_policy_workers_preserve_curves_coverage_and_regeneration(baseline,
     assert output()==expected and gate.peak==4
     assert builds and set(builds.values())=={1} and live=={0}
     requested={j['index']:{t['id'] for t in j['methods']} for j in jobs}
-    assert all(requested[i]==set('abc') for i in range(2,6))
-    assert requested[6]==set('ac')
-    assert requested[8]==set('abc')  # The late policy revives both dead methods.
+    # Members that failed are requested again at every later index.
+    assert all(requested[i]==set('abc') for i in range(2,10))
+    early=[r for r in read_csv(exp/'results/policy/early/survival.csv') if r['event']=='evaluate']
+    assert [r['dev-scope_alive'] for r in early][2:]==['2','2','2','3','3','3','3','3']
     before={p:p.read_bytes() for p in (exp/'results/policy/runs').glob('*/*.json')}
     count=len(jobs); b.execution_config['runner']['workers']['survive']=1
     execute.survive(b,plan,pools,Steps(b,plan)); policy_cover.run(b,None)

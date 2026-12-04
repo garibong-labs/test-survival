@@ -25,8 +25,8 @@ generators:
      context: {dependency_signatures: {enabled: true, max_types: 15, max_lines: 400}},
      prompt: {api_constraint: true}, postprocess: {import_repair: {enabled: true, passes: 2}}}
 screen: {stable_runs: 3, dedup: exact-body, matching: none}
-survival: {definition: cumulative-fixed-denominator, flaky_rerun: 1, build_fail: carry-over}
-coverage: {changed_line: true, at_anchor: true, groups: alive-entering}
+survival: {definition: per-commit-fixed-denominator, flaky_rerun: 1, build_fail: carry-over}
+coverage: {changed_line: true, at_anchor: true, groups: executed}
 runner:
   docker:
     compose_files: [~/_projects/experiment-projects/KTester/docker/compose.yml,

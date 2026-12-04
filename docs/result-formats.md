@@ -49,39 +49,44 @@ compatibility records and layouts remain unchanged.
 
 `results/raw/<index>-<group>.json`: `index`, `sha`, `group`, `phase` (`A`), `status`, `input_sha256`, `runner_sha256` (object of file name to sha of the runner components used), `files` (list of `{file, compile: {command, cwd, exit_code, timeout, seconds, log}, runs: [same shape], methods: [...]}`), `methods` (flat list of `{class, method, kind, file, id, state, message, flaky, initial_state, selector, baseline_states}`), `requested_ids`, `whole_frozen_suite_compile` (Dev only; `{command, cwd, exit_code, timeout, seconds, log, source_count, diagnostics}`), `seconds`. A skipped commit's record is `{index, sha, group, phase: "A", status: "skipped-untouched"}` only.
 
-Parallel survival jobs request a superset of methods alive entering the index,
-omitting only deaths confirmed by earlier completed jobs at dispatch time. `methods` still
-contains the full frozen denominator, with previously lost methods recorded as
-`state: "dead"`, `message: "not executed; failed at index N"`, and `flaky: false`.
-These entries have no compile/run evidence; `requested_ids` lists only requested
-methods. `input_sha256` continues to hash the full frozen list. Cumulative
-aggregation ignores dead entries and extra executions outside the exact
-alive-entry set, so they create no new first-failure rows. `N` is the earliest
-failure known at dispatch; `first-failures.csv` retains the exact chronological
-first failure even when jobs finish out of order.
+Every survival job requests the full frozen denominator at every evaluated
+index, whatever earlier indices reported: a method that did not pass is run
+again. `methods` and `requested_ids` therefore always hold every frozen method,
+and a job does not depend on the results of other indices. A record written by
+an earlier tool version that holds a `state: "dead"` row (a method skipped
+after its first failure) is not reused; that index is measured again.
 
-`results/survival.csv`: `index,sha,date,subject,evaluated,` then for every group in column order (Dev groups in `dev.groups` order, then generators in configuration order): `<group>_alive,<group>_lost`. The same column order applies to every table. Row 0 is `t` with subject `t = <anchor>`. `evaluated` is `yes`, or `no` for build-failed and skipped commits (which carry the previous row's counts).
+`results/survival.csv`: `index,sha,date,subject,evaluated,` then for every group in column order (Dev groups in `dev.groups` order, then generators in configuration order): `<group>_alive,<group>_broken,<group>_recovered,<group>_never_failed`. The same column order applies to every table. Row 0 is `t` with subject `t = <anchor>`. `evaluated` is `yes`, or `no` for build-failed and skipped commits (which carry the previous row's counts).
 
-`results/first-failures.csv`: `index,sha,group,id,class,method,kind,flaky`. `kind` is one of `compile-fail`, `fail`, `error`, `timeout`, `absent`. One row per method at the commit where it was first lost.
+- `<group>_alive`: methods passing at this index. The denominator is fixed, and the value can rise or fall from one row to the next.
+- `<group>_broken`: methods that passed at the previous evaluated index and do not pass here.
+- `<group>_recovered`: methods that did not pass at the previous evaluated index and pass here.
+- `<group>_never_failed`: methods that have passed at every evaluated index so far. This is a check column only (it never increases and never exceeds `_alive`); no table or figure uses it.
+
+On every row, `alive` equals the previous row's `alive` minus `broken` plus `recovered`.
+
+`results/state-changes.csv`: `index,sha,group,id,change,state,flaky`. One row per method per commit where it broke (`change: broke`) or recovered (`change: recovered`). `state` is the method's state at that commit: `compile-fail`, `fail`, `error`, `timeout` or `absent` for `broke`, and `pass` for `recovered`. A method that stays broken over several commits has one `broke` row, at the first of them.
+
+`results/test-outcomes.csv`: `group,id,outcome,broken_commits,first_broken_index,last_state`, one row per method. `outcome` is `always-pass` (passes at every evaluated commit), `recovered` (did not pass at one or more evaluated commits and passes at the last one) or `broken-at-end` (does not pass at the last evaluated commit). `broken_commits` counts the evaluated commits where the method did not pass, `first_broken_index` is the first of them (empty for `always-pass`), and `last_state` is the state at the last evaluated commit.
 
 `results/changes/<index>.json`: `index`, `sha`, `parent`, `pre_image` (object file -> list of executable changed line numbers at `c-1`), `post_image` (same at `c`), `diff` (the `git diff -U0` text). Written for every commit with `changes-src-main = yes`.
 
-`results/coverage/<index>-<group>.xml` is the JaCoCo XML report. `results/coverage/<index>-<group>-lines.csv`: `file,line,covered` with `covered` `yes`/`no` for every executable line of the module's production sources. `results/raw-coverage/<index>-<group>.json` mirrors the raw survival record shape for the coverage run.
+`results/coverage/<index>-<group>.xml` is the JaCoCo XML report. `results/coverage/<index>-<group>-lines.csv`: `file,line,covered` with `covered` `yes`/`no` for every executable line of the module's production sources, from every group method executed at the index, passing or failing. Batch execution adds a fourth column `covered_passing`: `yes` when a method passing at the index executed the line. `results/raw-coverage/<index>-<group>.json` mirrors the raw survival record shape for the coverage run.
 
 `results/coverage-commits.csv`: single column `index`, every index at which coverage was measured (production-changing commits and their predecessors, plus 0, excluding skipped indices; see the predecessor aliases below).
 
-`results/alive-entering.json`: object `index -> group -> list of ids` alive entering that index.
-
-`results/changed-lines.csv`: `index,sha,date,subject,` then for each of the three partitions `all`, `scope`, `other`: `<p>_executable`, then per group `<p>_<group>_covered,<p>_<group>_percent`, then after all three partitions, per group `<group>_lost` and per group the exposure counts as produced by the hand-run `aggregate_coverage.py`. Port the exact column list from `~/_projects/experiment-projects/json-schema-validator/experiments/commit-survival-run2/tools/aggregate_coverage.py`; the header must match that run's `results/changed-lines.csv` byte for byte when the groups are the same.
+`results/changed-lines.csv`: `index,sha,date,subject,` then for each of the three partitions `all`, `scope`, `other`: `<p>_executable`, then per group `<p>_<group>_covered,<p>_<group>_percent,<p>_<group>_covered_passing`, then after all three partitions, per group `<group>_broken` (methods newly broken at the index) and `<group>_pre_image_covered`. `_covered` is the number of executable changed lines executed by at least one group method that ran at the index, passing or failing; a method that did not compile or is absent did not run and contributes nothing, without making the index unavailable. `_covered_passing` is the same count restricted to methods passing at the index; it needs the per-method lines of batch execution and is empty under legacy execution. `_percent` is computed from `_covered`.
 
 Tables. Match the hand-run files exactly in structure, including title lines, column order, percent formatting with one decimal, and `n/a` for a zero denominator:
 
-- `table1-survival-by-event.md`: `# Table 1. Survival by event`; columns `Index | Date | Subject | <group> ...`; rows only at indices where any group's count changes, plus row 0 and the last index; cells `N (P%)`.
-- `table2-breaking-commits.md`: `# Table 2. Breaking commits`, line `Cells show methods lost and first-failure kinds.`; cells `N (compile-fail: a, error: b, fail: c)` with kinds in alphabetical order and omitted when zero.
-- `table3-changed-line-coverage.md`: `# Table 3. Changed-line coverage`, the two explanatory sentences used by the hand-run file, then sections `## All files`, `## Scope files`, `## Other files`, each with columns `Index | Subject | Executable lines | <group> covered ... | <group> lost ...`.
-- `table4-exposure-vs-break.md`: `# Table 4. Exposure versus break`, explanatory line, rows `Exposed / lost`, `Exposed / no loss`, `Unexposed / lost`, `Unexposed / no loss`, `Unavailable`.
+- `table1-survival-by-event.md`: `# Table 1. Survival by event`; columns `Index | Date | Subject | <group> ...`; rows only at indices where any group's passing count changes, plus row 0 and the last index; cells `N (P%)`.
+- `table2-breaking-commits.md`: `# Table 2. Breaking and recovering commits`; one row per index where any method broke or recovered; per group a `broken` cell `N (compile-fail: a, error: b, fail: c)` with the failure kinds of the newly broken methods in alphabetical order, omitted when zero, and a `recovered` count.
+- `table3-changed-line-coverage.md`: `# Table 3. Changed-line coverage`, the two explanatory sentences used by the hand-run file, then sections `## All files`, `## Scope files`, `## Other files`, each with columns `Index | Subject | Executable lines | <group> covered ... | <group> passing only ... | <group> broken ...`.
+- `table4-exposure-vs-break.md`: `# Table 4. Exposure versus break`, explanatory line, rows `Exposed / broken`, `Exposed / none broken`, `Unexposed / broken`, `Unexposed / none broken`, `Unavailable`. Exposure is coverage at `c-1` of a pre-image changed line by any method executed there; break is at least one method newly broken at `c`.
+- `table5-test-outcomes.md`: `# Table 5. Test outcomes`; per group the method count, the three outcome counts of `test-outcomes.csv` with percentages, `broken-at-end` split by the state at the last evaluated commit (compile failure, run failure, absent), and the median, minimum and maximum of `broken_commits` over methods with at least one.
+- `table6-per-test-changed-line-coverage.md` (batch execution only): `# Table 6. Per-test changed-line coverage`; per group the union covered / executable with percent, the number of pairs, pairs touching with percent, mean coverage over all pairs and over touching pairs, the mean over commits of the best single test, and the methods that never touch a changed line. See "Per-test changed-line coverage" below.
 - `coverage-t.md`: `# Coverage at t`, columns `Scope file | Executable lines | <group> ...`, one row per scope production file, cells `N (P%)`.
-- `consistency.md`: the JSON block `{nonincreasing, index_zero_equals_denominators, raw_records, expected_raw_records, raw_count_matches, missing_records, build_fail_indices}`, the coverage sentence, and the `## <N>-group checks` table with rows `Fixed denominator`, `Final survivors`, `Survival records`, `Coverage records`, `Matching executable universes`.
+- `consistency.md`: the JSON block `{transition_identity, alive_within_denominator, never_failed_at_most_alive, never_failed_nonincreasing, index_zero_equals_denominators, raw_records, expected_raw_records, raw_count_matches, missing_records, build_fail_indices}`, the coverage sentence, and the `## <N>-group checks` table with rows `Fixed denominator`, `Passing at the last index`, `Survival records`, `Coverage records`, `Matching executable universes`.
 
 Group display names in tables: `dev` → `Dev`, `ktester` → `KTester`, `ouedraogo` → `Ouédraogo`, `ouedraogo-adj` → `Ouédraogo (adjusted)`, `ouedraogo-adj2` → `Ouédraogo (adjusted 2)`. Put the mapping in configuration as an optional `display` key on each generator entry, defaulting to the name.
 
@@ -98,8 +103,8 @@ and report formats, with these explicit differences:
   `measurement_source`, `coverage_version`, `coverage_status`, `coverage_reason`,
   and ignored retry settings. Methods retain baseline IDs and add source,
   resource and execution hashes plus `lines: [[file, line], ...]`. Missing
-  `lines` means unavailable; an empty list means no measured hits. Previously
-  lost methods use `state: dead` and no new execution evidence.
+  `lines` means unavailable; an empty list means no measured hits. Every
+  frozen method is requested at every evaluated index.
 - Batch outcomes are `pass`, `fail`, `absent`, `compile-fail`, with `flaky: false`.
   JVM-failure fallback disables both retry mechanisms. Remeasuring missing hits
   preserves consumed verdicts and records `remeasured_state` on disagreements.
@@ -117,15 +122,15 @@ and report formats, with these explicit differences:
   XML) in batch mode, and no retained per-member probes for later XML creation.
   Coverage-scoped developer selection at t remains its separate existing stage.
 - `raw-coverage` records are projections of the original batch, not second runs.
-  `phase: B` identifies the consumer, with exact alive-entry method membership.
+  `phase: B` identifies the consumer; the membership is the group's whole frozen
+  denominator.
   A failed coverage observation uses `status: coverage-missing` and no line CSV.
 - `changed-lines.csv` keeps the legacy header. In the default scope mode, `all_*` and `other_*` values
   are empty/unavailable; `scope_*` values are populated where measured. Exposure
   counts and table 4 use pre-images in the configured universe. Skipped predecessors use the existing
   `coverage-index-aliases.json`; build failures remain unavailable.
 - Coverage aggregation and reports never execute Java tests. Index zero's hits
-  come from batch control; other indices' hits come from survival. Ordered
-  projection removes speculative executions outside the exact alive-entry set.
+  come from batch control; other indices' hits come from survival.
 - Batch control and survival publish `results/policy/excluded-sources.json`,
   the per-tree counts of kept, rejected and scratch sources. Status, progress
   and completed-stage audits calculate exclusions without publishing evidence,
@@ -180,6 +185,38 @@ denominator. Its companion `coverage-total.json` still aggregates changed lines
 across commits. The CSV and Markdown endpoint tables measure whole-project lines
 at individual commits.
 
+## Per-test changed-line coverage
+
+With `survival.execution: batch`, `cover` also writes three files from the
+per-method lines already recorded. They need no Java run. Legacy execution
+records one coverage run per group, so it writes none of them and no Table 6.
+
+A pair is one group method at one evaluated index that has at least one
+executable changed line (post-image; partition `all` under
+`coverage.universe: production`, otherwise `scope`), where the method ran:
+passing or failing, executed there or carried by affected selection. A method
+that did not compile or is absent did not run and forms no pair. An index where
+a group's coverage is unavailable contributes no pairs for that group.
+
+- `results/per-test-changed-lines.csv.gz`: `index,sha,group,id,state,executable,covered`,
+  one row per pair. `executable` is the index's executable changed-line count
+  and `covered` the number of those lines the method executed.
+- `results/per-test-changed-lines-commits.csv`:
+  `index,sha,group,executable,union_covered,executed,touching,max_covered,median_covered_touching,sum_covered`,
+  one row per index and group. `union_covered` equals the group's value in
+  `changed-lines.csv`; a difference stops the stage with an error. `executed` is
+  the number of pairs, `touching` the pairs with `covered > 0`.
+- `results/per-test-changed-lines-tests.csv`:
+  `group,id,commits_executed,commits_touching,mean_fraction,outcome,broke_touching,broke_not_touching`,
+  one row per method. `mean_fraction` is the mean of `covered / executable` over
+  the method's pairs, `outcome` comes from `test-outcomes.csv`, and
+  `broke_touching` / `broke_not_touching` count the method's `broke` events at
+  indices where it did, or did not, execute a changed line (a compile failure
+  counts as not touching).
+
+In Table 6 the union is line-weighted over all commits, while the per-test
+means are pair-weighted, so the two are not directly comparable.
+
 ## Affected-selection records
 
 Fresh batch method rows add `selection_action: executed | carried`,
@@ -190,7 +227,10 @@ method's dependencies. An edit, deletion or rename of a dependency triggers
 execution against the new commit. For a carry, baseline and policy intersect the
 last actual execution's `(file, line)` hits with the current commit's executable
 universe. New files enter the denominator with zero hits from that carry. A
-chain of carries always projects from the actual origin. Dead/not-selected inventory markers
+chain of carries always projects from the actual origin. Only a method whose
+most recent execution passed can be carried: a method that did not pass is
+executed at every evaluated commit until it passes, so an earlier pass is never
+carried over a failure. Not-selected inventory markers
 and unevaluated commit markers are excluded from execution counts.
 
 Affected actual executions add a `dependency_record` containing `version: 4`,
@@ -230,7 +270,7 @@ its body actually ran. Repairs do not increase the logical method/index count.
 Imported pre-selection batch observations without `selection_action` use the
 same rule for summary totals, control counts, and local derived-group counts:
 actual pass/failure observations count as executed, explicit actions are
-preserved, and dead/not-selected markers are excluded. Summary totals include
+preserved, and not-selected markers are excluded. Summary totals include
 only evaluable indices. Counting does not add tags to imported rows or rewrite
 their evidence or provenance hashes.
 
@@ -245,7 +285,7 @@ JSON additions leave all survival/failure/coverage table schemas unchanged.
 For legacy baseline observations and seeded/cached physical policy observations,
 an evaluable pass/failure row without `selection_action` counts as executed.
 Explicit executed/carried tags
-are preserved; unevaluated indices and dead/not-selected markers do not count.
+are preserved; unevaluated indices and not-selected markers do not count.
 Normalization happens only in policy accounting and copied observations and
 supplies no dependency record or execution origin. The read-only baseline and
 usable cached physical records are not rewritten to add these tags. Counts are
@@ -449,11 +489,11 @@ The dashboard embeds project, language, anchor, commit count, denominators, per-
 
 ## Report metadata
 
-`results/survival-consistency.json`: `nonincreasing`, `index_zero_equals_denominators`, `raw_records`, `expected_raw_records`, `raw_count_matches`, `missing_records`, `build_fail_indices`. Missing-record entries identify `index` and `group`.
+`results/survival-consistency.json`: `transition_identity` (alive = previous alive − broken + recovered on every row), `alive_within_denominator` (0 ≤ alive ≤ denominator), `never_failed_at_most_alive`, `never_failed_nonincreasing`, `index_zero_equals_denominators`, `raw_records`, `expected_raw_records`, `raw_count_matches`, `missing_records`, `build_fail_indices`. Missing-record entries identify `index` and `group`.
 
-`results/coverage-consistency.json`: `coverage_indices`, `production_changes`, `identical_executable_line_sets` (indices), `missing` (index/group entries), `zero_executable_change_commits`, `unavailable_commits`. Report adds `totals`, keyed by all/scope/other with `executable`, group covered counts, and `methods_lost_in_listed_commits`; `baseline` maps scope file to `executable` and per-group covered counts.
+`results/coverage-consistency.json`: `coverage_indices`, `production_changes`, `identical_executable_line_sets` (indices), `missing` (index/group entries), `zero_executable_change_commits`, `unavailable_commits`. Report adds `totals`, keyed by all/scope/other with `executable`, group covered counts, `covered_passing` counts, and `methods_broken_in_listed_commits`; `baseline` maps scope file to `executable` and per-group covered counts.
 
-`results/final-summary.json`: `status`, `finished`, `denominators`, `final_survivors`, `model_rounds` (group to saved round manifest), `phase_seconds` (completed stage elapsed times), `final_verification`, `survival_consistency`, `coverage_consistency`, `pushed`. Verification includes `nonincreasing`, `raw_count_matches`, `missing_survival_records`, and `missing_coverage_records`.
+`results/final-summary.json`: `status`, `finished`, `denominators`, `final_survivors`, `model_rounds` (group to saved round manifest), `phase_seconds` (completed stage elapsed times), `final_verification`, `survival_consistency`, `coverage_consistency`, `pushed`. Verification includes `transition_identity`, `alive_within_denominator`, `never_failed_at_most_alive`, `never_failed_nonincreasing`, `raw_count_matches`, `missing_survival_records`, and `missing_coverage_records`.
 
 `results/figure1-survival-by-commit.svg` is the mandatory chart. The JDK renderer additionally writes `.png`; `figure-render.json` records its command result and `figure-render.log` contains diagnostics.
 

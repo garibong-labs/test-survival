@@ -63,6 +63,9 @@ class Baseline:
         if not (self.path/'results/changed-lines.csv').exists():
             raise ConfigError('Baseline must have completed coverage and reporting')
         for g in self.groups:
+            if g+'_broken' not in self.curves[0]:
+                raise ConfigError('Baseline was measured under the removed cumulative survival rule (last supported by '
+                                  'tool commit b1174d6); run the baseline again with this tool: '+g)
             if int(self.curves[0][g+'_alive']) != len(self.frozen[g]):
                 raise ConfigError('Baseline index zero differs from frozen denominator: '+g)
         self.dev = {g['name']: g for g in self.config['dev']['groups']}

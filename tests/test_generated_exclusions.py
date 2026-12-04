@@ -147,7 +147,7 @@ def test_report_discloses_exclusions_and_unmatched_selectors(tmp_path, monkeypat
     write_csv(tmp_path/'results/survival.csv', [dict(index=0, dev_alive=0, g_alive=1)],
               ['index', 'dev_alive', 'g_alive'])
     write_json(tmp_path/'results/survival-consistency.json',
-               dict(missing_records=[], nonincreasing=True, raw_count_matches=True))
+               dict(missing_records=[], transition_identity=True, alive_within_denominator=True, never_failed_at_most_alive=True, never_failed_nonincreasing=True, raw_count_matches=True))
     write_json(tmp_path/'results/coverage-consistency.json',
                dict(identical_executable_line_sets=[], coverage_indices=[], missing=[]))
     monkeypatch.setattr(report.tables, 'build', lambda *a: None)

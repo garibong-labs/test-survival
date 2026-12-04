@@ -163,18 +163,13 @@ def matching_target(b, plan, group, index, pools):
         point = preceding[-1]
         if policy['action'] == 'reset':
             targets.append(len(pools[dev,point])); continue
-        # Dev fill includes baseline survivors plus every other pool ID. With a
+        # Dev fill includes the baseline members passing at the point plus every other pool ID. With a
         # single threshold trigger this can be resolved entirely from baseline evidence.
         if len(preceding) > 1:
             raise ValueError('until_dev_matched needs a same-index Dev pool after multiple Dev fill points')
-        survivors = {t['id']:t for t in b.frozen[dev]}
-        for commit in b.curves:
-            i = int(commit['index'])
-            if i > point: break
-            if i and b.evaluable(i):
-                for t in b.raw(i,dev)['methods']:
-                    if t['state'] != 'pass': survivors.pop(t['id'],None)
-        identities = {t['class']+'#'+t['method'] for t in survivors.values()}
+        # Fill keeps the baseline members passing at its point (an evaluable index).
+        state = {t['id']:t['state'] for t in b.raw(point,dev)['methods']}
+        identities = {t['class']+'#'+t['method'] for t in b.frozen[dev] if state[t['id']] == 'pass'}
         identities.update(t['class']+'#'+t['method'] for t in pools[dev,point])
         targets.append(len(identities))
     # A pool shared by policies must be large enough for every requesting target.

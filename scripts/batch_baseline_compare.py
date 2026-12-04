@@ -46,7 +46,7 @@ def setup(root, source):
                              dict(name='ktester',method='ktester',impl='author-tool',tool_path=str(source.parent/'KTester'),rounds=dict(max=1,until_dev_matched=False))],
                  screen=dict(stable_runs=1,dedup='exact-body',matching='none'),
                  survival=dict(flaky_rerun=0,environment_errors=dict(patterns=[],max_reruns=0,backoff_seconds=0)),
-                 coverage=dict(changed_line=True,at_anchor=True,groups='alive-entering'),
+                 coverage=dict(changed_line=True,at_anchor=True,groups='executed'),
                  runner=dict(docker=dict(image='survival-java:25',m2_volume='batch-baseline-'+mode+'-m2'),reuse=dict(checkouts=None,classpath_cache=None),
                              workers=dict(build=1,survive=1,cover=1),timeouts=dict(build=600,compile=300,test_class=120),jvm=dict(launcher='1g',javac='512m',jacoco='1g')))
         if mode=='batch':cfg['survival']['execution']='batch'

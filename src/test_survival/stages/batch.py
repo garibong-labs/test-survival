@@ -1,7 +1,7 @@
 """Baseline projections of the shared policy survival/coverage worker.
 
-Only measuring sites launch workers. Coverage/reporting consume durable scope
-line evidence, including the exact chronological alive-entry population.
+Only measuring sites launch workers. Coverage/reporting consume durable line
+evidence of every group method at every evaluated index.
 """
 from collections import defaultdict, OrderedDict
 import hashlib
@@ -16,7 +16,6 @@ from ..io import read_csv, read_json, write_csv, write_json, resolve_path
 from ..frozen_tree import frozen_resource_hash
 from ..policy.artifacts import tree_hash
 from ..policy.execute import screening_exclusion_details, settle
-from ..rules.survival import FAILURES, dead_method
 from ..rules.coverage import projected_lines, usable_lines
 from ..runner import measurement_session
 from ..runner.dispatch import dispatch
@@ -28,8 +27,8 @@ def identity(t):
     return (t['execution_hash'], t['class'], t['method'])
 
 
-def complete_lines(raw, dead):
-    return all(usable_lines(t) for t in raw['methods'] if identity(t) not in dead)
+def complete_lines(raw):
+    return all(usable_lines(t) for t in raw['methods'])
 
 
 def catalog(exp, config, frozen, *, record=True):
@@ -116,7 +115,15 @@ class Measurements:
                 and all(source.get(n) == row.get(n) for n in
                         ('state','dependency_record','last_executed_sha','last_executed_index')))
 
-    def cached(self, index, sha, dead, *, require_lines=True, historical=False):
+    def stale_carry(self, row):
+        """A carried row must continue the method's most recent execution, and
+        that execution must have passed: a pass is never carried over a failure."""
+        if not self.selector or row.get('selection_action') != 'carried':
+            return False
+        latest = self.history.get(identity(row))
+        return latest is None or latest.get('last_executed_index') != row.get('last_executed_index')
+
+    def cached(self, index, sha, *, require_lines=True, historical=False):
         raw = read_json(self.exp/f'results/baseline-batches/{index}.json', {})
         digests = self.control_digests if self.phase == 'control' else {self.digest}
         if (raw.get('coverage_universe', 'scope') != self.universe or raw.get('sha') != sha
@@ -126,16 +133,14 @@ class Measurements:
         rows = {identity(t):t for t in raw.get('methods', [])}
         if set(rows) != set(self.unique):
             return None
-        if any(rows[k]['state'] == 'dead' and k not in dead for k in rows):
-            return None
         universe = set(map(tuple, raw['universe'])) if self.universe == 'production' and self.selector else None
         if any(not self.valid_origin(row, universe=universe, historical=historical) for row in rows.values()):
             return None
-        if require_lines and not complete_lines(raw, dead):
+        if require_lines and not complete_lines(raw):
             return None
         return raw
 
-    def measure(self, index, sha, dead):
+    def measure(self, index, sha):
         path = self.exp/f'results/baseline-batches/{index}.json'
         # The host publishes its aggregate beside the container's measurement.
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -147,15 +152,14 @@ class Measurements:
         context = self.selector.context(index, sha) if self.selector and self.unique else None
         for k,t in self.unique.items():
             row = old.get(k)
-            if k in dead:
-                kept[k] = row if row and row.get('state') != 'dead' and usable_lines(row) else dead_method(t, dead[k])
-            elif row and row.get('state') != 'dead' and usable_lines(row) and self.valid_origin(row, universe=prior_universe):
+            if row and usable_lines(row) and self.valid_origin(row, universe=prior_universe) and not self.stale_carry(row):
                 kept[k] = row
             elif self.selector and index and not self.selector.decision(self.history.get(k), index, sha, context):
                 kept[k] = carry(self.history[k])
             else:
+                # Includes every method whose most recent execution did not pass.
                 requested.append(t)
-                if row and row.get('state') != 'dead':
+                if row:
                     verdicts[k] = {n:row[n] for n in ('state', 'message', 'flaky') if n in row}
         if not self.unique and self.imported:
             # All roots are imported; local children need projections only.
@@ -218,7 +222,7 @@ class Measurements:
                 continue
             rows = [{**observed[identity(t)], **t} for t in tests]
             record = {**raw, 'group':g, 'phase':'control' if self.phase == 'control' else 'A',
-                      'methods':rows, 'selection_counts':counts(rows), 'requested_ids':[t['id'] for t in rows if t['state'] != 'dead'],
+                      'methods':rows, 'selection_counts':counts(rows), 'requested_ids':[t['id'] for t in rows],
                       'input_sha256':self.adapter.run_fingerprint(self.frozen[g]), 'batch_input_sha256':self.digest,
                       'measurement_source':f'results/baseline-batches/{index}.json'}
             if read_json(path) != record:
@@ -235,7 +239,7 @@ class Measurements:
                 record.update(input_sha256=self.adapter.run_fingerprint(self.frozen[g]),
                               batch_input_sha256=self.digest,
                               measurement_source=str(path_for(source).relative_to(self.exp)),
-                              requested_ids=[t['id'] for t in record['methods'] if t['state'] != 'dead'])
+                              requested_ids=[t['id'] for t in record['methods']])
                 if read_json(path_for(g)) != record:
                     write_json(path_for(g), record, compress=self.phase != 'control')
 
@@ -245,15 +249,14 @@ def control(exp, config):
     write_json(exp/'results/policy/excluded-sources.json', m.exclusion_summary)
     sha = read_json(exp/'results/anchor.json')['sha']
     with measurement_session(m.adapter, 'control', bool(m.unique or not m.imported)):
-        raw = m.cached(0, sha, {}, require_lines=config['survival'].get('control_failures') != 'exclude') or m.measure(0, sha, {})
+        raw = m.cached(0, sha, require_lines=config['survival'].get('control_failures') != 'exclude') or m.measure(0, sha)
         m.project(0, sha, raw)
     records = {}
     for g in m.tests:
         rows = read_json(exp/f'results/control/0-{g}.json')['methods']
         records[g] = dict(requested=len(rows), passed=sum(t['state']=='pass' for t in rows), failures=[t for t in rows if t['state']!='pass'])
     excluded = finish_control(exp, config, records)
-    frozen = frozen_after_control(exp, config)
-    project_coverage(exp, config, 0, {g:[t['id'] for t in frozen[g]] for g in m.frozen})
+    project_coverage(exp, config, 0)
     return (f'Excluded {excluded} frozen methods after control at t (batch)' if excluded else
             f'All frozen methods passed at the anchor (batch; {m.universe} coverage recorded)')
 
@@ -276,40 +279,43 @@ def survive(exp, config):
                 else:
                     write_json(exp/path,dict(index=i,sha=r['sha'],group=g,phase='A',status='skipped-untouched'),compress=True)
     evaluated = [r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build']=='ok']
-    known = {}
     if m.selector:
         anchor = read_json(exp/'results/anchor.json')['sha']
-        control = m.cached(0, anchor, {})
+        control = m.cached(0, anchor)
         if control:
             m.history.update({identity(t):t for t in control['methods'] if t['state'] == 'pass'})
     def prepare(row, pending):
-        i = int(row['index']); dead = {k:n for k,n in known.items() if n < i}
-        cached = m.cached(i, row['sha'], dead)
-        prior = read_json(exp/f'results/baseline-batches/{i}.json', {})
-        if cached is None and pending and any(t.get('state')=='dead' and identity(t) not in dead for t in prior.get('methods', [])):
-            return None
-        return dead, cached
+        cached = m.cached(int(row['index']), row['sha'])
+        if cached is not None and any(m.stale_carry(t) for t in cached['methods']):
+            cached = None
+        return None, cached
     def completed(row, raw):
         i = int(row['index']); m.project(i,row['sha'],raw)
-        for t in raw['methods']:
-            if t['state'] in FAILURES:
-                k=identity(t); known[k]=min(i,known.get(k,i))
         if m.selector:
-            m.history.update({identity(t):t for t in raw['methods'] if t['state'] == 'pass'})
+            # The history is each method's most recent execution. A method that
+            # did not pass has no carriable row: it is requested at every
+            # evaluated commit, and an older pass is never carried over a failure.
+            for t in raw['methods']:
+                if t['state'] == 'pass': m.history[identity(t)] = t
+                else: m.history.pop(identity(t), None)
         log(exp,f'survive: {i} batch recorded',config)
     with measurement_session(m.adapter, 'survive', bool(evaluated and (m.unique or not m.imported))):
         dispatch(evaluated,1 if m.selector else config['runner']['workers']['survive'],prepare,
-                 lambda r,dead:m.measure(int(r['index']),r['sha'],dead),completed)
+                 lambda r,context:m.measure(int(r['index']),r['sha']),completed)
     curves = aggregate(exp, config)
-    entering = read_json(exp/'results/alive-entering.json')
     for row in evaluated:
-        i=int(row['index']); project_coverage(exp,config,i,entering[str(i)])
+        i=int(row['index']); project_coverage(exp,config,i)
         release_checkout(exp,config,i)
-    return 'Final survivors: '+', '.join(f'{g}={curves[-1][g+"_alive"]}' for g in group_names(config))
+    return 'Passing at the last index: '+', '.join(f'{g}={curves[-1][g+"_alive"]}' for g in group_names(config))
 
 
-def project_coverage(exp, config, index, entering):
-    """No Java and no XML. Missing hits are unavailable, never measured zero."""
+def project_coverage(exp, config, index):
+    """No Java and no XML. Missing hits are unavailable, never measured zero.
+
+    Covered lines are the union over every group method executed at the index,
+    passing or failing. `covered_passing` restricts the union to passing methods.
+    Compile failures and absent methods did not run and hold no lines.
+    """
     from ..dev_results import imported_for, imported_record, require_record
     from .survive import raw_folder
     provenance, imported = imported_for(exp,config,'cover')
@@ -317,17 +323,18 @@ def project_coverage(exp, config, index, entering):
     frozen = frozen_after_control(exp, config)
     for g in group_names(config):
         output = exp/f'results/coverage/{index}-{g}-lines.csv'
+        wanted = {t['id'] for t in frozen[g]}
         if g in imported:
-            imported_record(exp,f'results/raw-coverage/{index}-{g}.json',method_ids=entering[g],provenance=provenance)
+            imported_record(exp,f'results/raw-coverage/{index}-{g}.json',method_ids=wanted,provenance=provenance)
             require_record(exp,provenance,str(output.relative_to(exp)))
             continue
         folder = 'control' if index == 0 else raw_folder(g,config,provenance)
         raw = read_json(exp/f'results/{folder}/{index}-{g}.json')
         if raw is None or raw.get('execution') != 'batch':
             raise RuntimeError('Missing batch measurement; resume control/survive')
-        wanted = set(entering[g]); rows = [t for t in raw['methods'] if t['id'] in wanted]
-        if {t['id'] for t in rows} != wanted or any(t['state']=='dead' for t in rows):
-            raise RuntimeError('Batch omitted a method alive entering the index')
+        rows = [t for t in raw['methods'] if t['id'] in wanted]
+        if {t['id'] for t in rows} != wanted:
+            raise RuntimeError('Batch omitted a group method at the index')
         missing = any(not usable_lines(t) for t in rows)
         record = {**raw, 'phase':'B', 'methods':rows, 'requested_ids':sorted(wanted),
                   'input_sha256':adapter.run_fingerprint([t for t in frozen[g] if t['id'] in wanted]),
@@ -339,7 +346,10 @@ def project_coverage(exp, config, index, entering):
             output.unlink(missing_ok=True)
             continue
         hits = {tuple(line) for t in rows for line in t['lines']}
-        write_csv(output,[dict(file=f,line=n,covered='yes' if (f,n) in hits else 'no') for f,n in raw['universe']],['file','line','covered'],compress=True)
+        passing = {tuple(line) for t in rows if t['state'] == 'pass' for line in t['lines']}
+        yes = lambda found: 'yes' if found else 'no'
+        write_csv(output,[dict(file=f,line=n,covered=yes((f,n) in hits),covered_passing=yes((f,n) in passing)) for f,n in raw['universe']],
+                  ['file','line','covered','covered_passing'],compress=True)
 
 
 def projection_complete(path, *, method_ids=None, digest=None, skipped_sha=None, memo=None):
@@ -385,7 +395,7 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
     method_ids = {g: frozenset(t['id'] for t in tests) for g, tests in m.frozen.items() if g not in m.imported}
     digest = None if historical else m.digest
     folders = {g: 'control' if stage == 'control' else raw_folder(g, config, m.provenance) for g in m.frozen}
-    known = {}; completed = []
+    completed = []
     for r in rows:
         i=int(r['index'])
         paths = {g: exp/f'results/{folder}/{i}-{g}.json' for g, folder in folders.items()}
@@ -398,20 +408,15 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
             if build.get('build') == 'fail' and build.get('sha') == r['sha']:
                 completed.append([])
             continue
-        # Coverage repair preserves recorded survival verdicts. They still
-        # justify later dead omissions while this index remains incomplete.
-        record = m.cached(i,r['sha'],known,require_lines=False,historical=historical)
+        record = m.cached(i,r['sha'],require_lines=False,historical=historical)
         if record is None:
             continue
-        valid = (stage == 'control' and config['survival'].get('control_failures') == 'exclude') or complete_lines(record, known)
+        valid = (stage == 'control' and config['survival'].get('control_failures') == 'exclude') or complete_lines(record)
         for g, ids in method_ids.items():
             if not projection_complete(paths[g], method_ids=ids, digest=digest, memo=projection_memo):
                 valid = False
         if valid:
             completed.append([exp/f'results/baseline-batches/{i}.json', *paths.values()])
-        for t in record['methods']:
-            if t['state'] in FAILURES:
-                known.setdefault(identity(t),i)
     return completed, len(rows)
 
 

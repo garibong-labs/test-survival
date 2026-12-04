@@ -69,7 +69,7 @@ screen:
 survival:
   # control_failures: stop       # optional: exclude records failed control methods and continues
   execution: legacy             # legacy | batch; batch ignores measurement retries and records scope lines only
-  definition: cumulative-fixed-denominator   # only value
+  definition: per-commit-fixed-denominator   # only value
   flaky_rerun: 1
   environment_errors:
     patterns: []                # failure-message substrings; empty disables
@@ -80,7 +80,7 @@ survival:
 coverage:
   changed_line: true
   at_anchor: true
-  groups: alive-entering        # only value
+  groups: executed        # only value
 
 runner:
   javac_mode: subprocess        # subprocess | reused-jvm (opt-in JDK 25; see docs/compiler-jvm.md)

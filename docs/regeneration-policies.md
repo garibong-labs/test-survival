@@ -37,10 +37,13 @@ Planning never builds or calls a model. A tag maps to the first indexed commit
 containing that tag by Git ancestry, including tags on merged side branches.
 Tags already contained in the baseline anchor are outside the observation window
 and do not create a checkpoint.
-Thresholds are detected from cumulative baseline losses with an inclusive
-comparison. With multiple threshold triggers, the remaining baseline population
-at the preceding trigger is the next *planning* segment denominator; generated
-outcomes never change the precomputed schedule. A zero denominator cannot trigger.
+Thresholds are detected from the baseline `survival.csv` with an inclusive
+comparison: a threshold of 0.5 fires at the first index where the number of
+baseline methods passing there is at most half the denominator. The passing
+count can rise again afterwards, so a group that is broken at a single commit
+and recovers at the next one still triggers. With multiple threshold triggers,
+the baseline population passing at the preceding trigger is the next *planning*
+segment denominator; generated outcomes never change the precomputed schedule. A zero denominator cannot trigger.
 Points move forward past skipped/build-failed commits. Points outside the range,
 or without a later evaluable commit, are recorded without creating a pool.
 Coincident triggers share one pool and one segment transition per policy/group.
@@ -101,13 +104,15 @@ between successive regeneration points, commit indices run concurrently with
 `runner.workers.survive` workers. The coordinator aggregates those measurements
 in commit order before deciding fill membership at the next transition. Each
 evaluable index submits one worker job containing every method needed across
-policies on segments after the first: the alive entrants, including the methods
-a fill policy carries over from the baseline. A regeneration commit submits a
+policies on segments after the first: every member of each active segment,
+passing or not, including the methods a fill policy carries over from the
+baseline. A member that does not pass stays in its segment's fixed denominator,
+is run again at the next evaluable index, and counts again once it passes. A regeneration commit submits a
 second job after all policies have evaluated it, for the new compositions of
 every policy that regenerated there; its evidence is written beside the first
 job's (`results/policy/batches/<index>-regenerate.json`,
 `work/policy-survive/<index>-regenerate/`). A job executes only the required
-members of a source that have no usable row in a current record (a dead or
+members of a source that have no usable row in a current record (a
 not-selected marker, or a row without lines); the other rows are kept. Members
 that entered the regeneration commit keep the first job's rows even without
 lines, because the policies evaluated the commit from them; the next run's
@@ -175,17 +180,18 @@ remain reusable when they came from actual execution.
 The coverage stage keeps every entry survival listed, whatever the reason and
 whether or not the index changes scope lines, and adds its own. Repairs preserve
 existing verdicts, including baseline seeds used by newly regenerated segments;
-new entrants with no prior observation are measured afresh. Inside a prefetch window an index waits for the pending earlier
-indices only when a required row is a dead or not-selected marker (a death
-reported there may excuse it); rows that merely lack lines are measured at once,
-so a run of JVM failures is re-measured in parallel.
+new entrants with no prior observation are measured afresh. Inside a prefetch
+window the indices do not depend on one another, since every member is required
+at every index, so they are measured in parallel.
 
 Segment 1 imports baseline raw evidence. At a regeneration commit the old segment
 is evaluated first, then a second `regenerate` row opens the new segment. Reset
-uses the entire pool. LLM fill replaces losses within a focal method (KTester) or
-target class (Ouédraogo), up to the number lost, using a stable seeded sample.
-Developer fill retains survivor sources and adds every pool `class#method` absent
-from the survivors. `segments.json` records members, source hashes, replacement
+uses the entire pool. Fill keeps the members passing at the trigger commit and
+replaces the others: a member that broke earlier and passes again at the trigger
+is kept, and a member that does not pass there is replaced. LLM fill replaces
+within a focal method (KTester) or target class (Ouédraogo), up to the number
+not passing, using a stable seeded sample. Developer fill retains the sources of
+the passing members and adds every pool `class#method` absent from them. `segments.json` records members, source hashes, replacement
 units, and carried/new composition.
 
 Shared survival runs are stored by execution hash and commit index. The execution
@@ -195,10 +201,9 @@ content. Identical snapshots stored at different paths share runs, while changed
 helpers or resources cannot overwrite a carried snapshot. A run contains the
 union of methods needed from that snapshot across all policies; policy
 rows select from that record. Baseline source records are also imported for
-carried tests. Skips and build failures preserve the current alive set. The cover step performs no Java execution. In scope mode it counts changed executable lines covered by the
-alive policy tests after each commit's transitions. Production mode counts the
-hits of methods alive entering each commit and uses the new composition at a
-regeneration boundary.
+carried tests. Skips and build failures preserve the current verdicts. The cover step performs no Java execution. It counts changed executable lines covered by the
+members of the active segment executed at each commit, passing or failing, and
+uses the new composition at a regeneration boundary.
 Totals sum line/commit pairs, rather than deduplicating a line across history.
 Container teardown probes are reset separately and excluded from per-test hits,
 so one class's cleanup cannot contribute coverage to the next class's tests.
@@ -257,11 +262,26 @@ snapshots already inside their destination pool are used in place; snapshots fro
 other workspaces are still copied.
 
 Outputs under `results/policy/` include the plan, segment compositions, survival
-and first failures, coverage per commit and totals, per-policy event tables,
+and state changes, coverage per commit and totals, per-policy event tables,
 `summary.csv`, `summary.md`, `consistency.md`, and a multi-panel
 `survival-by-commit.svg`. `none/survival.csv` is byte-for-byte identical to the
 baseline. Summary counts of tests entering after t count segment entries; a reset
 can introduce a new source version of an existing developer test ID.
+
+Per-policy `survival.csv` holds, per group, `<group>_segment`,
+`<group>_segment_denominator`, `<group>_alive` (members of the active segment
+passing at the index), `<group>_broken`, `<group>_recovered`,
+`<group>_carried_alive` and `<group>_new_alive`. Within a segment, alive equals
+the previous row's alive minus broken plus recovered, and the report stage
+stops if that does not hold or a segment denominator changes.
+`state-changes.csv` (`index,sha,group,segment,id,change,state,flaky`) lists
+every break and recovery. Policy changed-line coverage at an index is the union
+over the active segment's members executed there, passing or failing;
+`coverage-commits.csv` adds `<group>_covered_passing`, the same union restricted
+to members passing at the index.
+
+The baseline must have been measured with the per-commit rule: a baseline whose
+`survival.csv` lacks the `<group>_broken` columns is refused.
 
 The checked-in [JSV plan](../examples/regen-policies/json-schema-validator/plan.md)
 and [ta4j plan](../examples/regen-policies/ta4j/plan.md) were generated without

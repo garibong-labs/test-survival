@@ -199,7 +199,6 @@ def items(exp, stage, config, state):
         rows = csv_rows(exp/'results'/filename)
         frozen = execution_groups(config, frozen_after_control(exp, config, {}))
         groups = list(frozen)
-        alive = read_json(exp/'results/alive-entering.json', {})
         changes = read_json(exp/'results/commit-paths.json', {})
         fingerprints = {}
         folders = {}
@@ -225,12 +224,6 @@ def items(exp, stage, config, state):
                     continue
                 methods = frozen[group]
                 key = group
-                if stage == 'cover':
-                    if group not in alive.get(index, {}):
-                        continue
-                    selected = set(alive[index][group])
-                    methods = [m for m in methods if m['id'] in selected]
-                    key = (group, tuple(m['id'] for m in methods))
                 if key not in fingerprints:
                     fingerprints[key] = adapter.run_fingerprints(methods)
                 imported = imported_file_valid(exp, str(path.relative_to(exp)), imported_files)

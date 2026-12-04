@@ -6,14 +6,19 @@ from .config import regenerates
 from .segments import execution_id, identity, key
 
 
-def covered_lines(b, policy, group, segment, index, members, executable, cache, reasons):
-    """Count each current coordinate once across the requested segment members."""
+def covered_lines(b, policy, group, segment, index, executable, cache, reasons):
+    """Count each current coordinate once across the segment members executed at the index.
+
+    Returns (covered, covered by passing members). Failing members executed
+    lines too; compile failures and absent members did not run and hold none.
+    """
+    members = segment['tests']
     affected = b.execution_config['survival'].get('selection') == 'affected'
     if affected:
         from .affected import logical_path
         raw = read_json(logical_path(b, policy, group, segment['segment'], index), {})
         logical = {key(row):row for row in raw.get('methods', [])}
-    hits = set()
+    hits = set(); passing = set()
     for test in members:
         if affected:
             found = logical.get(key(test))
@@ -29,15 +34,18 @@ def covered_lines(b, policy, group, segment, index, members, executable, cache, 
         elif not usable_lines(found):
             reasons.add('remeasure did not execute the method: '+str(found['remeasured_state']))
         else:
-            hits.update((f,int(n)) for f,n in found['lines'])
-    return '' if reasons else len(hits & executable)
+            lines = {(f,int(n)) for f,n in found['lines']}
+            hits |= lines
+            if found['state'] == 'pass':
+                passing |= lines
+    return ('', '') if reasons else (len(hits & executable), len(passing & executable))
 
 
 def active_segment(segments, index):
     return next(s for s in reversed(segments) if int(s['start']) <= index)
 
 
-def endpoint_totals(b, p, endpoints, segments, alive, missing, batch_missing):
+def endpoint_totals(b, p, endpoints, segments, missing, batch_missing):
     totals = []
     universes = {}
     cache = {}
@@ -48,9 +56,8 @@ def endpoint_totals(b, p, endpoints, segments, alive, missing, batch_missing):
         if active['segment'] > 1:
             if index not in universes:
                 universes[index] = coordinates(b.path, index, b.groups)
-            members = alive[str(index if active['start'] == index else index-1)][g]
             reasons = set()
-            covered = covered_lines(b,p,g,active,index,members,universes[index],cache,reasons)
+            covered, _ = covered_lines(b,p,g,active,index,universes[index],cache,reasons)
             row['covered_lines'] = covered
             row['percent'] = round(100*covered/len(universes[index]),3) if covered != '' and universes[index] else ''
             if reasons and (index,g) not in batch_missing:
@@ -71,7 +78,6 @@ def run(b, step):
     changes = read_csv(b.path/'results/changed-lines.csv')
     for p in policy_names:
         output = b.exp/'results/policy'/p
-        alive = read_json(output/'alive.json')
         segments = read_json(output/'segments.json')
         rows = []
         missing_path = output/'coverage-missing.csv'
@@ -102,25 +108,23 @@ def run(b, step):
             for g in b.groups:
                 baseline = g in references or not any(int(s['start']) <= index for s in segments[g][1:])
                 if baseline:
-                    value = change_row.get(partition+'_'+g+'_covered', '')
-                    covered = int(value) if value != '' else ''
+                    covered, covered_passing = (int(value) if value != '' else '' for value in
+                                                (change_row.get(partition+'_'+g+suffix, '') for suffix in ('_covered','_covered_passing')))
                 else:
                     reasons = {batch_missing[index,g]} if (index,g) in batch_missing else set()
                     active = active_segment(segments[g], index)
-                    members = alive[str(index)][g]
-                    if production and active['start'] != index:
-                        members = alive[str(index-1)][g]
-                    covered = covered_lines(b,p,g,active,index,members,executable,cache,reasons)
+                    covered, covered_passing = covered_lines(b,p,g,active,index,executable,cache,reasons)
                     if reasons and (index,g) not in batch_missing:
                         reason = '; '.join(sorted(reasons))
                         batch_missing[index,g] = reason
                         missing.append(dict(index=index, sha=row['sha'], group=g, reason=reason))
                 row[g+'_covered'] = covered
+                row[g+'_covered_passing'] = covered_passing
                 row[g+'_percent'] = round(100*covered/len(executable),3) if covered != '' and executable else ''
                 if g in references:
                     row[g+'_reference'] = 'baseline (no regeneration)'
             rows.append(row)
-        fields = ['index','sha','date','subject',denominator,*[g+s for g in b.groups for s in ('_covered','_percent')],
+        fields = ['index','sha','date','subject',denominator,*[g+s for g in b.groups for s in ('_covered','_percent','_covered_passing')],
                   *[g+'_reference' for g in references]]
         write_csv(output/'coverage-commits.csv',rows,fields)
         # Keep the report's total format; per-group denominators make missing
@@ -131,7 +135,7 @@ def run(b, step):
                      group_executable={g:sum(r[denominator] for r in measured[g]) for g in b.groups},
                      reference_groups=references, missing_indices=sorted({int(r['index']) for r in missing}))
         if production:
-            endpoint_totals(b, p, endpoints, segments, alive, missing, batch_missing)
+            endpoint_totals(b, p, endpoints, segments, missing, batch_missing)
             total['missing_indices'] = sorted({int(r['index']) for r in missing})
         write_json(output/'coverage-total.json',total)
         write_csv(output/'coverage-missing.csv',missing,['index','sha','group','reason'])

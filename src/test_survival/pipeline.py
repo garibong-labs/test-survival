@@ -408,7 +408,7 @@ def status(exp, config, *, display=None):
         from .io import read_csv
         records = read_csv(survival)
         if records:
-            rows.append('Survivors: ' + ', '.join(f'{k[:-6]}={v}' for k, v in records[-1].items() if k.endswith('_alive')))
+            rows.append('Passing at the last index: ' + ', '.join(f'{k[:-6]}={v}' for k, v in records[-1].items() if k.endswith('_alive')))
     path = exp / 'state/log.txt'
     if path.exists():
         lines = path.read_text().splitlines()

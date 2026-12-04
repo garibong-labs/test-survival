@@ -98,7 +98,7 @@ def test_exclusion_count_in_funnel_and_report(tmp_path, monkeypatch):
     write_csv(tmp_path/'results/survival.csv', [{'index': 0, 'dev_alive': 0, 'llm_alive': 0}],
               ['index', 'dev_alive', 'llm_alive'])
     write_json(tmp_path/'results/survival-consistency.json',
-               {'missing_records': [], 'nonincreasing': True, 'raw_count_matches': True})
+               dict(missing_records=[], transition_identity=True, alive_within_denominator=True, never_failed_at_most_alive=True, never_failed_nonincreasing=True, raw_count_matches=True))
     write_json(tmp_path/'results/coverage-consistency.json',
                {'identical_executable_line_sets': [], 'coverage_indices': [], 'missing': []})
     monkeypatch.setattr(report.tables, 'build', lambda *args: None)

@@ -24,6 +24,13 @@ EXAMPLE_HASHES = {
     'generate': 'fad542efedad766baad8bb3589c8fc44c55182f0eb8a09f00b793e71d34c1c14',
     'screen': '1b75e4db351c9c21b959d01f6523fa9e7eba53292ce0e5534ec56493759fea06',
     'control': '1b75e4db351c9c21b959d01f6523fa9e7eba53292ce0e5534ec56493759fea06',
+    # The per-commit rule (survival.definition, coverage.groups) changed these
+    # three; the five above are the values pinned under the cumulative rule.
+    'survive': '903a459397b533fde8aa37bbf4bd9fc00b63280f9a1334ccfcbd3708a5a9b348',
+    'cover': 'f71b25d57dc7c3649528e684734a26ef0ab74c423eadf5d020157104ae45ad2c',
+    'report': 'a0fc911ef9366a8511fd0c655c92ed9b831632e478d7ab80a84059f84022d482',
+}
+CUMULATIVE_RULE_HASHES = {
     'survive': '4e638c6b7d34e886421daf5acb426270c7ef7f8c55caadf74c6ec044c84d8ca4',
     'cover': 'c75bc05c37d9c70b2ea8d017369c057cccadef4d4ef4dfc809fe9515058557a8',
     'report': 'f38a752f10a4f15d8335306f6ce3b78017d4318efc3b341f7c6ea6c42c7fa0db',
@@ -182,8 +189,33 @@ def test_explicit_null_keeps_written_value_when_execution_fills_display(minimal)
 def test_original_written_hashes_are_still_pinned_without_accepting_removed_keys():
     raw=yaml.safe_load((Path(__file__).parent/'fixtures/jsv-run2-original.yaml').read_text())
     assert {stage:stage_hash(raw,stage) for stage in STAGES}==ORIGINAL_HASHES
+    with pytest.raises(ConfigError,match='cumulative-fixed-denominator was removed'):
+        validate(raw)
+    raw['survival']['definition']='per-commit-fixed-denominator';raw['coverage']['groups']='executed'
     with pytest.raises(ConfigError,match='dev_cache|retry_on_zero_compile'):
         validate(raw)
+
+
+def test_cumulative_rule_values_fail_validation_naming_the_last_supporting_commit(minimal):
+    for section,key,removed,current in [('survival','definition','cumulative-fixed-denominator','per-commit-fixed-denominator'),
+                                        ('coverage','groups','alive-entering','executed')]:
+        with pytest.raises(ConfigError,match=f'{section}.{key}: {removed} was removed.*{current}.*b1174d6'):
+            validate({**minimal,section:{key:removed}})
+        assert validate({**minimal,section:{key:current}})[section][key]==current
+    assert validate(minimal)['survival']['definition']=='per-commit-fixed-denominator'
+    assert validate(minimal)['coverage']['groups']=='executed'
+
+
+def test_per_commit_rule_keeps_prepare_through_control_hashes():
+    """Generated tests and developer baselines of experiments run under the
+    cumulative rule stay importable: only survive, cover and report change."""
+    path=Path(__file__).parents[1]/'examples/jsv-run2/experiment.yaml'
+    current=yaml.safe_load(path.read_text())
+    assert current['survival']['definition']=='per-commit-fixed-denominator' and current['coverage']['groups']=='executed'
+    old=deepcopy(current);old['survival']['definition']='cumulative-fixed-denominator';old['coverage']['groups']='alive-entering'
+    assert {stage:stage_hash(old,stage) for stage in STAGES}=={**EXAMPLE_HASHES,**CUMULATIVE_RULE_HASHES}
+    changed=[stage_hash(old,stage)!=stage_hash(current,stage) for stage in STAGES]
+    assert changed==[False]*5+[True]*3
 
 
 @pytest.mark.parametrize('patch,key', [

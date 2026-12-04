@@ -25,7 +25,7 @@ class SelectionLedger:
             self.index = index
         for row in rows:
             action = accounted(row).get('selection_action')
-            if action not in self.completed or row.get('state') in ('dead','not-selected'):
+            if action not in self.completed or row.get('state') == 'not-selected':
                 continue
             identity = (group, row['id'])
             prior = self.current.get(identity)

@@ -10,11 +10,10 @@ from ..io import read_json, write_json, write_csv
 from ..selection import Selector, carry, executed, counts
 from ..adapters.dependencies import RECORD_VERSION
 from ..rules.coverage import coordinates, projected_lines, usable_lines
-from ..rules.survival import dead_method
 from ..work import release_checkout
-from .config import active_plan, regenerates, COVERAGE_VERSION
+from .config import active_plan, regenerates, COVERAGE_VERSION, MARKERS
 from .accounting import accounted, SelectionLedger
-from .segments import execution_id, key, segment, regenerate, evaluate
+from .segments import execution_id, key, segment, regenerate, evaluate, state_changes, STATE_CHANGES
 from .execute import Runs, baseline_tests, baseline_observations, generator_methods, screening_exclusions, settle
 
 
@@ -53,7 +52,6 @@ def records_complete(b):
                     raw, rows = evidence(logical_path(b,p,g,s['segment'],index))
                     if raw.get('sha') != b.by_index[index]['sha'] or set(rows) != {key(t) for t in s['tests']}: return False
                     for k,row in rows.items():
-                        if row['state'] == 'dead': continue
                         if not usable_lines(row) or not current_dependencies(row): return False
                         origin = row.get('last_executed_index')
                         if origin is None or not s['start'] <= origin <= index: return False
@@ -143,14 +141,14 @@ class Decisions:
         return observed
 
     def measure(self, index, consumers, *, boundary=False):
-        """consumers: (policy, group, segment, alive method keys)."""
+        """consumers: (policy, group, segment). Every segment member is judged."""
         if not consumers: return {}
         sha = self.b.by_index[index]['sha']
         self.runs.initialize()
         context = self.selector.context(index, sha)
         wanted = {}; decisions = {}; previous = {}
         universe = None
-        for p,g,s,alive in consumers:
+        for p,g,s in consumers:
             slot = (p,g,s['segment'])
             path = logical_path(self.b,p,g,s['segment'],index)
             saved = read_json(path, {})
@@ -158,9 +156,6 @@ class Decisions:
             rows = {}; previous[slot] = saved_rows
             for t in s['tests']:
                 k = key(t)
-                if k not in alive:
-                    rows[k] = dead_method(t,index)
-                    continue
                 prior = self.history.get((*slot,k))
                 if not boundary and not self.selector.decision(prior,index,sha,context,start=s['start']):
                     rows[k] = carry(prior)
@@ -173,7 +168,7 @@ class Decisions:
             decisions[slot] = rows
         physical = self.physical(index,wanted,context) if wanted else {}
         result = {}
-        for p,g,s,alive in consumers:
+        for p,g,s in consumers:
             slot = (p,g,s['segment']); rows = decisions[slot]
             for t in s['tests']:
                 k = key(t)
@@ -193,7 +188,12 @@ class Decisions:
                     else:
                         rows[k] = settle({**t, **row}, verdict, [])
                 rows[k] = {**rows[k], 'id':key(t)}
-                if k in alive and (not self.production or rows[k].get('selection_action') != 'carried'):
+                # The history is the member's most recent execution. A member that
+                # did not pass has no carriable row: it is requested at every
+                # evaluated commit, and an older pass is never carried over a failure.
+                if rows[k]['state'] != 'pass':
+                    self.history.pop((*slot,k), None)
+                elif not self.production or rows[k].get('selection_action') != 'carried':
                     self.history[(*slot,k)] = rows[k]
             record = dict(index=index,sha=sha,segment=s['segment'],selection='affected',methods=list(rows.values()),
                           selection_counts=counts(rows.values()))
@@ -214,23 +214,23 @@ def survive(b, plan, pools, step):
     policies = {p['name']:p for p in b.options['set']}
     current = {p:{g:segment(1,0,ts,[]) for g,ts in frozen.items()} for p in policies}
     segments = {p:{g:[s] for g,s in gs.items()} for p,gs in current.items()}
-    alive = {p:{g:{key(t) for t in s['tests']} for g,s in gs.items()} for p,gs in current.items()}
+    passing = {p:{g:{key(t) for t in s['tests']} for g,s in gs.items()} for p,gs in current.items()}
     points = {p:{(x['group'],x['index']) for x in plan['points'] if x['trigger']==policy['trigger']
                  and x['index'] is not None and regenerates(b,x['group'],policy)} for p,policy in policies.items()}
-    curves = defaultdict(list); failures = defaultdict(list); alive_at = defaultdict(dict)
+    curves = defaultdict(list); changes = defaultdict(list)
     missing = defaultdict(dict); ledger = defaultdict(list); selection_at = {p:SelectionLedger() for p in policies}
     def emit(commit,p,event,stats):
         row = {k:commit[k] for k in ('index','sha','date','subject','evaluated')}; row['event'] = event
         for g in b.groups: row.update({g+'_'+k:v for k,v in stats[g].items()})
         curves[p].append(row)
     def record(p,g,index,rows,event):
-        useful = [accounted(r) for r in rows if r['state'] not in ('dead','not-selected')]
+        useful = [accounted(r) for r in rows if r['state'] not in MARKERS]
         ledger[p].append(dict(index=index,group=g,event=event,**counts(useful)))
         selection_at[p].record(index,g,useful)
         if any(not usable_lines(r) for r in useful): missing[p][index,g] = 'missing usable per-test coverage'
     for commit in b.curves:
         index = int(commit['index']); evaluable = index > 0 and b.evaluable(index)
-        consumers = [(p,g,s,alive[p][g]) for p,gs in current.items() for g,s in gs.items() if s['segment'] > 1]
+        consumers = [(p,g,s) for p,gs in current.items() for g,s in gs.items() if s['segment'] > 1]
         measured = decisions.measure(index,consumers) if evaluable else {}
         regenerated = []
         for p,policy in policies.items():
@@ -241,41 +241,32 @@ def survive(b, plan, pools, step):
                     if s['segment'] == 1:
                         observations = baseline_observations(b,index,g,s['tests'])
                     else: observations = measured[p,g]
-                    record(p,g,index,[r for r in observations if r['id'] in alive[p][g]],'evaluate')
-                alive[p][g],lost,stats[g] = evaluate(s,alive[p][g],observations,evaluated=evaluable)
-                failures[p].extend(dict(index=index,sha=commit['sha'],group=g,segment=s['segment'],id=t['id'],kind=t['state'],flaky=t.get('flaky',False)) for t in lost)
+                    record(p,g,index,observations,'evaluate')
+                passing[p][g],broken,recovered,stats[g] = evaluate(s,passing[p][g],observations,evaluated=evaluable)
+                changes[p].extend(state_changes(index,commit['sha'],g,s['segment'],broken,recovered))
             emit(commit,p,'evaluate',stats)
             triggered = [g for g in b.groups if (g,index) in points[p]]
             for g in triggered:
-                s = regenerate(current[p][g],alive[p][g],pools[g,index],action=policy['action'],developer=g in b.dev,seed=b.options['fill_seed'],index=index)
-                current[p][g] = s; segments[p][g].append(s); alive[p][g] = {key(t) for t in s['tests']}
-                regenerated.append((p,g,s,alive[p][g]))
-                _,_,stats[g] = evaluate(s,alive[p][g],[],evaluated=False)
+                # Fill keeps the members passing at this commit and replaces the others.
+                s = regenerate(current[p][g],passing[p][g],pools[g,index],action=policy['action'],developer=g in b.dev,seed=b.options['fill_seed'],index=index)
+                current[p][g] = s; segments[p][g].append(s); passing[p][g] = {key(t) for t in s['tests']}
+                regenerated.append((p,g,s))
+                _,_,_,stats[g] = evaluate(s,passing[p][g],[],evaluated=False)
             if triggered:
-                for g in b.groups: stats[g]['lost'] = 0
+                for g in b.groups: stats[g]['broken'] = stats[g]['recovered'] = 0
                 emit(commit,p,'regenerate',stats)
-            alive_at[p][str(index)] = {g:[t for t in current[p][g]['tests'] if key(t) in alive[p][g]] for g in b.groups}
         if regenerated:
             boundary = decisions.measure(index,regenerated,boundary=True)
-            for p,g,_,_ in regenerated: record(p,g,index,boundary[p,g],'regenerate')
+            for p,g,_ in regenerated: record(p,g,index,boundary[p,g],'regenerate')
         progress_counts = {a:sum(ledger.completed[a] for ledger in selection_at.values()) for a in ('executed','carried')}
         write_json(b.exp/'results/policy/selection-progress.json',
                    dict(config_hash=step.digest, index=index, **progress_counts))
         release_checkout(b.exp,b.execution_config,index)
-    baseline_alive = {g:{key(t) for t in ts} for g,ts in frozen.items()}; baseline_at = {}
-    for commit in b.curves:
-        index = int(commit['index'])
-        if index and b.evaluable(index):
-            for g,ts in frozen.items():
-                raw = {r['id']:r for r in b.raw(index,g)['methods']}
-                baseline_alive[g] -= {key(t) for t in ts if raw[t['origin_id']]['state'] != 'pass'}
-        baseline_at[str(index)] = {g:[t for t in ts if key(t) in baseline_alive[g]] for g,ts in frozen.items()}
-    write_json(b.exp/'results/policy/none/alive.json',baseline_at)
     for p in policies:
         directory = b.exp/'results/policy'/p
-        write_json(directory/'segments.json',segments[p]); write_json(directory/'alive.json',alive_at[p])
+        write_json(directory/'segments.json',segments[p])
         write_csv(directory/'survival.csv',curves[p],list(curves[p][0]))
-        write_csv(directory/'first-failures.csv',failures[p],['index','sha','group','segment','id','kind','flaky'])
+        write_csv(directory/'state-changes.csv',changes[p],STATE_CHANGES)
         write_csv(directory/'coverage-missing.csv',[dict(index=i,sha=b.by_index[i]['sha'],group=g,reason=r) for (i,g),r in sorted(missing[p].items())],['index','sha','group','reason'])
         write_json(directory/'selection-phases.json',ledger[p])
         totals = selection_at[p].rows()

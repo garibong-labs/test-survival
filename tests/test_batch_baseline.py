@@ -54,16 +54,21 @@ def test_batch_scope_projection_carries_and_resume(tmp_path,monkeypatch,workers)
     control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
     assert [j['index'] for j in jobs].count(0)==1 and {j['index'] for j in jobs}=={0,2,4,6}
     assert all(len([t for t in j['methods'] if t['method']=='b'])==1 for j in jobs)
-    if workers==1:
-        assert all(t['method']!='a' for j in jobs if j['index']>2 for t in j['methods'])
+    # `a` fails from index 2 on and is still requested at every evaluated index.
+    assert all(len([t for t in j['methods'] if t['method']=='a'])==1 for j in jobs)
     assert read_json(tmp_path/'results/coverage-index-aliases.json')=={'1':0,'3':2}
     rows=read_csv(tmp_path/'results/survival.csv')
     assert [r['dev_alive'] for r in rows]==['2','2','1','1','1','1','1']
     assert [r['evaluated'] for r in rows]==['yes','no','yes','no','yes','no','yes']
-    assert len(read_csv(tmp_path/'results/first-failures.csv'))==1
+    assert [(r['index'],r['group'],r['change']) for r in read_csv(tmp_path/'results/state-changes.csv')]==[('2','dev','broke')]
+    outcomes={(r['group'],r['id'].rsplit('|',1)[-1]):(r['outcome'],r['broken_commits']) for r in read_csv(tmp_path/'results/test-outcomes.csv')}
+    assert outcomes['dev','a']==('broken-at-end','3') and outcomes['dev','b']==('always-pass','0')
     coverage={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
     assert coverage[2]['scope_dev_covered']=='2'
-    assert coverage[4]['scope_dev_covered']=='1' and coverage[4]['scope_child_covered']=='1'
+    # The failing `a` still executes line 1; only `b` counts toward the passing-only value.
+    assert coverage[2]['scope_dev_covered_passing']=='1'
+    assert coverage[4]['scope_dev_covered']=='2' and coverage[4]['scope_dev_covered_passing']=='1' and coverage[4]['scope_child_covered']=='1'
+    assert coverage[4]['dev_broken']=='0' and coverage[2]['dev_broken']=='1'
     assert coverage[5]['scope_dev_covered']==''
     assert all(r['all_executable']==r['other_dev_covered']=='' for r in coverage.values())
     assert not list((tmp_path/'results/coverage').glob('*.xml*'))
@@ -220,7 +225,8 @@ def test_local_children_inherit_imported_batch_parent(tmp_path, monkeypatch, wit
     from test_survival.report.consistency import build
     summary=build(target,configs[target])
     carried=int(selection_evidence=='mixed')
-    assert summary['selection_totals']['dev']==dict(executed=4-carried,carried=carried)
+    # `a` fails from index 2 on and is executed at 2, 4 and 6 all the same.
+    assert summary['selection_totals']['dev']==dict(executed=6-carried,carried=carried)
     assert summary['selection_control']['dev']==dict(executed=2,carried=0)
     for g in ('child','leaf'):
         assert summary['selection_totals'][g]==dict(executed=3-carried,carried=carried)

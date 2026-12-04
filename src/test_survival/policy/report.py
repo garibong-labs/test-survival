@@ -11,15 +11,15 @@ def run(b):
     label = lambda g, p: g+' (baseline reference)' if not regenerates(b,g,p) else g
     none = root/'none'; none.mkdir(parents=True, exist_ok=True)
     shutil.copy2(b.path/'results/survival.csv',none/'survival.csv')
-    shutil.copy2(b.path/'results/first-failures.csv',none/'first-failures.csv')
+    shutil.copy2(b.path/'results/state-changes.csv',none/'state-changes.csv')
     changed = read_csv(b.path/'results/changed-lines.csv')
     reference_groups = [g for g in b.groups if not regenerates(b,g,'none')]
     partition = 'all' if b.execution_config.get('coverage', {}).get('universe') == 'production' else 'scope'
     denominator = partition+'_executable'
     baseline_coverage = [{**{k:r[k] for k in ('index','sha','date','subject',denominator)},
-                          **{g+s:r.get(partition+'_'+g+s,'') for g in b.groups for s in ('_covered','_percent')},
+                          **{g+s:r.get(partition+'_'+g+s,'') for g in b.groups for s in ('_covered','_percent','_covered_passing')},
                           **{g+'_reference':'baseline (no regeneration)' for g in reference_groups}} for r in changed]
-    write_csv(none/'coverage-commits.csv',baseline_coverage,['index','sha','date','subject',denominator,*[g+s for g in b.groups for s in ('_covered','_percent')],*[g+'_reference' for g in reference_groups]])
+    write_csv(none/'coverage-commits.csv',baseline_coverage,['index','sha','date','subject',denominator,*[g+s for g in b.groups for s in ('_covered','_percent','_covered_passing')],*[g+'_reference' for g in reference_groups]])
     write_json(none/'coverage-total.json',dict(executable=sum(int(r[denominator]) for r in changed if r[denominator]),
                                              groups={g:sum(int(r.get(partition+'_'+g+'_covered') or 0) for r in changed) for g in b.groups if not changed or any(r.get(partition+'_'+g+'_covered','') != '' for r in changed)},
                                              group_executable={g:sum(int(r[denominator]) for r in changed if r.get(partition+'_'+g+'_covered','') != '' and r[denominator]) for g in b.groups},
@@ -33,7 +33,7 @@ def run(b):
         row = dict(policy=p)
         table = [f'# {p}: survival by event', '', '| Index | Event | '+ ' | '.join(label(g,p) for g in b.groups)+' |', '|---:|---|'+ '|'.join('---:' for _ in b.groups)+'|']
         for r in curves[p]:
-            if r.get('event') == 'regenerate' or any(int(r[g+'_lost']) for g in b.groups) or int(r['index']) == 0 or (p != 'none' and any(int(s['start']) == int(r['index']) for gs in segments.values() for s in gs[1:])):
+            if r.get('event') == 'regenerate' or any(int(r[g+'_broken']) or int(r[g+'_recovered']) for g in b.groups) or int(r['index']) == 0 or (p != 'none' and any(int(s['start']) == int(r['index']) for gs in segments.values() for s in gs[1:])):
                 cells = []
                 for g in b.groups:
                     denominator = int(r[g+'_segment_denominator']) if p != 'none' else len(b.frozen[g])
@@ -56,12 +56,14 @@ def run(b):
                 n = int(r[g+'_alive'])
                 if not 0 <= n <= denominator:
                     raise ValueError('Survival outside segment denominator')
-                if previous and previous[0] == segment and (n > previous[1] or denominator != previous[2]):
-                    raise ValueError('Segment survival increased or denominator changed')
+                if previous and previous[0] == segment and denominator != previous[2]:
+                    raise ValueError('Segment denominator changed')
+                if previous and previous[0] == segment and n != previous[1]-int(r[g+'_broken'])+int(r[g+'_recovered']):
+                    raise ValueError('Segment survival differs from previous alive - broken + recovered')
                 previous = (segment,n,denominator)
             if segments and (segments[g][0]['segment_denominator'] != len(b.frozen[g])):
                 raise ValueError('Segment 1 differs from baseline')
-        checks.append(f'- {p}: non-increasing within every segment; fixed denominators; segment 1 equals baseline.')
+        checks.append(f'- {p}: alive = previous alive - broken + recovered within every segment; fixed denominators; segment 1 equals baseline.')
         summary.append(row)
     if (none/'survival.csv').read_bytes() != (b.path/'results/survival.csv').read_bytes():
         raise ValueError('none differs from baseline')

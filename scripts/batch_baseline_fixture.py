@@ -67,7 +67,7 @@ def main(root, selection='all'):
     call('resume-survive',['run',interrupted,'--stage','survive','--no-panel'])
     call('resume-cover',['run',interrupted,'--stage','cover','--no-panel'])
     call('resumed-status',['status',interrupted,'--no-panel'])
-    for name in ('survival.csv','first-failures.csv','changed-lines.csv'):
+    for name in ('survival.csv','state-changes.csv','changed-lines.csv'):
         assert (baseline/'results'/name).read_bytes()==(interrupted/'results'/name).read_bytes(),name
     sys.path.insert(0,str(code/'src'))
     from test_survival.io import read_json,read_csv

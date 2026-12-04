@@ -179,7 +179,7 @@ def compare(root,policy=False):
                     for k,value in states[g].items():result[str((index,g,s['segment'],k,event['event']))]=value
             return result
         for p in ('reset','fill'):
-            for name in ('survival.csv','first-failures.csv','coverage-commits.csv','coverage-missing.csv'):
+            for name in ('survival.csv','state-changes.csv','coverage-commits.csv','coverage-missing.csv'):
                 values={m:read_csv(e/'results/policy'/p/name) for m,e in exps.items()}
                 # IDs include equal source hashes and do not depend on output roots.
                 diff('policy-table',[p,name],values['all'],values['affected'])
@@ -208,7 +208,7 @@ def compare(root,policy=False):
                             if states[m][g][t['id']]=='pass':states[m][g][t['id']]=t['state']
             for g in groups:
                 for ident,value in states['all'][g].items():diff('method',[index,g,ident],value,states['affected'][g][ident])
-        for name in ('first-failures.csv','changed-lines.csv','coverage-commits.csv'):
+        for name in ('state-changes.csv','changed-lines.csv','coverage-commits.csv'):
             diff(name,'table',read_csv(exps['all']/'results'/name),read_csv(exps['affected']/'results'/name))
         for path in logical_glob(exps['all']/'results/coverage','*-lines.csv'):
             diff('scope-lines',path.name,read_csv(path),read_csv(exps['affected']/'results/coverage'/path.name))
@@ -224,7 +224,7 @@ def compare(root,policy=False):
                     path=exp/f'results/{"raw" if index else "control"}/{index}-{group}.json'
                     derived=exp/f'results/raw-derived/{index}-{group}.json'
                     if index and result_exists(derived):path=derived
-                    observed[mode]={t['id']:t for t in read_json(path)['methods'] if t['state']!='dead'}
+                    observed[mode]={t['id']:t for t in read_json(path)['methods']}
                 for ident in observed['all'].keys() & observed['affected'].keys():
                     rows={m:observed[m][ident] for m in exps}
                     lines={m:{tuple(line) for line in rows[m].get('lines',[])} for m in exps}

@@ -1,0 +1,129 @@
+"""Coverage, outcome and per-test outputs of the per-commit rule (batch execution)."""
+from copy import deepcopy
+
+import pytest
+
+from test_batch_baseline import fixture, setup_worker
+from test_survival.adapters.java_maven import JavaMavenAdapter
+from test_survival.io import read_csv, read_json, write_csv
+from test_survival.report import per_test, tables
+from test_survival.stages import control, cover, survive
+
+A = 'src/main/java/A.java'
+# `a` covers line 1 and `b` line 2 of the two changed lines; `c` (group o) covers none.
+# Evaluated indices are 2, 4 and 6: `a` fails at 2, does not compile at 4, passes at 6.
+STATES = {(2,'a'):'fail', (4,'a'):'compile-fail'}
+
+
+def measured(tmp_path, monkeypatch):
+    config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
+    jobs = []; setup_worker(monkeypatch, jobs)
+    def worker(self, job):
+        jobs.append(deepcopy(job))
+        methods = []
+        for t in job['methods']:
+            state = STATES.get((job['index'], t['method']), 'pass')
+            lines = [] if state == 'compile-fail' or t['method'] == 'c' else [[A, 1 if t['method'] == 'a' else 2]]
+            methods.append(dict(t, state=state, message='', lines=lines))
+        return dict(index=job['index'], sha=job['sha'], status='evaluated', coverage_version=3, coverage_status='complete',
+                    coverage_reason='', universe=[[A,1],[A,2]], files=[], compile=[], runs=[], methods=methods)
+    monkeypatch.setattr(JavaMavenAdapter, 'worker', worker)
+    control.run(tmp_path, config); survive.run(tmp_path, config); cover.run(tmp_path, config)
+    return config, jobs
+
+
+def test_coverage_unions_every_executed_method_and_reports_the_passing_only_value(tmp_path, monkeypatch):
+    config, jobs = measured(tmp_path, monkeypatch)
+    assert all(sorted(t['method'] for t in j['methods']) == ['a','b','c'] for j in jobs)
+    coverage = {int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    value = lambda index, name: coverage[index][name]
+    assert [value(i,'scope_executable') for i in (2,4,6)] == ['2','2','2']
+    # Index 2: the failing `a` executed line 1. Index 4: `a` did not compile, so it
+    # contributes nothing, and the index is not reported as missing coverage.
+    assert [value(i,'scope_dev_covered') for i in (2,4,6)] == ['2','1','2']
+    assert [value(i,'scope_dev_covered_passing') for i in (2,4,6)] == ['1','1','2']
+    assert [value(i,'scope_dev_percent') for i in (2,4,6)] == ['100.0','50.0','100.0']
+    assert [value(i,'scope_o_covered') for i in (2,4,6)] == ['0','0','0']
+    assert [value(i,'dev_broken') for i in (2,4,6)] == ['1','0','0']
+    assert value(5,'scope_dev_covered') == ''  # build failure: not evaluated
+    assert {m['index'] for m in read_json(tmp_path/'results/coverage-consistency.json')['missing']} == {5}
+    lines = {int(r['line']):r for r in read_csv(tmp_path/'results/coverage/2-dev-lines.csv')}
+    assert (lines[1]['covered'], lines[1]['covered_passing']) == ('yes', 'no')
+    assert (lines[2]['covered'], lines[2]['covered_passing']) == ('yes', 'yes')
+    assert not (tmp_path/'results/alive-entering.json').exists()
+
+
+def test_survival_outcomes_and_tables(tmp_path, monkeypatch):
+    config, _ = measured(tmp_path, monkeypatch)
+    curves = read_csv(tmp_path/'results/survival.csv')
+    assert [r['dev_alive'] for r in curves] == ['2','2','1','1','1','1','2']
+    assert [r['dev_never_failed'] for r in curves] == ['2','2','1','1','1','1','1']
+    for previous, row in zip(curves, curves[1:]):
+        for g in ('dev','child','o'):
+            assert int(row[g+'_alive']) == int(previous[g+'_alive'])-int(row[g+'_broken'])+int(row[g+'_recovered'])
+    changes = [(r['index'], r['id'].rsplit('|',1)[-1], r['change'], r['state']) for r in read_csv(tmp_path/'results/state-changes.csv')]
+    assert changes == [('2','a','broke','fail'), ('6','a','recovered','pass')]
+    outcomes = {(r['group'], r['id'].rsplit('|',1)[-1]):r for r in read_csv(tmp_path/'results/test-outcomes.csv')}
+    assert {k:(r['outcome'], r['broken_commits'], r['first_broken_index'], r['last_state']) for k,r in outcomes.items()} == {
+        ('dev','a'):('recovered','2','2','pass'), ('dev','b'):('always-pass','0','','pass'),
+        ('child','b'):('always-pass','0','','pass'), ('o','c'):('always-pass','0','','pass')}
+    tables.build(tmp_path, config)
+    table1 = (tmp_path/'results/table1-survival-by-event.md').read_text()
+    assert all(f'| {i} |' in table1 for i in (0,2,6)) and '| 4 |' not in table1  # t, last, and where a count changed
+    table2 = (tmp_path/'results/table2-breaking-commits.md').read_text()
+    assert 'recover' in table2.lower() and '| 2 |' in table2 and '| 6 |' in table2 and '| 4 |' not in table2
+    table5 = (tmp_path/'results/table5-test-outcomes.md').read_text()
+    row = next(line for line in table5.splitlines() if line.startswith('| Dev |') or line.startswith('| dev |'))
+    assert [c.strip() for c in row.split('|')[2:-1]] == ['2', '1 (50.0%)', '1 (50.0%)', '0 (0.0%)', '0', '0', '0', '2', '2', '2']
+    assert not (tmp_path/'results/first-failures.csv').exists()
+
+
+def test_per_test_files_agree_with_changed_lines(tmp_path, monkeypatch):
+    config, jobs = measured(tmp_path, monkeypatch)
+    count = len(jobs)
+    pairs = read_csv(tmp_path/'results/per-test-changed-lines.csv')
+    assert not (tmp_path/'results/per-test-changed-lines.csv').exists()  # written compressed
+    assert (tmp_path/'results/per-test-changed-lines.csv.gz').exists()
+    short = lambda r: (int(r['index']), r['group'], r['id'].rsplit('|',1)[-1])
+    by_pair = {short(r):r for r in pairs}
+    # One pair per method that ran, passing or failing; the compile failure at index 4 forms none.
+    assert sorted(k for k in by_pair if k[1] == 'dev') == [(2,'dev','a'),(2,'dev','b'),(4,'dev','b'),(6,'dev','a'),(6,'dev','b')]
+    assert (by_pair[2,'dev','a']['state'], by_pair[2,'dev','a']['covered'], by_pair[2,'dev','a']['executable']) == ('fail','1','2')
+    assert all(r['covered'] == '0' for k,r in by_pair.items() if k[1] == 'o')
+    commits = {(int(r['index']), r['group']):r for r in read_csv(tmp_path/'results/per-test-changed-lines-commits.csv')}
+    changed = {int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    assert sorted({i for i,_ in commits}) == [2,4,6]
+    for (index, group), row in commits.items():
+        assert row['union_covered'] == changed[index][f'scope_{group}_covered']
+        assert row['executable'] == changed[index]['scope_executable']
+    assert {k:(r['executed'], r['touching'], r['max_covered'], r['median_covered_touching'], r['sum_covered']) for k,r in commits.items() if k[1] == 'dev'} == {
+        (2,'dev'):('2','2','1','1','2'), (4,'dev'):('1','1','1','1','1'), (6,'dev'):('2','2','1','1','2')}
+    assert commits[4,'o']['touching'] == '0' and commits[4,'o']['median_covered_touching'] == ''
+    tests = {(r['group'], r['id'].rsplit('|',1)[-1]):r for r in read_csv(tmp_path/'results/per-test-changed-lines-tests.csv')}
+    assert {k:(r['commits_executed'], r['commits_touching'], r['mean_fraction'], r['outcome'], r['broke_touching'], r['broke_not_touching'])
+            for k,r in tests.items()} == {
+        ('dev','a'):('2','2','0.5','recovered','1','0'), ('dev','b'):('3','3','0.5','always-pass','0','0'),
+        ('child','b'):('3','3','0.5','always-pass','0','0'), ('o','c'):('3','0','0.0','always-pass','0','0')}
+    values = per_test.summary(tmp_path, config)
+    assert values['dev'] == dict(executable=6, union_covered=5, indices=3, pairs=5, touching_pairs=5, mean_fraction=0.5,
+                                 mean_fraction_touching=0.5, mean_best_single=0.5, never_touching=0, methods=2)
+    assert values['o']['never_touching'] == 1 and values['o']['mean_fraction_touching'] is None
+    tables.build(tmp_path, config)
+    table6 = (tmp_path/'results/table6-per-test-changed-line-coverage.md').read_text()
+    assert '5 / 6 (83.33%)' in table6 and 'pair-weighted' in table6
+    # Building the files reads recorded lines only.
+    assert per_test.build(tmp_path, config) == len(pairs) and len(jobs) == count
+    # A disagreement with changed-lines.csv is an error, never a silent difference.
+    rows = read_csv(tmp_path/'results/changed-lines.csv'); assert rows[0]['index'] == '2'; rows[0]['scope_dev_covered'] = '1'
+    write_csv(tmp_path/'results/changed-lines.csv', rows, list(rows[0]))
+    with pytest.raises(RuntimeError, match='Per-test union differs from changed-lines.csv at index 2 for dev'):
+        per_test.build(tmp_path, config)
+
+
+def test_legacy_execution_writes_no_per_test_files(tmp_path, monkeypatch):
+    config, _ = measured(tmp_path, monkeypatch)
+    assert (tmp_path/'results/per-test-changed-lines-tests.csv').exists()
+    config['survival']['execution'] = 'legacy'
+    assert per_test.build(tmp_path, config) is None
+    assert not list((tmp_path/'results').glob('per-test-changed-lines*'))
+    assert per_test.summary(tmp_path, config) is None

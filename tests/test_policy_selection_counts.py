@@ -33,7 +33,8 @@ def test_policy_counts_legacy_baseline_and_repairs_completed_totals(baseline,mon
     monkeypatch.setattr(execute.Runs,'initialize',unexpected)
     before={p:p.read_bytes() for p in root.rglob('*') if p.is_file()}
     folder=exp/'results/policy/keep'
-    expected=[dict(index=2,group='dev-scope',executed=1,carried=0)]
+    # The method fails from index 2 on and is still executed at index 3.
+    expected=[dict(index=i,group='dev-scope',executed=1,carried=0) for i in (2,3)]
     if not skip_first:expected.insert(0,dict(index=1,group='dev-scope',executed=int(first_action!='carried'),carried=int(first_action=='carried')))
     totals={action:sum(r[action] for r in expected) for action in ('executed','carried')}
     calls=[]
@@ -47,8 +48,8 @@ def test_policy_counts_legacy_baseline_and_repairs_completed_totals(baseline,mon
         assert [{k:v for k,v in row.items() if k!='event'} for row in read_json(folder/'selection-phases.json') if row['executed'] or row['carried']]==expected
         progress=read_json(exp/'results/policy/selection-progress.json')
         assert {a:progress[a] for a in totals}==totals
-    assert read_csv(folder/'first-failures.csv')[0]['index']=='2'
-    tables={p:p.read_bytes() for p in (folder/'survival.csv',folder/'first-failures.csv')}
+    assert [(r['index'],r['change']) for r in read_csv(folder/'state-changes.csv')]==[('2','broke')]
+    tables={p:p.read_bytes() for p in (folder/'survival.csv',folder/'state-changes.csv')}
     # Resume an old completed aggregate, retaining pools/physical evidence.
     state=exp/'state/policy-survive.json';old=read_json(state);old['revision']['survive']=3;write_json(state,old)
     write_json(folder/'selection-counts.json',[])
@@ -85,7 +86,7 @@ def test_regenerated_fill_counts_untagged_reused_physical_rows(baseline,monkeypa
     exp,config,root=baseline
     config['policies']['set']=[dict(name='fill',trigger='release',action='fill',developer='regenerate')]
     b=Baseline(exp,config)
-    for commit in b.curves:commit['dev-scope_alive']='1';commit['dev-scope_lost']='0'
+    for commit in b.curves:commit['dev-scope_alive']='1';commit['dev-scope_broken']='0'
     plan=build_plan(b);steps=Steps(b,plan);frozen=execute.baseline_tests(b)['dev-scope'];test=frozen[0]
     for index in (1,2,3):
         row=dict(test,id=test['origin_id'],state='pass',lines=[])
@@ -103,7 +104,7 @@ def test_regenerated_fill_counts_untagged_reused_physical_rows(baseline,monkeypa
     steps('survive',run,outputs=[out/'survival.csv'])
     assert read_json(out/'selection-counts.json')==[dict(index=i,group='dev-scope',executed=1,carried=0) for i in (1,2,3)]
     assert read_json(out/'final-summary.json')['selection_totals']['dev-scope']==dict(executed=3,carried=0)
-    assert not read_csv(out/'first-failures.csv')
+    assert not read_csv(out/'state-changes.csv')
     saved={p:p.read_bytes() for p in (exp/'results/policy/runs').rglob('*') if p.is_file()}
     state=exp/'state/policy-survive.json';old=read_json(state);old['revision']['survive']=4;write_json(state,old)
     write_json(out/'selection-counts.json',[])
@@ -121,7 +122,7 @@ def test_policy_accounting_does_not_rescan_prior_indices(baseline,monkeypatch,se
     config['survival']['selection']=selection
     config['policies']['set']=[dict(name='keep',trigger='release',action='reset',developer='keep')]
     b=Baseline(exp,config);anchor=deepcopy(b.curves[0]);template=b.curves[1]
-    b.curves=[anchor]+[dict(template,index=str(i),sha=f'commit{i}',**{'dev-scope_alive':'1','dev-scope_lost':'0'}) for i in range(1,31)]
+    b.curves=[anchor]+[dict(template,index=str(i),sha=f'commit{i}',**{'dev-scope_alive':'1','dev-scope_broken':'0'}) for i in range(1,31)]
     b.by_index={int(c['index']):c for c in b.curves}
     for index in range(1,31):
         write_json(root/f'results/raw/{index}-dev-scope.json',dict(methods=[dict(b.frozen['dev-scope'][0],state='pass',lines=[],selection_action='executed')]))

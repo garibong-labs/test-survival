@@ -2,6 +2,7 @@ from ..denominators import denominator_counts, control_excluded
 from ..config import group_names,group_labels
 """Report tables retain the reference's ordering, punctuation, and rounding."""
 from collections import Counter
+from statistics import median
 from ..io import result_exists, read_csv,read_json,atomic_text,write_json
 from ..panel import notify
 
@@ -14,20 +15,23 @@ def build(exp,config):
     groups=group_names(config)
     labels=group_labels(config)
     counts=denominator_counts(exp, config)
-    curves=read_csv(exp/'results/survival.csv');losses=read_csv(exp/'results/first-failures.csv')
+    curves=read_csv(exp/'results/survival.csv');changes=read_csv(exp/'results/state-changes.csv')
     last=curves[-1]
-    events=[r for r in curves if r['index']=='0' or any(int(r[g+'_lost']) for g in groups) or r['index']==last['index']]
-    lines=['# Table 1. Survival by event','','| Index | Date | Subject | '+' | '.join(labels[g] for g in groups)+' |','|---:|---|---|'+'---:|'*len(groups)]
+    events=[r for previous,r in zip([None,*curves],curves) if previous is None or r['index']==last['index']
+            or any(r[g+'_alive']!=previous[g+'_alive'] for g in groups)]
+    lines=['# Table 1. Survival by event','','Cells show methods passing at the index. Rows are t, the last index and every index where a count changed.','','| Index | Date | Subject | '+' | '.join(labels[g] for g in groups)+' |','|---:|---|---|'+'---:|'*len(groups)]
     for r in events:lines.append('| '+' | '.join([r['index'],r['date'][:10],md(r['subject']),*[pct(int(r[g+'_alive']),counts[g]) for g in groups]])+' |')
     atomic_text(exp/'results/table1-survival-by-event.md','\n'.join(lines)+'\n')
     notify(exp)
-    lines=['# Table 2. Breaking commits','','Cells show methods lost and first-failure kinds.','','| Index | '+' | '.join(labels[g] for g in groups)+' |','|---:|'+'---|'*len(groups)]
-    for index in sorted({int(r['index']) for r in losses}):
+    lines=['# Table 2. Breaking and recovering commits','','Broken: methods that passed at the previous evaluated commit and do not pass here, with their failure kinds. Recovered: methods that did not pass at the previous evaluated commit and pass here.','','| Index | '+' | '.join(labels[g]+' '+kind for g in groups for kind in ('broken','recovered'))+' |','|---:|'+'---|---:|'*len(groups)]
+    for index in sorted({int(r['index']) for r in changes}):
         cells=[]
         for g in groups:
-            subset=[r for r in losses if int(r['index'])==index and r['group']==g]
-            kinds=Counter(r['kind'] for r in subset)
-            cells.append(str(len(subset))+(' ('+', '.join(f'{k}: {v}' for k,v in sorted(kinds.items()))+')' if subset else ''))
+            subset=[r for r in changes if int(r['index'])==index and r['group']==g]
+            kinds=Counter(r['state'] for r in subset if r['change']=='broke')
+            broken=sum(kinds.values())
+            cells.append(str(broken)+(' ('+', '.join(f'{k}: {v}' for k,v in sorted(kinds.items()))+')' if broken else ''))
+            cells.append(str(len(subset)-broken))
         lines.append('| '+str(index)+' | '+' | '.join(cells)+' |')
     atomic_text(exp/'results/table2-breaking-commits.md','\n'.join(lines)+'\n')
     notify(exp)
@@ -35,12 +39,12 @@ def build(exp,config):
     rows=read_csv(exp/'results/changed-lines.csv')
     for row in rows:
         for key in row:
-            if key.endswith(('_covered','_executable','_lost')) and row[key]!='':row[key]=int(row[key])
+            if key.endswith(('_covered','_covered_passing','_executable','_broken')) and row[key]!='':row[key]=int(row[key])
     coverage=read_json(exp/'results/coverage-consistency.json')
-    lines=['# Table 3. Changed-line coverage','','Coverage uses methods alive entering each index. Changed-line coordinates are the post-image added/modified lines. Build failures and missing coverage remain unavailable.','']
+    lines=['# Table 3. Changed-line coverage','','Coverage is the union over every group method executed at the index, passing or failing. "Passing only" restricts the union to methods passing at the index. Changed-line coordinates are the post-image added/modified lines. Build failures and missing coverage remain unavailable.','']
     totals={}
     for category in ['all','scope','other']:
-        lines += ['## '+category.capitalize()+' files','','| Index | Subject | Executable lines | '+' | '.join(labels[g]+' covered' for g in groups)+' | '+' | '.join(labels[g]+' lost' for g in groups)+' |','|---:|---|---:|'+'---:|'*(2*len(groups))]
+        lines += ['## '+category.capitalize()+' files','','| Index | Subject | Executable lines | '+' | '.join(labels[g]+' covered' for g in groups)+' | '+' | '.join(labels[g]+' passing only' for g in groups)+' | '+' | '.join(labels[g]+' broken' for g in groups)+' |','|---:|---|---:|'+'---:|'*(3*len(groups))]
         if scope_only and category != 'scope':
             lines.append('Unavailable: batch execution measures scope files only.')
             totals[category] = dict(executable=None, **{g:None for g in groups})
@@ -49,19 +53,22 @@ def build(exp,config):
         for row in visible:
             n=row[category+'_executable'];cells=[row['index'],md(row['subject']),str(n)]
             cells += [pct(row[category+'_'+g+'_covered'],n) if row[category+'_'+g+'_covered']!='' else 'unavailable' for g in groups]
-            cells += [str(row[g+'_lost']) for g in groups]
+            cells += [pct(value,n) if value!='' else 'unavailable' for g in groups for value in [row.get(category+'_'+g+'_covered_passing','')]]
+            cells += [str(row[g+'_broken']) for g in groups]
             lines.append('| '+' | '.join(cells)+' |')
         common=[r for r in visible if all(r[category+'_'+g+'_covered']!='' for g in groups)]
         n=sum(r[category+'_executable'] for r in common)
         covered={g:sum(r[category+'_'+g+'_covered'] for r in common) for g in groups}
-        lost={g:sum(r[g+'_lost'] for r in common) for g in groups}
-        totals[category]=dict(executable=n,**covered,methods_lost_in_listed_commits=lost)
-        lines.append('| Total | Common measured commits | '+str(n)+' | '+' | '.join(pct(covered[g],n) for g in groups)+' | '+' | '.join(str(lost[g]) for g in groups)+' |')
+        broken={g:sum(r[g+'_broken'] for r in common) for g in groups}
+        # Legacy execution holds no per-method lines: its passing-only values are unavailable.
+        passing={g:sum(r[category+'_'+g+'_covered_passing'] for r in common) if all(r.get(category+'_'+g+'_covered_passing','')!='' for r in common) else None for g in groups}
+        totals[category]=dict(executable=n,**covered,covered_passing=passing,methods_broken_in_listed_commits=broken)
+        lines.append('| Total | Common measured commits | '+str(n)+' | '+' | '.join(pct(covered[g],n) for g in groups)+' | '+' | '.join(pct(passing[g],n) if passing[g] is not None else 'unavailable' for g in groups)+' | '+' | '.join(str(broken[g]) for g in groups)+' |')
         lines.append('')
     lines.append(f'Production-change commits: {len(rows)}. Commits with zero executable changed lines: {coverage["zero_executable_change_commits"]}. Commits without an executable-line measurement: {coverage["unavailable_commits"]}.')
     atomic_text(exp/'results/table3-changed-line-coverage.md','\n'.join(lines)+'\n')
     notify(exp)
-    lines=['# Table 4. Exposure versus break','','Exposure is coverage at c−1 of at least one executable pre-image changed line. Break is any cumulative first failure at c. Pure insertions are unexposed.','','| Exposure / break | '+' | '.join(labels[g] for g in groups)+' |','|---|'+'---:|'*len(groups)]
+    lines=['# Table 4. Exposure versus break','','Exposure is coverage at c−1 of at least one executable pre-image changed line by a method executed there. Break is at least one method newly broken at c. Pure insertions are unexposed.','','| Exposure / break | '+' | '.join(labels[g] for g in groups)+' |','|---|'+'---:|'*len(groups)]
     if scope_only:
         lines.insert(3, 'Batch exposure uses scope files only.')
     exposure={g:Counter() for g in groups}
@@ -69,8 +76,8 @@ def build(exp,config):
         for g in groups:
             pre=row[g+'_pre_image_covered'];post=row[('scope_' if scope_only else 'all_')+g+'_covered']
             if pre=='' or post=='':exposure[g]['unavailable']+=1
-            else:exposure[g][(pre>0,row[g+'_lost']>0)]+=1
-    for label,key in [('Exposed / lost',(True,True)),('Exposed / no loss',(True,False)),('Unexposed / lost',(False,True)),('Unexposed / no loss',(False,False)),('Unavailable','unavailable')]:
+            else:exposure[g][(pre>0,row[g+'_broken']>0)]+=1
+    for label,key in [('Exposed / broken',(True,True)),('Exposed / none broken',(True,False)),('Unexposed / broken',(False,True)),('Unexposed / none broken',(False,False)),('Unavailable','unavailable')]:
         lines.append('| '+label+' | '+' | '.join(str(exposure[g][key]) for g in groups)+' |')
     atomic_text(exp/'results/table4-exposure-vs-break.md','\n'.join(lines)+'\n')
     notify(exp)
@@ -89,3 +96,40 @@ def build(exp,config):
     atomic_text(exp/'results/coverage-t.md','\n'.join(lines)+'\n')
     notify(exp)
     coverage.update(totals=totals,baseline=baseline);write_json(exp/'results/coverage-consistency.json',coverage)
+    outcomes(exp,groups,labels,counts)
+    per_test_table(exp,config,groups,labels)
+
+
+def outcomes(exp,groups,labels,counts):
+    rows=read_csv(exp/'results/test-outcomes.csv')
+    lines=['# Table 5. Test outcomes','','Always pass: passes at every evaluated commit. Recovered: did not pass at one or more evaluated commits and passes at the last one. Broken at end: does not pass at the last evaluated commit, split by its state there. Broken commits: evaluated commits where a method did not pass, over methods with at least one.','',
+           '| Group | Methods | Always pass | Recovered | Broken at end | Compile failure | Run failure | Absent | Broken commits: median | min | max |','|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+    for g in groups:
+        members=[r for r in rows if r['group']==g];kinds=Counter(r['outcome'] for r in members)
+        ended=Counter('compile' if r['last_state']=='compile-fail' else 'absent' if r['last_state']=='absent' else 'run' for r in members if r['outcome']=='broken-at-end')
+        spans=[int(r['broken_commits']) for r in members if int(r['broken_commits'])]
+        lines.append('| '+' | '.join([labels[g],str(counts[g]),*[pct(kinds[k],counts[g]) for k in ('always-pass','recovered','broken-at-end')],
+                                      *[str(ended[k]) for k in ('compile','run','absent')],
+                                      *([f'{median(spans):g}',str(min(spans)),str(max(spans))] if spans else ['n/a']*3)])+' |')
+    atomic_text(exp/'results/table5-test-outcomes.md','\n'.join(lines)+'\n')
+    notify(exp)
+
+
+def per_test_table(exp,config,groups,labels):
+    from . import per_test
+    path=exp/'results/table6-per-test-changed-line-coverage.md'
+    values=per_test.summary(exp,config)
+    if values is None:
+        path.unlink(missing_ok=True)
+        return
+    share=lambda value:f'{100*value:.2f}%' if value is not None else 'n/a'
+    lines=['# Table 6. Per-test changed-line coverage','','A pair is one test method at one evaluated commit with at least one executable changed line, where the method ran (passing or failing). A pair touches when the method executes at least one of that commit\'s changed lines.','',
+           '| Group | Union covered / executable | Pairs | Pairs touching | Mean coverage, all pairs | Mean coverage, touching pairs | Best single test, mean over commits | Methods never touching |','|---|---:|---:|---:|---:|---:|---:|---:|']
+    for g in groups:
+        v=values[g]
+        lines.append('| '+' | '.join([labels[g],f'{v["union_covered"]} / {v["executable"]} ({share(v["union_covered"]/v["executable"] if v["executable"] else None)})',str(v['pairs']),
+                                      pct(v['touching_pairs'],v['pairs']),share(v['mean_fraction']),share(v['mean_fraction_touching']),share(v['mean_best_single']),
+                                      f'{v["never_touching"]} / {v["methods"]}'])+' |')
+    lines += ['','The union is line-weighted over all commits. The per-test means are pair-weighted.']
+    atomic_text(path,'\n'.join(lines)+'\n')
+    notify(exp)

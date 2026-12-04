@@ -16,6 +16,28 @@ from .rules.dev_denominator import denominator_file, unmapped_note
 
 
 UNMAPPED_AUDIT = 'dev/dev-unmapped-excluded.csv'
+# Records measured under the removed cumulative rule skip methods after their
+# first failure, so they cannot stand in for per-commit observations.
+SURVIVAL_RULE = 'per-commit'
+OLD_RULE = ('measured under the removed cumulative survival rule (last supported by tool commit b1174d6); '
+            'measure the source again with this tool')
+MEASURED = ('raw', 'raw-derived', 'coverage', 'raw-coverage')
+
+
+def check_source_rule(source, name, relatives, plan):
+    """Refuse per-commit records of a group measured under the cumulative rule."""
+    measured = [r for r in relatives if Path(r).parts[1] in MEASURED]
+    if not measured:
+        return
+    curves = source/'results/survival.csv'
+    if result_exists(curves):
+        rows = read_csv(curves)
+        if rows and name+'_broken' not in rows[0]:
+            raise PipelineError(f'dev-results refused: {name} in {source} was {OLD_RULE}')
+    for relative in measured:
+        if Path(relative).parts[1] in ('raw', 'raw-derived') and relative.endswith('.json'):
+            if any(m.get('state') == 'dead' for m in (read_json(plan[relative], {}) or {}).get('methods', [])):
+                raise PipelineError(f'dev-results refused: {name} in {source} was {OLD_RULE}')
 
 
 def refresh_unmapped_metadata(exp):
@@ -203,6 +225,7 @@ def import_results(exp, source, config):
                     target = relative.replace(f'results/{source_folder}/', f'results/{target_folder}/', 1)
                     plan[target] = plan.pop(relative)
                     group_paths[position] = target
+        check_source_rule(source, name, group_paths, plan)
         control = f'results/control/0-{name}.json'
         if control not in plan:
             raise PipelineError(f'dev-results: missing control result for {name} in {source}')
@@ -242,7 +265,7 @@ def import_results(exp, source, config):
     prepare['dev_baseline'] = dict(status='completed', source=str(source),
                                   source_hash=canonical_hash({p: h for p, h in hashes.items() if p.startswith('dev/')}))
     write_json(prepare_path, prepare)
-    return dict(source=str(source), imported=now(), compatibility=source_identity, groups=groups, scope_selection=scope_selection,
+    return dict(source=str(source), imported=now(), survival_rule=SURVIVAL_RULE, compatibility=source_identity, groups=groups, scope_selection=scope_selection,
                 files=hashes, source_files={target: str(path.relative_to(source)) for target, path in plan.items()},
                 source_sha256=canonical_hash(hashes))
 
@@ -273,6 +296,8 @@ def imported_groups(exp, config, stage=None, *, provenance=None):
                        'cover': ('raw-coverage', 'coverage')}[stage]
             for path in item['files']:
                 if Path(path).parts[1] in folders:
+                    if stage != 'control' and record.get('survival_rule') != SURVIVAL_RULE:
+                        raise PipelineError(f'dev-results refused: imported records of {name} were {OLD_RULE}{DETACH}')
                     require_record(exp, record, path)
     return groups
 

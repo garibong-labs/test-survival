@@ -7,7 +7,8 @@ from ..io import read_json,read_csv,write_json,write_csv,result_exists,resolve_p
 from ..pipeline import log
 from ..runner import measurement_session
 from ..runner.dispatch import dispatch
-from ..rules.survival import FAILURES, advance
+from ..rules.survival import transition, outcome
+from .. import formats
 from ..rules.commits import skip_reason, coverage_indices
 from ..rules.dev_denominator import derive_record,validate_derived_subsets
 
@@ -36,17 +37,19 @@ def aggregate(exp,config):
     commits=read_csv(exp/'results/commits.csv');anchor=read_json(exp/'results/anchor.json')
     groups=group_names(config);skipped=skipped_commits(exp,config,commits)
     frozen=frozen_after_control(exp, config)
-    alive={g:{r['id'] for r in frozen[g]} for g in groups}
+    passing={g:{r['id'] for r in frozen[g]} for g in groups}
+    never={g:set(ids) for g,ids in passing.items()}
+    history={g:{r['id']:dict(broken_commits=0,first_broken_index='',last_state='pass') for r in frozen[g]} for g in groups}
     zero=dict(index='0',sha=anchor['sha'],date=anchor['date'],subject='t = '+config['anchor'])
-    curves=[];failures=[];entering={};missing=[];failed=[]
+    curves=[];changes=[];missing=[];failed=[]
     for commit in [zero,*commits]:
-        i=int(commit['index']);entering[str(i)]={g:sorted(ids) for g,ids in alive.items()}
+        i=int(commit['index'])
         build_ok=i==0 or i in skipped or read_json(exp/f'results/builds/{i}.json')['build']=='ok'
         ok=build_ok and i not in skipped
         if not build_ok:failed.append(i)
         row={k:commit[k] for k in ['index','sha','date','subject']};row['evaluated']='yes' if ok else 'no'
         for g in groups:
-            lost=[]
+            broken=[];recovered=[]
             if i and build_ok:
                 raw=read_json(exp/f'results/{raw_folder(g,config,provenance)}/{i}-{g}.json')
                 if raw is None:
@@ -56,21 +59,34 @@ def aggregate(exp,config):
                 else:
                     if {r['id'] for r in raw['methods']}!={r['id'] for r in frozen[g]}:
                         raise RuntimeError('Raw methods differ from the frozen denominator')
-                    alive[g],lost=advance(alive[g],raw['methods'])
-                    failures.extend(dict(index=i,sha=commit['sha'],group=g,id=m['id'],**{'class':m['class']},method=m['method'],kind=m['state'],flaky=m['flaky']) for m in lost)
-            row[g+'_alive']=len(alive[g]);row[g+'_lost']=len(lost)
+                    passing[g],broken,recovered=transition(passing[g],raw['methods'])
+                    never[g]&=passing[g]
+                    for m in raw['methods']:
+                        seen=history[g][m['id']];seen['last_state']=m['state']
+                        if m['state']!='pass':
+                            seen['broken_commits']+=1
+                            if seen['first_broken_index']=='':seen['first_broken_index']=i
+                    changes.extend(dict(index=i,sha=commit['sha'],group=g,id=m['id'],change=change,state=m['state'],flaky=m.get('flaky',False))
+                                   for change,rows in (('broke',broken),('recovered',recovered)) for m in rows)
+            row[g+'_alive']=len(passing[g]);row[g+'_broken']=len(broken);row[g+'_recovered']=len(recovered);row[g+'_never_failed']=len(never[g])
         curves.append(row)
     if missing:
         write_json(exp/'results/missing-survival-records.json',missing)
         raise RuntimeError('Missing survival records; resume survive stage')
-    write_csv(exp/'results/survival.csv',curves,['index','sha','date','subject','evaluated']+[g+s for g in groups for s in ['_alive','_lost']])
-    write_csv(exp/'results/first-failures.csv',failures,['index','sha','group','id','class','method','kind','flaky'])
-    write_json(exp/'results/alive-entering.json',entering)
+    write_csv(exp/'results/survival.csv',curves,formats.survival(groups))
+    write_csv(exp/'results/state-changes.csv',changes,formats.STATE_CHANGES)
+    write_csv(exp/'results/test-outcomes.csv',[dict(group=g,id=r['id'],outcome=outcome(seen['broken_commits'],seen['last_state']),**seen)
+                                               for g in groups for r in frozen[g] for seen in [history[g][r['id']]]],formats.TEST_OUTCOMES)
     counts={folder:sum(result_exists(exp/f'results/{folder}/{r["index"]}-{g}.json') for g in groups if raw_folder(g,config,provenance)==folder for r in commits if int(r['index']) not in failed) for folder in ['raw','raw-derived']}
     n=len(commits)-len(failed)
     expected=sum(raw_folder(g,config,provenance)=='raw' for g in groups)*n
     derived_expected=sum(raw_folder(g,config,provenance)=='raw-derived' for g in groups)*n
-    consistency=dict(nonincreasing=all(all(a[g+'_alive']>=b[g+'_alive'] for a,b in zip(curves,curves[1:])) for g in groups),index_zero_equals_denominators=all(curves[0][g+'_alive']==len(frozen[g]) for g in groups),raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
+    steps=list(zip(curves,curves[1:]))
+    consistency=dict(transition_identity=all(b[g+'_alive']==a[g+'_alive']-b[g+'_broken']+b[g+'_recovered'] for a,b in steps for g in groups),
+                     alive_within_denominator=all(0<=r[g+'_alive']<=len(frozen[g]) for r in curves for g in groups),
+                     never_failed_at_most_alive=all(r[g+'_never_failed']<=r[g+'_alive'] for r in curves for g in groups),
+                     never_failed_nonincreasing=all(a[g+'_never_failed']>=b[g+'_never_failed'] for a,b in steps for g in groups),
+                     index_zero_equals_denominators=all(curves[0][g+'_alive']==len(frozen[g]) for g in groups),raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
                      measured_raw_records=counts['raw'],derived_raw_records=counts['raw-derived'],expected_measured_raw_records=expected,expected_derived_raw_records=derived_expected,skipped_indices=sorted(skipped))
     write_json(exp/'results/survival-consistency.json',consistency)
     return curves
@@ -102,22 +118,16 @@ def run(exp,config):
         for g in imported:
             imported_record(exp, f'results/{raw_folder(g,config,provenance)}/{row["index"]}-{g}.json', sha=row['sha'], method_ids=[m['id'] for m in frozen[g]], provenance=provenance)
     measured=[g for g in groups if (raw_folder(g,config,provenance)=='raw' or g in independent) and g not in imported]
-    known={g:{} for g in measured}
     def prepare(item,pending):
-        row,g=item; i=int(row['index']); dead_at=dict(known[g])
-        cached=cached_survival_record(adapter,exp,i,g,frozen[g])
-        if cached is not None:
-            omitted={t['id'] for t in cached['methods'] if t['state']=='dead'}
-            if not omitted <= dead_at.keys():
-                # Only reject omissions after earlier work establishes the
-                # exact dead set. Fully executed legacy records need no wait.
-                if any(other_g==g for _,other_g in pending):
-                    return None
-                cached=None
-        return dead_at,cached
-    def job(item,dead_at):
         row,g=item
-        return adapter.run_group(int(row['index']),g,frozen[g],dead_at=dead_at)
+        cached=cached_survival_record(adapter,exp,int(row['index']),g,frozen[g])
+        # A record written under the cumulative rule omits methods that had failed earlier.
+        if cached is not None and any(t['state']=='dead' for t in cached['methods']):
+            cached=None
+        return None,cached
+    def job(item,context):
+        row,g=item
+        return adapter.run_group(int(row['index']),g,frozen[g])
     def completed(item,record):
         row,g=item; i=int(row['index'])
         if any(run.get('exit_code') in [-9,137] for f in record['files'] for run in [f['compile'],*f['runs']]):
@@ -129,9 +139,6 @@ def run(exp,config):
             # Keep the established child result path even when its reduced
             # population can no longer be projected from the parent's rows.
             write_json(exp/f'results/raw-derived/{i}-{g}.json', record, compress=True)
-        for m in record['methods']:
-            if m['state'] in FAILURES:
-                known[g][m['id']]=min(i,known[g].get(m['id'],i))
         log(exp,f'survive: {i} {g} recorded',config)
     with measurement_session(adapter, 'survive', bool(measured and evaluated)):
         dispatch([(row,g) for row in evaluated for g in measured],config['runner']['workers']['survive'],prepare,job,completed)
@@ -151,4 +158,4 @@ def run(exp,config):
     for row in evaluated:
         if int(row['index']) not in coverage:
             release_checkout(exp, config, row['index'])
-    return 'Final survivors: '+', '.join(f'{g}={curves[-1][g+"_alive"]}' for g in groups)
+    return 'Passing at the last index: '+', '.join(f'{g}={curves[-1][g+"_alive"]}' for g in groups)

@@ -55,6 +55,25 @@ def test_reset_and_llm_fill_are_segment_fixed_and_seeded():
     assert regenerate(s,alive,[],action='fill',developer=False,seed=1,index=10)['segment_denominator'] == 2
 
 
+def test_fill_replaces_exactly_the_members_not_passing_at_the_trigger():
+    original = [test_test('a'),test_test('b'),test_test('c','B#m()'),test_test('d','B#m()')]
+    s = segment(1,0,original,[])
+    passing = {key(t) for t in original}
+    # b breaks and recovers before the trigger; c and d do not pass at the trigger.
+    for states in [{'b':'fail'}, {'c':'fail'}, {'c':'compile-fail','d':'fail'}]:
+        rows = [dict(t,id=key(t),state=states.get(t['method'],'pass')) for t in original]
+        passing,_,_,_ = evaluate(s,passing,rows)
+    assert passing == {key(original[0]),key(original[1])}
+    pool = [test_test('n'+unit[0]+str(i),unit,'new') for unit in ('A#m()','B#m()') for i in range(5)]
+    fill = regenerate(s,passing,pool,action='fill',developer=False,seed=1,index=3)
+    assert fill['carried'] == [key(original[0]),key(original[1])]  # the recovered member is kept
+    assert len(fill['new']) == 2 and fill['segment_denominator'] == 4
+    assert all(t['unit'] == 'B#m()' for t in fill['tests'] if t['composition'] == 'new')  # same units, same count
+    developer = regenerate(s,passing,[test_test(n,version='new') for n in 'abcde'],action='fill',developer=True,seed=1,index=3)
+    assert [t['file_hash'] for t in developer['tests'][:2]] == ['olda','oldb']
+    assert {t['method'] for t in developer['tests']} == set('abcde') and len(developer['new']) == 3
+
+
 def test_dev_fill_keeps_survivor_source_and_adds_every_other_id():
     original = [test_test('a'),test_test('b')]
     s = segment(1,0,original,[])
@@ -66,17 +85,22 @@ def test_dev_fill_keeps_survivor_source_and_adds_every_other_id():
     assert len(filled['new']) == 3
 
 
-def test_segment_cumulative_survival_and_shared_run_assembly():
+def test_segment_per_commit_survival_and_shared_run_assembly():
     tests = [test_test('a'),test_test('b')]; s = segment(1,0,tests,[])
     runs = {t['file_hash']:dict(methods=[dict(t,state='fail' if t['method']=='a' else 'pass')]) for t in tests}
     methods = assemble(tests,runs)
-    alive,lost,stats = evaluate(s,{key(t) for t in tests},methods)
-    assert stats['alive'] == 1 and stats['lost'] == 1 and stats['carried_alive'] == 1
+    passing,broken,recovered,stats = evaluate(s,{key(t) for t in tests},methods)
+    assert stats['alive'] == 1 and stats['broken'] == 1 and stats['recovered'] == 0 and stats['carried_alive'] == 1
+    assert [r['id'] for r in broken] == [key(tests[0])] and recovered == []
+    # A member that is not evaluated keeps its last verdict.
+    assert evaluate(s,passing,[],False)[0] == passing
     for r in methods:r['state']='pass'
-    alive,lost,stats = evaluate(s,alive,methods)
-    assert stats['alive'] == 1 and stats['lost'] == 0
-    new = regenerate(s,alive,tests,action='reset',developer=False,seed=0,index=2)
-    assert evaluate(new,{key(t) for t in tests},[],False)[2]['alive'] == 2
+    passing,broken,recovered,stats = evaluate(s,passing,methods)
+    # The member that failed is judged again and counts once it passes.
+    assert stats['alive'] == 2 and stats['broken'] == 0 and stats['recovered'] == 1
+    assert [r['id'] for r in recovered] == [key(tests[0])]
+    new = regenerate(s,passing,tests,action='reset',developer=False,seed=0,index=2)
+    assert evaluate(new,{key(t) for t in tests},[],False)[3]['alive'] == 2
     with pytest.raises(ValueError,match='Missing'):
         assemble(tests,{t['file_hash']:dict(methods=[]) for t in tests})
 
@@ -104,13 +128,13 @@ def baseline(tmp_path):
     write_json(root/'results/anchor.json',dict(sha=anchor,date='2026-01-01'))
     write_json(root/'population/scope.json',dict(classes=[dict(file='src/main/java/A.java',**{'class':'A'})]))
     write_csv(root/'results/commits.csv',commits,list(commits[0]))
-    curves = [dict(index=0,sha=anchor,date='2026-01-01',subject='anchor',evaluated='yes',**{'dev-scope_alive':1,'dev-scope_lost':0})]
+    curves = [dict(index=0,sha=anchor,date='2026-01-01',subject='anchor',evaluated='yes',**{'dev-scope_alive':1,'dev-scope_broken':0,'dev-scope_recovered':0,'dev-scope_never_failed':1})]
     for r in commits:
-        curves.append(dict(r,evaluated='yes',**{'dev-scope_alive':int(r['index']<2),'dev-scope_lost':int(r['index']==2)}))
+        curves.append(dict(r,evaluated='yes',**{'dev-scope_alive':int(r['index']<2),'dev-scope_broken':int(r['index']==2),'dev-scope_recovered':0,'dev-scope_never_failed':int(r['index']<2)}))
         write_json(root/f'results/raw/{r["index"]}-dev-scope.json',dict(status='evaluated',methods=[dict(t,state='pass' if r['index']<2 else 'fail')]))
     write_csv(root/'results/survival.csv',curves,list(curves[0]))
     write_csv(root/'results/changed-lines.csv',[],['index'])
-    write_csv(root/'results/first-failures.csv',[],['index'])
+    write_csv(root/'results/state-changes.csv',[],['index'])
     (root/t['file']).parent.mkdir(parents=True); (root/t['file']).write_text('class ATest {}')
     return exp,config,root
 
@@ -234,10 +258,8 @@ def test_changed_line_coverage_uses_union_and_preserves_empty_denominators(basel
     write_csv(root/'results/changed-lines.csv',[dict(**{k:commit[k] for k in ('index','sha','date','subject')},scope_executable=2)],['index','sha','date','subject','scope_executable'])
     write_json(root/'results/changes/1.json',dict(post_image={'src/main/java/A.java':[1,2]}))
     t=test_test('a')
-    for policy,tests in [('none',[t]),('half-fill',[t]),('release-reset',[])]:
-        write_json(exp/f'results/policy/{policy}/alive.json',{'1':{'dev-scope':tests}})
-    for policy in ('half-fill','release-reset'):
-        write_json(exp/f'results/policy/{policy}/segments.json', {'dev-scope':[{'start':0},{'start':1}]})
+    for policy,tests in [('half-fill',[t]),('release-reset',[])]:
+        write_json(exp/f'results/policy/{policy}/segments.json', {'dev-scope':[segment(1,0,[],[]),segment(2,1,[],tests)]})
     write_json(exp/f'results/policy/runs/{execution_id(t)}/1.json', dict(methods=[dict(t,lines=[['src/main/java/A.java',1]],state='pass')]))
     cover.run(b,Steps(b,build_plan(b)))
     empty=read_json(exp/'results/policy/release-reset/coverage-total.json')
@@ -261,12 +283,12 @@ def test_pool_and_baseline_members_are_executed_with_their_lines(baseline,monkey
     monkeypatch.setattr(runs.adapter,'worker',worker)
     with pytest.raises(ValueError, match='Missing policy run record'):
         runs.get(1,execution_id(tests[0]))  # reading never executes
-    runs.run_index(1,{execution_id(tests[0])},alive={key(tests[0])},dead_at={})
+    runs.run_index(1,{execution_id(tests[0])},members={key(tests[0])})
     carried=runs.get(1,execution_id(tests[0]))
     assert carried['methods'][0]['lines']==[['src/main/java/A.java',1]]
     new=test_test('new')
     runs.register([new])
-    runs.run_index(2,{new['file_hash']},alive={key(new)},dead_at={})  # a pool member selected at its own commit
+    runs.run_index(2,{new['file_hash']},members={key(new)})  # a pool member selected at its own commit
     assert runs.get(2,new['file_hash'])['methods'][0]['lines']==[['src/main/java/A.java',1]]
     assert [(j['index'],[m['id'] for m in j['methods']]) for j in jobs]==[(1,[tests[0]['id']]),(2,['new'])]
 
@@ -354,7 +376,7 @@ def test_execution_identity_retains_snapshot_dependencies(baseline, tmp_path, mo
     def worker(job):  # the two snapshots of one source are measured in one batch, separately
         return dict(methods=[dict(m,state='fail' if m['source_root']==original['source_root'] else 'pass',lines=[]) for m in job['methods']])
     monkeypatch.setattr(runs.adapter,'worker',worker)
-    runs.run_index(2,{execution_id(original),execution_id(regenerated)},alive={key(original),key(regenerated)},dead_at={})
+    runs.run_index(2,{execution_id(original),execution_id(regenerated)},members={key(original),key(regenerated)})
     before = runs.get(2,execution_id(original)); after = runs.get(2,execution_id(regenerated))
     assert before['methods'][0]['state'] == 'fail'
     assert after['methods'][0]['state'] == 'pass'
@@ -371,10 +393,8 @@ def test_coverage_keeps_same_source_with_different_snapshots(baseline, monkeypat
     write_json(root/'results/changes/1.json',dict(post_image={'src/main/java/A.java':[1,2]}))
     old=dict(test_test('a'),execution_hash='old-dependencies')
     new=dict(old,execution_hash='new-dependencies')
-    for p,t in [('none',old),('half-fill',old),('release-reset',new)]:
-        write_json(exp/f'results/policy/{p}/alive.json',{'1':{'dev-scope':[t]}})
-    for policy in ('half-fill','release-reset'):
-        write_json(exp/f'results/policy/{policy}/segments.json', {'dev-scope':[{'start':0},{'start':1}]})
+    for p,t in [('half-fill',old),('release-reset',new)]:
+        write_json(exp/f'results/policy/{p}/segments.json', {'dev-scope':[segment(1,0,[],[]),segment(2,1,[],[t])]})
     for t,lines in [(old,[1]),(new,[1,2])]:
         write_json(exp/f'results/policy/runs/{execution_id(t)}/1.json',dict(methods=[dict(t,state='pass',lines=[['src/main/java/A.java',n] for n in lines])]))
     cover.run(b,Steps(b,build_plan(b)))

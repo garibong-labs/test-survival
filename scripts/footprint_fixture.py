@@ -120,7 +120,7 @@ generators:
     params: {prompts: [ZSL]}
     rounds: {max: 1, until_dev_matched: false}
 screen: {stable_runs: 3, dedup: exact-body, matching: none}
-coverage: {changed_line: true, at_anchor: true, groups: alive-entering}
+coverage: {changed_line: true, at_anchor: true, groups: executed}
 runner:
   javac_mode: subprocess
   docker:

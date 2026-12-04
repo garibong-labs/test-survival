@@ -99,7 +99,9 @@ def active_plan(b, plan):
             if p['group'] not in b.dev or (p['group'],p['index']) in needed]}
 
 
-MARKERS = ('dead', 'not-selected')  # record rows that stand for an absent execution
+# Record rows that stand for an absent execution. `dead` rows were written
+# under the removed cumulative rule; a member that needs one is measured again.
+MARKERS = ('not-selected', 'dead')
 
 
 def unmet_rows(record, required_methods):

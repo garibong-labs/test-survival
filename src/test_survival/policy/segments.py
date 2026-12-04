@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import random
 
 from ..config import canonical_hash
-from ..rules.survival import advance
+from ..rules.survival import transition
 
 
 def identity(test):
@@ -26,8 +26,9 @@ def segment(number, index, carried, new):
                 new=[key(t) for t in new], tests=members)
 
 
-def regenerate(current, alive, pool, *, action, developer, seed, index):
-    survivors = [t for t in current['tests'] if key(t) in alive]
+def regenerate(current, passing, pool, *, action, developer, seed, index):
+    """`passing` holds the members passing at the trigger index; fill replaces the others."""
+    survivors = [t for t in current['tests'] if key(t) in passing]
     if action == 'reset':
         return segment(current['segment']+1, index, [], pool)
     if action != 'fill':
@@ -36,7 +37,7 @@ def regenerate(current, alive, pool, *, action, developer, seed, index):
         ids = {identity(t) for t in survivors}
         replacements = [t for t in pool if identity(t) not in ids]
     else:
-        broken = Counter(t['unit'] for t in current['tests'] if key(t) not in alive)
+        broken = Counter(t['unit'] for t in current['tests'] if key(t) not in passing)
         choices = defaultdict(list)
         surviving = {key(t) for t in survivors}
         for t in pool:
@@ -62,12 +63,21 @@ def assemble(tests, runs):
     return result
 
 
-def evaluate(current, alive, observations, evaluated=True):
+def evaluate(current, passing, observations, evaluated=True):
+    """Judge every segment member at an evaluated commit; carry counts otherwise."""
     wanted = {key(t) for t in current['tests']}
     if evaluated and {r['id'] for r in observations} != wanted:
         raise ValueError('Run methods differ from segment denominator')
-    remaining, lost = advance(alive, observations, evaluated=evaluated)
+    now, broken, recovered = transition(passing, observations, evaluated=evaluated)
     carried = set(current['carried'])
-    return remaining, lost, dict(segment=current['segment'], segment_denominator=current['segment_denominator'],
-                                alive=len(remaining), lost=len(lost), carried_alive=len(remaining & carried),
-                                new_alive=len(remaining - carried))
+    return now, broken, recovered, dict(segment=current['segment'], segment_denominator=current['segment_denominator'],
+                                         alive=len(now), broken=len(broken), recovered=len(recovered),
+                                         carried_alive=len(now & carried), new_alive=len(now - carried))
+
+
+def state_changes(index, sha, group, segment, broken, recovered):
+    return [dict(index=index, sha=sha, group=group, segment=segment, id=t['id'], change=change, state=t['state'], flaky=t.get('flaky', False))
+            for change, rows in (('broke', broken), ('recovered', recovered)) for t in rows]
+
+
+STATE_CHANGES = ['index', 'sha', 'group', 'segment', 'id', 'change', 'state', 'flaky']
