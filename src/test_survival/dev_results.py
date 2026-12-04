@@ -1,4 +1,5 @@
 """Portable, checksummed developer measurements for repeated experiments."""
+import csv
 from functools import lru_cache
 import hashlib
 from pathlib import Path
@@ -9,13 +10,58 @@ import yaml
 
 from .denominators import frozen_after_control
 from .config import survival_inputs, MISSING, ConfigError, UniqueLoader, canonical_hash, runner_inputs, validate, execution_groups
-from .io import compressed_result, logical_glob, resolve_path, result_exists, result_hash, now, read_csv, read_json, write_json
+from .io import compressed_result, logical_glob, open_result, resolve_path, result_exists, result_hash, now, read_csv, read_json, write_json
 from .pipeline import PipelineError, invalidate
 from .progress_evidence import FileMemo
 from .rules.dev_denominator import denominator_file, unmapped_note
 
 
 UNMAPPED_AUDIT = 'dev/dev-unmapped-excluded.csv'
+# Records measured under the removed cumulative rule skip methods after their
+# first failure, so they cannot stand in for per-commit observations.
+SURVIVAL_RULE = 'per-commit'
+OLD_RULE = ('measured under the removed cumulative survival rule (last supported by tool commit b1174d6); '
+            'measure the source again with this tool')
+MEASURED = ('raw', 'raw-derived', 'coverage', 'raw-coverage')
+
+
+def check_source_rule(source, name, relatives, plan, wanted, batch=False):
+    """Refuse per-commit records of a group measured under the cumulative rule.
+
+    Survival and coverage are checked separately: a source whose survival was
+    measured again can still hold coverage of the methods that had not failed yet.
+    """
+    measured = [r for r in relatives if Path(r).parts[1] in MEASURED]
+    if not measured:
+        return
+    curves = source/'results/survival.csv'
+    if result_exists(curves):
+        rows = read_csv(curves)
+        if rows and name+'_broken' not in rows[0]:
+            raise PipelineError(f'dev-results refused: {name} in {source} was {OLD_RULE}')
+    for relative in measured:
+        if Path(relative).parts[1] in ('raw', 'raw-derived') and relative.endswith('.json'):
+            if any(m.get('state') == 'dead' for m in (read_json(plan[relative], {}) or {}).get('methods', [])):
+                raise PipelineError(f'dev-results refused: {name} in {source} was {OLD_RULE}')
+    coverage = [r for r in measured if Path(r).parts[1] in ('coverage', 'raw-coverage')]
+    if coverage:
+        state = read_json(source/'state/cover.json')
+        if state is not None and state.get('status') != 'completed':
+            raise PipelineError(f'dev-results refused: coverage of {name} in {source} is not current for its survival results; '
+                                'run the source through cover first')
+        for relative in coverage:
+            if Path(relative).parts[1] == 'raw-coverage' and relative.endswith('.json'):
+                record = read_json(plan[relative], {}) or {}
+                if record.get('status') == 'evaluated' and {m.get('id') for m in record.get('methods', [])} != wanted:
+                    raise PipelineError(f'dev-results refused: coverage of {name} in {source} was not measured on every method '
+                                        f'of the group ({relative}); run the source through cover again with this tool')
+            elif batch and relative.endswith('-lines.csv'):
+                # Batch line maps of the cumulative rule have no passing-only column.
+                # A source without survival.csv whose methods all passed shows no other sign.
+                with open_result(plan[relative], newline='', encoding='utf-8') as stream:
+                    header = next(csv.reader(stream), [])
+                if 'covered_passing' not in header:
+                    raise PipelineError(f'dev-results refused: {name} in {source} was {OLD_RULE} ({relative} has no covered_passing column)')
 
 
 def refresh_unmapped_metadata(exp):
@@ -164,6 +210,7 @@ def import_results(exp, source, config):
     frozen = frozen_after_control(source, source_config, {})
     screened = read_json(source/'results/frozen-denominators.json', {})
     plan, groups = {}, {}
+    last = len(source_identity['commit_shas'])
     if config['dev'].get('discovery', 'source') == 'build':
         discovery = 'results/dev-build-discovery.json'
         evidence = read_json(source/discovery, {})
@@ -186,10 +233,13 @@ def import_results(exp, source, config):
         if excluded.exists():
             plan[str(excluded.relative_to(source))] = excluded
         group_paths = []
-        pattern = re.compile(r'\d+-'+re.escape(name)+r'(?:\.[^/]+|-lines\.csv)$')
+        pattern = re.compile(r'(\d+)-'+re.escape(name)+r'(?:\.[^/]+|-lines\.csv)$')
         for folder in ('raw', 'raw-derived', 'coverage', 'raw-coverage', 'control'):
             for path in logical_glob(source/'results'/folder):
-                if result_exists(path) and pattern.fullmatch(path.name):
+                found = pattern.fullmatch(path.name)
+                # A record beyond the last commit is left over from a longer range:
+                # no stage reads it, and the source cannot measure it again.
+                if result_exists(path) and found and int(found.group(1)) <= last:
                     relative = str(path.relative_to(source))
                     plan[relative] = path
                     group_paths.append(relative)
@@ -203,6 +253,8 @@ def import_results(exp, source, config):
                     target = relative.replace(f'results/{source_folder}/', f'results/{target_folder}/', 1)
                     plan[target] = plan.pop(relative)
                     group_paths[position] = target
+        check_source_rule(source, name, group_paths, plan, {m['id'] for m in frozen[name]},
+                          batch=source_config['survival'].get('execution') == 'batch')
         control = f'results/control/0-{name}.json'
         if control not in plan:
             raise PipelineError(f'dev-results: missing control result for {name} in {source}')
@@ -242,7 +294,7 @@ def import_results(exp, source, config):
     prepare['dev_baseline'] = dict(status='completed', source=str(source),
                                   source_hash=canonical_hash({p: h for p, h in hashes.items() if p.startswith('dev/')}))
     write_json(prepare_path, prepare)
-    return dict(source=str(source), imported=now(), compatibility=source_identity, groups=groups, scope_selection=scope_selection,
+    return dict(source=str(source), imported=now(), survival_rule=SURVIVAL_RULE, compatibility=source_identity, groups=groups, scope_selection=scope_selection,
                 files=hashes, source_files={target: str(path.relative_to(source)) for target, path in plan.items()},
                 source_sha256=canonical_hash(hashes))
 
@@ -273,6 +325,8 @@ def imported_groups(exp, config, stage=None, *, provenance=None):
                        'cover': ('raw-coverage', 'coverage')}[stage]
             for path in item['files']:
                 if Path(path).parts[1] in folders:
+                    if stage != 'control' and record.get('survival_rule') != SURVIVAL_RULE:
+                        raise PipelineError(f'dev-results refused: imported records of {name} were {OLD_RULE}{DETACH}')
                     require_record(exp, record, path)
     return groups
 

@@ -89,7 +89,7 @@ def _matches_layout(previous, current):
 
 
 def cached_survival_record(adapter, exp, index, group, methods):
-    """Read a compatible full-denominator cache; caller validates dead omissions.
+    """Read a compatible full-denominator cache; caller rejects cumulative-rule records.
 
     Keeping omission validation separate lets dispatch await an earlier result
     instead of needlessly replacing a valid sequential cache with extra tests.
@@ -160,6 +160,11 @@ _FROZEN_TREE_EQUIVALENT = {
         'e1d40e13d54a3fbedd070cb862a0c03845c52daa9d3bcb719b7ca4d423e2518a',
     # java_maven.py
     '0b202e9452a6b884258a4750f22e8b399de1baa6b3b9cf8725e66d009da6637e':
+        '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
+    # java_maven.py without dead-method bookkeeping: run_group requests every
+    # method at every evaluated commit. Compilation, execution and coverage of
+    # a requested method are unchanged, so screening evidence stays reusable.
+    'c7e731fb64612c3b7a80744e2d86310551f9ff5ac536c52074d19009d9f3aeb2':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':

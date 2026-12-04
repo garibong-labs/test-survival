@@ -116,7 +116,7 @@ def test_only_failed_groups_appear_in_missing_csv(baseline, monkeypatch):
     from test_survival.policy import execute, cover
     exp, config, root = baseline
     b = Baseline(exp, config); b.groups = ['good', 'bad']; b.dev = {}
-    b.execution_config['runner']['workers']['survive'] = 1  # deaths are known before the next index is prepared
+    b.execution_config['runner']['workers']['survive'] = 1
     b.options['set'] = [dict(name='reset', trigger='release', action='reset')]
     plan = dict(points=[dict(group=g, index=1, trigger='release') for g in b.groups],
                 pools=[dict(group=g, index=1) for g in b.groups])
@@ -138,12 +138,12 @@ def test_only_failed_groups_appear_in_missing_csv(baseline, monkeypatch):
     # the policy's reads of a lineless record never relaunch it.
     assert sorted(launches) == [1, 2, 3]
     out = exp/'results/policy/reset'
-    expected = [dict(index=str(i), sha=b.by_index[i]['sha'], group='bad', reason='batch JVM failed or timed out') for i in (1,2)]
+    # `bad` fails at every index and is executed again at each one.
+    expected = [dict(index=str(i), sha=b.by_index[i]['sha'], group='bad', reason='batch JVM failed or timed out') for i in (1,2,3)]
     assert read_csv(out/'coverage-missing.csv') == expected
-    # A resume retries a method without lines once per run, not once per read;
-    # at index 3 `bad` is already dead and `good` has its lines, so nothing runs.
+    # A resume retries a method without lines once per run, not once per read.
     execute.survive(b, plan, pools, Steps(b, plan))
-    assert sorted(launches) == [1, 1, 2, 2, 3]
+    assert sorted(launches) == [1, 1, 2, 2, 3, 3]
     assert read_csv(out/'coverage-missing.csv') == expected
     rows = [dict(index=i, sha=b.by_index[i]['sha'], date='date', subject='change', scope_executable=1) for i in (2,3)]
     write_csv(root/'results/changed-lines.csv', rows, list(rows[0]))
@@ -153,7 +153,8 @@ def test_only_failed_groups_appear_in_missing_csv(baseline, monkeypatch):
     assert read_csv(out/'coverage-missing.csv') == expected
     rows = read_csv(out/'coverage-commits.csv')
     assert all(r['good_covered']=='1' for r in rows)
-    assert [r['bad_covered'] for r in rows] == ['', '0']
+    assert [r['bad_covered'] for r in rows] == ['', '']
+    assert all(r['good_covered_passing']=='1' for r in rows)
 
 
 def test_transient_coverage_failure_is_cleared_after_a_successful_measurement(baseline, monkeypatch):

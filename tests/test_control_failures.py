@@ -123,10 +123,9 @@ def test_control_and_downstream_populations(tmp_path, monkeypatch, execution, mo
     jobs.clear()
     survive.run(tmp_path, c); cover.run(tmp_path, c)
     assert all(t['method']!='a' for job in jobs for t in job['methods'])
-    assert all(frozen['dev'][0]['id'] not in ids for groups in read_json(tmp_path/'results/alive-entering.json').values()
-               for ids in groups.values())
     assert all(r['dev_alive']=='1' for r in read_csv(tmp_path/'results/survival.csv'))
-    assert all(r['method']!='a' for r in read_csv(tmp_path/'results/first-failures.csv'))
+    assert read_csv(tmp_path/'results/state-changes.csv')==[]
+    assert frozen['dev'][0]['id'] not in {r['id'] for r in read_csv(tmp_path/'results/test-outcomes.csv')}
     assert (tmp_path/'results/frozen-denominators.json').read_bytes() == original
     from test_survival.progress import items, panel_items
     assert len(items(tmp_path, 'survive', c, {})[0]) == 6

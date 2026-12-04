@@ -18,7 +18,13 @@ def test_csv_and_json_contracts(tmp_path):
 def test_group_column_order_matches_archived_schema():
     groups=['dev','ktester','ouedraogo','ouedraogo-adj','ouedraogo-adj2']
     fields=formats.changed(groups)
-    assert fields[:9]==['index','sha','date','subject','all_executable','all_dev_covered','all_dev_percent','all_ktester_covered','all_ktester_percent']
-    assert fields[-4:]==['ouedraogo-adj_lost','ouedraogo-adj_pre_image_covered','ouedraogo-adj2_lost','ouedraogo-adj2_pre_image_covered']
-    assert formats.survival(['dev','ktester'])==['index','sha','date','subject','evaluated','dev_alive','dev_lost','ktester_alive','ktester_lost']
+    assert fields[:11]==['index','sha','date','subject','all_executable','all_dev_covered','all_dev_percent','all_dev_covered_passing',
+                         'all_ktester_covered','all_ktester_percent','all_ktester_covered_passing']
+    assert fields[-4:]==['ouedraogo-adj_broken','ouedraogo-adj_pre_image_covered','ouedraogo-adj2_broken','ouedraogo-adj2_pre_image_covered']
+    assert 'scope_ktester_covered_passing' in fields
+    assert formats.survival(['dev','ktester'])==['index','sha','date','subject','evaluated',
+                                                 'dev_alive','dev_broken','dev_recovered','dev_never_failed',
+                                                 'ktester_alive','ktester_broken','ktester_recovered','ktester_never_failed']
+    assert formats.STATE_CHANGES==['index','sha','group','id','change','state','flaky']
+    assert formats.TEST_OUTCOMES==['group','id','outcome','broken_commits','first_broken_index','last_state']
     assert formats.LLM==['file','class','method','kind','body_hash','round','technique']

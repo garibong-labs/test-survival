@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from test_survival.config import ConfigError, STAGES, SCHEMA, Field, as_written, load, stage_hash, validate
+from test_survival.config import ConfigError, STAGES, SCHEMA, Field, as_written, legacy_stage_hash, load, stage_hash, validate
 
 
 ORIGINAL_HASHES = {
@@ -24,6 +24,13 @@ EXAMPLE_HASHES = {
     'generate': 'fad542efedad766baad8bb3589c8fc44c55182f0eb8a09f00b793e71d34c1c14',
     'screen': '1b75e4db351c9c21b959d01f6523fa9e7eba53292ce0e5534ec56493759fea06',
     'control': '1b75e4db351c9c21b959d01f6523fa9e7eba53292ce0e5534ec56493759fea06',
+    # The per-commit rule (survival.definition, coverage.groups) changed these
+    # three; the five above are the values pinned under the cumulative rule.
+    'survive': '132a71c4d21dafda70252cece7b50c0e9a1f4e8e26e802c99407ca593210d5de',
+    'cover': 'cab0167266400fa718bb4414d4e9dc0d1e006c6d85b11da7acdf41f378f2f392',
+    'report': '8b5bd830b45a51faeab603aebe3729cd311279a0bdacce354bc997b08b10a9d2',
+}
+CUMULATIVE_RULE_HASHES = {
     'survive': '4e638c6b7d34e886421daf5acb426270c7ef7f8c55caadf74c6ec044c84d8ca4',
     'cover': 'c75bc05c37d9c70b2ea8d017369c057cccadef4d4ef4dfc809fe9515058557a8',
     'report': 'f38a752f10a4f15d8335306f6ce3b78017d4318efc3b341f7c6ea6c42c7fa0db',
@@ -181,9 +188,55 @@ def test_explicit_null_keeps_written_value_when_execution_fills_display(minimal)
 
 def test_original_written_hashes_are_still_pinned_without_accepting_removed_keys():
     raw=yaml.safe_load((Path(__file__).parent/'fixtures/jsv-run2-original.yaml').read_text())
-    assert {stage:stage_hash(raw,stage) for stage in STAGES}==ORIGINAL_HASHES
+    hashes={stage:stage_hash(raw,stage) for stage in STAGES}
+    assert {stage:hashes[stage] for stage in STAGES[:5]}=={stage:ORIGINAL_HASHES[stage] for stage in STAGES[:5]}
+    # Its survive, cover and report results were measured under the cumulative rule.
+    assert all(hashes[stage]!=ORIGINAL_HASHES[stage] for stage in STAGES[5:])
+    with pytest.raises(ConfigError,match='cumulative-fixed-denominator was removed'):
+        validate(raw)
+    raw['survival']['definition']='per-commit-fixed-denominator';raw['coverage']['groups']='executed'
     with pytest.raises(ConfigError,match='dev_cache|retry_on_zero_compile'):
         validate(raw)
+
+
+def test_cumulative_rule_values_fail_validation_naming_the_last_supporting_commit(minimal):
+    for section,key,removed,current in [('survival','definition','cumulative-fixed-denominator','per-commit-fixed-denominator'),
+                                        ('coverage','groups','alive-entering','executed')]:
+        with pytest.raises(ConfigError,match=f'{section}.{key}: {removed} was removed.*{current}.*b1174d6'):
+            validate({**minimal,section:{key:removed}})
+        assert validate({**minimal,section:{key:current}})[section][key]==current
+    assert validate(minimal)['survival']['definition']=='per-commit-fixed-denominator'
+    assert validate(minimal)['coverage']['groups']=='executed'
+
+
+def test_per_commit_rule_keeps_prepare_through_control_hashes():
+    """Generated tests and developer baselines of experiments run under the
+    cumulative rule stay importable: only survive, cover and report change."""
+    path=Path(__file__).parents[1]/'examples/jsv-run2/experiment.yaml'
+    current=yaml.safe_load(path.read_text())
+    assert current['survival']['definition']=='per-commit-fixed-denominator' and current['coverage']['groups']=='executed'
+    old=deepcopy(current);old['survival']['definition']='cumulative-fixed-denominator';old['coverage']['groups']='alive-entering'
+    changed=[stage_hash(old,stage)!=stage_hash(current,stage) for stage in STAGES]
+    assert changed==[False]*5+[True]*3
+    # CUMULATIVE_RULE_HASHES are what b1174d6 computed for the old values.
+    assert all(stage_hash(old,stage)!=CUMULATIVE_RULE_HASHES[stage] for stage in CUMULATIVE_RULE_HASHES)
+
+
+def test_survival_rule_is_part_of_the_stage_identity_when_the_yaml_omits_it(minimal):
+    """The rule is a default: a YAML that names neither key must not let a run
+    completed under the cumulative rule pass as current."""
+    # Values b1174d6 computed for this configuration.
+    before={**{stage:'d6a0e38d6161292df23ab9d1029770daf2476d8208328310a79d5e3c415bfe49' for stage in STAGES[:7]},
+            'report':'34c7dc3680bd77490e4d425ffce552f45e56e92ffd333092cd88e791490be089'}
+    for hashed in (stage_hash,legacy_stage_hash):
+        changed=[hashed(minimal,stage)!=before[stage] for stage in STAGES]
+        assert changed==[False]*5+[True]*3
+
+
+@pytest.mark.parametrize('root',[None,[],3,'text'])
+def test_a_root_that_is_not_a_mapping_is_a_configuration_error(root):
+    with pytest.raises(ConfigError,match='config: expected a mapping'):
+        validate(root)
 
 
 @pytest.mark.parametrize('patch,key', [

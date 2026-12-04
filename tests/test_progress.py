@@ -127,7 +127,6 @@ def test_commit_progress_waits_for_all_groups_and_handles_failed_builds(tmp_path
         record(tmp_path/f'results/builds/{i}.json', {'build': 'fail' if i == 2 else 'ok', 'sha': str(i)}, age=-100)
     from test_survival.adapters.java_maven import JavaMavenAdapter
     adapter = JavaMavenAdapter(tmp_path, config)
-    write_json(tmp_path/'results/alive-entering.json', {str(i): {'dev': [], 'o': []} for i in (1, 2, 3)})
     for i, group in ((1, 'dev'), (1, 'o'), (3, 'dev')):
         folder = 'raw' if stage == 'survive' else 'raw-coverage'
         record(tmp_path/f'results/{folder}/{i}-{group}.json', dict(status='evaluated', sha=str(i),
@@ -167,7 +166,6 @@ def test_invalidated_records_do_not_count_as_done(tmp_path, config, stage, chang
     (tmp_path/'T.java').write_text('class T {}')
     methods = [{'id': 'one', 'file': 'T.java'}, {'id': 'two', 'file': 'T.java'}]
     write_json(tmp_path/'results/frozen-denominators.json', {'dev': methods})
-    write_json(tmp_path/'results/alive-entering.json', {str(i): {'dev': ['one', 'two']} for i in (1, 2)})
     for filename in ('commits.csv', 'coverage-commits.csv'):
         write_csv(tmp_path/'results'/filename, [{'index': i} for i in (1, 2)], ['index'])
     folder = 'raw' if stage == 'survive' else 'raw-coverage'
@@ -204,29 +202,29 @@ def test_invalidated_records_do_not_count_as_done(tmp_path, config, stage, chang
     assert 'estimated finish 2026-01-01T00:03:20+00:00' in text
 
 
-def test_coverage_progress_validates_alive_entering_methods(tmp_path, config):
+def test_coverage_progress_validates_every_frozen_method(tmp_path, config):
     from test_survival.adapters.java_maven import JavaMavenAdapter
     state(tmp_path, 'cover')
     (tmp_path/'T.java').write_text('class T {}')
     methods = [{'id': 'one', 'file': 'T.java'}]
     adapter = JavaMavenAdapter(tmp_path, config)
     write_json(tmp_path/'results/frozen-denominators.json', {'dev': methods})
-    write_json(tmp_path/'results/alive-entering.json', {'0': {'dev': []}})
     write_json(tmp_path/'results/anchor.json', {'sha': 'anchor'})
     write_csv(tmp_path/'results/coverage-commits.csv', [{'index': 0}], ['index'])
     write_csv(tmp_path/'results/coverage/0-dev-lines.csv', [], ['file', 'line', 'covered'])
     path = tmp_path/'results/raw-coverage/0-dev.json'
-    record(path, dict(status='evaluated', sha='anchor', input_sha256=adapter.run_fingerprint(methods), runner_sha256=adapter.provenance()))
-    assert '0/1 indices' in describe(tmp_path, 'cover', config, at=AT)
+    # Coverage runs every frozen method; a record of a subset is not current.
     record(path, dict(status='evaluated', sha='anchor', input_sha256=adapter.run_fingerprint([]), runner_sha256=adapter.provenance()))
+    assert '0/1 indices' in describe(tmp_path, 'cover', config, at=AT)
+    record(path, dict(status='evaluated', sha='anchor', input_sha256=adapter.run_fingerprint(methods), runner_sha256=adapter.provenance()))
     assert '1/1 indices' in describe(tmp_path, 'cover', config, at=AT)
     # Progress follows run_group(): a record from a supported historical
     # provenance counts as done; a coverage-fail record never does.
     from test_survival.adapters.run_reuse import PRE_MULTI_RELEASE
     historical = {**adapter.provenance(), **PRE_MULTI_RELEASE}
-    record(path, dict(status='evaluated', sha='anchor', input_sha256=adapter.run_fingerprint([]), runner_sha256=historical))
+    record(path, dict(status='evaluated', sha='anchor', input_sha256=adapter.run_fingerprint(methods), runner_sha256=historical))
     assert '1/1 indices' in describe(tmp_path, 'cover', config, at=AT)
-    record(path, dict(status='coverage-fail', sha='anchor', input_sha256=adapter.run_fingerprint([]), runner_sha256=adapter.provenance()))
+    record(path, dict(status='coverage-fail', sha='anchor', input_sha256=adapter.run_fingerprint(methods), runner_sha256=adapter.provenance()))
     assert '0/1 indices' in describe(tmp_path, 'cover', config, at=AT)
 
 
@@ -425,7 +423,6 @@ def test_raw_progress_rechecks_only_changed_records_and_current_coverage(tmp_pat
     commits(tmp_path)
     write_csv(tmp_path/'results/coverage-commits.csv', [{'index': i} for i in range(1, 4)], ['index'])
     write_json(tmp_path/'results/frozen-denominators.json', {'dev': []})
-    write_json(tmp_path/'results/alive-entering.json', {str(i): {'dev': []} for i in range(1, 4)})
     folder = 'raw' if stage == 'survive' else 'raw-coverage'
     paths = [tmp_path/f'results/{folder}/{i}-dev.json' for i in range(1, 4)]
     data = dict(status='evaluated', input_sha256=adapter.run_fingerprint([]), runner_sha256=adapter.provenance())

@@ -15,7 +15,7 @@ from test_survival.policy.execute import Runs
 from test_survival.policy.pipeline import Steps
 from test_survival.policy.config import reusable_run
 from test_survival.policy.plan import build_plan, run as plan
-from test_survival.policy.segments import execution_id, key
+from test_survival.policy.segments import execution_id, key, segment
 
 
 @pytest.mark.parametrize('jdk,major,expected', [(17,61,'0.8.12'),(25,61,'0.8.14'),(22,61,'0.8.14'),(17,69,'0.8.14')])
@@ -163,8 +163,7 @@ def test_missing_coverage_is_reported_and_dev_uses_baseline(baseline):
     write_json(exp/f'results/policy/runs/{execution_id(t)}/1.json',dict(coverage_status='missing',coverage_reason='batch JVM failed or timed out',methods=[dict(t,state='pass')]))
     for p in b.options['set']:
         output=exp/'results/policy'/p['name']
-        write_json(output/'alive.json',{'1':{'dev-scope':[], 'llm':[t]}})
-        write_json(output/'segments.json',{'dev-scope':[{'start':0}], 'llm':[{'start':0},{'start':1}]})
+        write_json(output/'segments.json',{'dev-scope':[segment(1,0,[],[])], 'llm':[segment(1,0,[],[]),segment(2,1,[],[t])]})
     cover.run(b,None)
     for p in b.options['set']:
         output=exp/'results/policy'/p['name']
@@ -235,7 +234,7 @@ def test_selection_only_parent_is_skipped_by_control_survive_cover_and_report(tm
         def __init__(self,*args):self.runner=self
         def setup_runner(self):pass
         def session(self,stage):return nullcontext()
-        def run_group(self,index,group,methods,phase='A',*,dead_at=None):
+        def run_group(self,index,group,methods,phase='A',*,exact=False):
             calls.append((phase,index,group));assert group=='dev-scope' and methods==[a]
             result=dict(index=index,group=group,status='evaluated',methods=[dict(a,state='pass',flaky=False)],files=[])
             write_json(tmp_path/f'results/raw/{index}-{group}.json',result);return result
@@ -301,7 +300,7 @@ def test_legacy_imported_run_is_measured_again(baseline,monkeypatch):
         jobs.append(job)
         return dict(methods=[dict(m,state='pass',lines=[['src/main/java/A.java',1]]) for m in job['methods']])
     monkeypatch.setattr(runs.adapter,'worker',worker)
-    runs.run_index(1,{execution_id(t)},alive={key(t)},dead_at={})
+    runs.run_index(1,{execution_id(t)},members={key(t)})
     result=runs.get(1,execution_id(t))
     assert [m['id'] for m in jobs[0]['methods']]==['a'] and result['methods'][0]['lines']==[['src/main/java/A.java',1]]
     assert reusable_run(result,required_methods={'A#a'})
@@ -401,7 +400,7 @@ def test_regeneration_batch_keeps_the_rows_the_policies_evaluated_from(baseline,
 
 def test_regeneration_batch_never_replaces_a_row_another_policy_consumed(baseline,monkeypatch):
     """Reviewer's case: policy A resets at 1 onto [a]; policy B fills at 2 onto [a, b]
-    of the same source. The window measured a at 2 (fail, with lines) and A lost it
+    of the same source. The window measured a at 2 (fail, with lines) and it broke for A
     there; the regeneration batch must execute b only, so a resume reproduces A's curve."""
     from test_survival.policy import execute
     exp,config,_=baseline;b=Baseline(exp,config)
@@ -425,7 +424,7 @@ def test_regeneration_batch_never_replaces_a_row_another_policy_consumed(baselin
     assert [(j['index'],sorted(t['id'] for t in j['methods'])) for j in jobs if j['index']==2]==[(2,['a']),(2,['b'])]
     assert {t['id']:t['state'] for t in read_json(exp/'results/policy/runs/shared/2.json')['methods']}=={'a':'fail','b':'pass'}
     curve=lambda: [r['dev-scope_alive'] for r in read_csv(exp/'results/policy/A/survival.csv')]
-    first=curve(); assert first[-1]=='0'
+    first=curve(); assert first[-2:]==['0','1']  # a breaks at 2 and passes again at 3
     count=len(jobs)
     execute.survive(b,plan,pools,Steps(b,plan))
     assert len(jobs)==count and curve()==first
@@ -485,7 +484,7 @@ def test_reset_repairs_unusable_batch_seed_without_changing_verdict_or_pools(bas
               outputs=[output/'report-check.json'])
     attempt()
     first_curve = (output/'survival.csv').read_bytes()
-    first_failures = (output/'first-failures.csv').read_bytes()
+    state_changes = (output/'state-changes.csv').read_bytes()
     for expected_jobs in (1, 2):
         assert len(jobs) == expected_jobs
         assert read_json(path)['coverage_status'] == 'missing'
@@ -504,7 +503,7 @@ def test_reset_repairs_unusable_batch_seed_without_changing_verdict_or_pools(bas
     assert read_csv(output/'coverage-missing.csv') == []
     assert read_json(output/'report-check.json')['groups']['dev-scope'] == 1
     assert (output/'survival.csv').read_bytes() == first_curve
-    assert (output/'first-failures.csv').read_bytes() == first_failures
+    assert (output/'state-changes.csv').read_bytes() == state_changes
     attempt()
     assert len(jobs) == 3
     assert pool_path.read_bytes() == pool_bytes
@@ -553,7 +552,7 @@ def test_remeasuring_a_lineless_row_refreshes_lines_but_keeps_the_fallback_verdi
     monkeypatch.setattr(runs.adapter,'build',lambda *a: {'build':'ok'})
     monkeypatch.setattr(runs.adapter,'worker',lambda job: dict(methods=[dict(m,state='pass',message='',lines=[['src/main/java/A.java',1]]) for m in job['methods']]))
     runs.missing[(2,key(t))]='batch JVM failed or timed out'  # as survive would hold it from the previous record
-    runs.run_index(2,{'shared'},alive={key(t)},dead_at={})
+    runs.run_index(2,{'shared'},members={key(t)})
     row=runs.get(2,'shared')['methods'][0]
     assert (row['state'],row['message'],row['lines'])==('fail','boom',[['src/main/java/A.java',1]])
     assert row['remeasured_state']=='pass'
@@ -574,7 +573,7 @@ def test_regeneration_rewrite_carries_the_window_coverage_reason(baseline,monkey
     def worker(job):
         jobs.append(job); return dict(coverage_reason='',methods=[dict(m,state='pass',message='',lines=[]) for m in job['methods']])
     monkeypatch.setattr(runs.adapter,'worker',worker)
-    runs.run_index(2,{'shared'},alive={key(old),key(new)},dead_at={},label='regenerate',evaluated={key(old)})
+    runs.run_index(2,{'shared'},members={key(old),key(new)},label='regenerate',evaluated={key(old)})
     assert [m['id'] for m in jobs[0]['methods']]==['n']
     record=read_json(path)
     assert record['coverage_status']=='missing' and record['coverage_reason']=='batch JVM failed or timed out'
@@ -606,7 +605,7 @@ def test_remeasure_that_does_not_run_the_method_keeps_the_row_lineless(baseline,
     write_json(exp/'state/policy-run-shared-2.json',dict(status='completed',config_hash=steps.digest))
     monkeypatch.setattr(runs.adapter,'build',lambda *a: {'build':'ok'})
     monkeypatch.setattr(runs.adapter,'worker',lambda job: dict(coverage_reason='',methods=[dict(m,state='compile-fail',message='javac',lines=[]) for m in job['methods']]))
-    runs.run_index(2,{'shared'},alive={key(t)},dead_at={})
+    runs.run_index(2,{'shared'},members={key(t)})
     record=read_json(path); row=record['methods'][0]
     assert row['state']=='pass' and 'lines' not in row and row['remeasured_state']=='compile-fail'
     assert record['coverage_status']=='missing' and record['coverage_reason'].startswith('remeasure did not execute')
@@ -620,6 +619,8 @@ def test_remeasure_that_does_not_run_the_method_keeps_the_row_lineless(baseline,
     ('pass','pass',True,''),                    # agrees: settled
     ('pass','fail',True,'remeasure disagreed'), # lines adopted, disagreement surfaced
     ('pass','compile-fail',False,'remeasure did not execute'),
+    ('absent','absent',True,''),                # a confirmed non-running verdict holds no line
+    ('compile-fail','absent',True,''),
 ])
 def test_settle_rules_for_remeasured_rows(verdict,remeasure,expect_lines,expect_reason,baseline,monkeypatch):
     from test_survival.policy.execute import Runs
@@ -631,11 +632,11 @@ def test_settle_rules_for_remeasured_rows(verdict,remeasure,expect_lines,expect_
     write_json(exp/'state/policy-run-shared-2.json',dict(status='completed',config_hash=steps.digest))
     monkeypatch.setattr(runs.adapter,'build',lambda *a: {'build':'ok'})
     monkeypatch.setattr(runs.adapter,'worker',lambda job: dict(methods=[dict(m,state=remeasure,message='r',lines=[]) for m in job['methods']]))
-    runs.run_index(2,{'shared'},alive={key(t)},dead_at={})
+    runs.run_index(2,{'shared'},members={key(t)})
     record=read_json(path); row=record['methods'][0]
     assert row['state']==verdict and row['remeasured_state']==remeasure and ('lines' in row)==expect_lines
     assert record['coverage_reason'].startswith(expect_reason)
-    usable = expect_lines and remeasure in ('pass', 'fail')
+    usable = expect_lines and (remeasure in ('pass', 'fail') or verdict in ('absent', 'compile-fail'))
     assert reusable_run(record,required_methods={'A#a'})==usable
     assert ((2,key(t)) in runs.missing)==(not usable)
 
@@ -656,7 +657,7 @@ def test_window_rewrite_keeps_measured_rows_of_members_outside_its_demand(baseli
     def worker(job):
         jobs.append(job); return dict(methods=[dict(m,state='pass',message='',lines=[['src/main/java/A.java',1]]) for m in job['methods']])
     monkeypatch.setattr(runs.adapter,'worker',worker)
-    runs.run_index(2,{'shared'},alive={key(old)},dead_at={})  # the window needs `a` only
+    runs.run_index(2,{'shared'},members={key(old)})  # the window needs `a` only
     assert [m['id'] for m in jobs[0]['methods']]==['a']
     rows={r['id']:r for r in read_json(path)['methods']}
     assert rows['n']['state']=='pass' and rows['n']['lines']==[['src/main/java/A.java',2]]  # kept, no marker
@@ -682,7 +683,6 @@ def test_cover_reads_a_non_executing_remeasure_as_unavailable_not_zero(baseline,
     exp,config,root=baseline;b=Baseline(exp,config)
     t=dict(test_test('a'),execution_hash='shared')
     out=exp/'results/policy/revive'; out.mkdir(parents=True)
-    write_json(out/'alive.json',{'1':{'dev-scope':[t]}})
     write_json(out/'segments.json',{'dev-scope':[dict(segment=1,start=0,tests=[]),dict(segment=2,start=1,tests=[t])]})
     write_json(exp/'results/policy/runs/shared/1.json',dict(index=1,coverage_version=3,coverage_status='complete',coverage_reason='',
                methods=[dict(t,state='fail',message='v',lines=[],remeasured_state='compile-fail')]))
@@ -701,7 +701,6 @@ def test_cover_keeps_every_survival_missing_entry(baseline):
     from test_survival.policy import cover
     exp,config,root=baseline;b=Baseline(exp,config)
     out=exp/'results/policy/reset'; out.mkdir(parents=True)
-    write_json(out/'alive.json',{'1':{'dev-scope':[]},'2':{'dev-scope':[]}})
     write_json(out/'segments.json',{'dev-scope':[dict(segment=1,start=0,tests=[])]})
     kept=[dict(index='1',sha=b.by_index[1]['sha'],group='dev-scope',reason='remeasure did not execute 1 passing method(s): compile-fail')]
     write_csv(out/'coverage-missing.csv',kept,['index','sha','group','reason'])
@@ -724,7 +723,7 @@ def test_rewrite_carries_a_kept_disagreement_into_the_reason(baseline,monkeypatc
     write_json(exp/'state/policy-run-shared-2.json',dict(status='completed',config_hash=steps.digest))
     monkeypatch.setattr(runs.adapter,'build',lambda *x: {'build':'ok'})
     monkeypatch.setattr(runs.adapter,'worker',lambda job: dict(methods=[dict(m,state='pass',message='',lines=[]) for m in job['methods']]))
-    runs.run_index(2,{'shared'},alive={key(a),key(n)},dead_at={},label='regenerate',evaluated={key(a)})  # n enters; a is kept
+    runs.run_index(2,{'shared'},members={key(a),key(n)},label='regenerate',evaluated={key(a)})  # n enters; a is kept
     record=read_json(path)
     assert record['coverage_status']=='complete' and 'disagreed' in record['coverage_reason']
 
@@ -748,8 +747,7 @@ def test_policy_coverage_distinguishes_colliding_snapshot_methods(baseline, sele
         write_json(exp/f'results/policy/runs/{execution_id(row)}/1.json',dict(methods=[row]))
     for policy in b.options['set']:
         name=policy['name'];out=exp/'results/policy'/name
-        write_json(out/'alive.json',{'1':{'dev-scope':[], 'llm':tests}})
-        write_json(out/'segments.json',{'dev-scope':[{'start':0}], 'llm':[{'start':0},{'start':1,'segment':2}]})
+        write_json(out/'segments.json',{'dev-scope':[segment(1,0,[],[])], 'llm':[segment(1,0,[],[]),segment(2,1,[],tests)]})
         write_json(logical_path(b,name,'llm',2,1),dict(methods=list(reversed(observations))),compress=True)
     cover.run(b,None)
     for policy in b.options['set']:
@@ -774,8 +772,7 @@ def test_affected_coverage_reads_and_indexes_each_logical_record_once(baseline, 
     paths=[]
     for policy in b.options['set']:
         name=policy['name'];out=exp/'results/policy'/name
-        write_json(out/'alive.json',{'1':{'dev-scope':[], 'llm':tests}})
-        write_json(out/'segments.json',{'dev-scope':[{'start':0}], 'llm':[{'start':0},{'start':1,'segment':2}]})
+        write_json(out/'segments.json',{'dev-scope':[segment(1,0,[],[])], 'llm':[segment(1,0,[],[]),segment(2,1,[],tests)]})
         path=logical_path(b,name,'llm',2,1);paths.append(path)
         write_json(path,dict(methods=observations),compress=True)
     reads=Counter();keys=Counter();read=cover.read_json;identify=cover.key

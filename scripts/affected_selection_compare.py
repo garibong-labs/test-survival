@@ -41,6 +41,9 @@ def setup(root, project):
         src=source_exp/'generated/ouedraogo';target=root/'generated-input/generated/ouedraogo'
         shutil.copytree(src,target)
         dump(root/'source-hashes.json',{'ouedraogo':{'source':str(src),'files':{str(p.relative_to(src)):hashlib.sha256(p.read_bytes()).hexdigest() for p in src.rglob('*') if p.is_file()}}})
+    # An archived experiment names the survival rule of the tool that ran it. Each
+    # tool version accepts only its own value, which is also its default.
+    original.get('survival',{}).pop('definition',None);original.get('coverage',{}).pop('groups',None)
     for mode in ('all','affected'):
         config=deepcopy(original);config['name']='affected-'+project+'-'+mode
         config['survival'].update(execution='batch',selection=mode)
@@ -172,14 +175,13 @@ def compare(root,policy=False):
                     elif index and event['evaluated']=='yes':
                         observed={key(r):r for r in observations(index,g,s)}
                         for t in s['tests']:
-                            k=key(t)
-                            if states[g][k][0]=='pass':
-                                value=observed[k]['state']
-                                states[g][k]=(value,index if value!='pass' else None)
+                            # Every member is judged at every evaluated index.
+                            k=key(t);value=observed[k]['state']
+                            states[g][k]=(value,index if value!='pass' else None)
                     for k,value in states[g].items():result[str((index,g,s['segment'],k,event['event']))]=value
             return result
         for p in ('reset','fill'):
-            for name in ('survival.csv','first-failures.csv','coverage-commits.csv','coverage-missing.csv'):
+            for name in ('survival.csv','state-changes.csv','coverage-commits.csv','coverage-missing.csv'):
                 values={m:read_csv(e/'results/policy'/p/name) for m,e in exps.items()}
                 # IDs include equal source hashes and do not depend on output roots.
                 diff('policy-table',[p,name],values['all'],values['affected'])
@@ -204,11 +206,11 @@ def compare(root,policy=False):
                     for g in groups:
                         path=e/f'results/raw-derived/{index}-{g}.json'
                         if not result_exists(path):path=e/f'results/raw/{index}-{g}.json'
-                        for t in read_json(path)['methods']:
-                            if states[m][g][t['id']]=='pass':states[m][g][t['id']]=t['state']
+                        # Every method is judged at every evaluated index.
+                        for t in read_json(path)['methods']:states[m][g][t['id']]=t['state']
             for g in groups:
                 for ident,value in states['all'][g].items():diff('method',[index,g,ident],value,states['affected'][g][ident])
-        for name in ('first-failures.csv','changed-lines.csv','coverage-commits.csv'):
+        for name in ('state-changes.csv','changed-lines.csv','coverage-commits.csv'):
             diff(name,'table',read_csv(exps['all']/'results'/name),read_csv(exps['affected']/'results'/name))
         for path in logical_glob(exps['all']/'results/coverage','*-lines.csv'):
             diff('scope-lines',path.name,read_csv(path),read_csv(exps['affected']/'results/coverage'/path.name))
@@ -224,7 +226,7 @@ def compare(root,policy=False):
                     path=exp/f'results/{"raw" if index else "control"}/{index}-{group}.json'
                     derived=exp/f'results/raw-derived/{index}-{group}.json'
                     if index and result_exists(derived):path=derived
-                    observed[mode]={t['id']:t for t in read_json(path)['methods'] if t['state']!='dead'}
+                    observed[mode]={t['id']:t for t in read_json(path)['methods']}
                 for ident in observed['all'].keys() & observed['affected'].keys():
                     rows={m:observed[m][ident] for m in exps}
                     lines={m:{tuple(line) for line in rows[m].get('lines',[])} for m in exps}

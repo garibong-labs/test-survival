@@ -57,7 +57,7 @@ def experiments(tmp_path, monkeypatch):
             calls.append(('setup',))
         def session(self, stage):
             return nullcontext()
-        def run_group(self, index, group, rows, phase='A', *, dead_at=None):
+        def run_group(self, index, group, rows, phase='A', *, exact=False):
             calls.append((phase, index, group))
             methods = deepcopy(rows)
             for row in methods:
@@ -467,6 +467,86 @@ def test_import_invalidates_scope_and_rebuilds_llm_subsampling_and_funnels(exper
     assert funnel['developer_denominator'] == 1 and funnel['ratio_to_dev'] == 2
 
 
+def test_refuses_sources_measured_under_the_cumulative_rule(experiments):
+    from test_survival.dev_results import imported_for
+    source, target, calls = experiments
+    curves = read_csv(source/'results/survival.csv')
+    assert 'dev-all_broken' in curves[0]
+    # A source written by the old tool: `<group>_lost` instead of the per-commit columns.
+    old = [{k.replace('_broken', '_lost'):v for k,v in r.items() if not k.endswith(('_recovered', '_never_failed'))} for r in curves]
+    write_csv(source/'results/survival.csv', old, list(old[0]))
+    with pytest.raises(PipelineError, match='dev-(all|scope) in .*removed cumulative survival rule.*b1174d6'):
+        import_experiment(target, source, 'dev-results')
+    assert not (target/'state/import.json').exists()
+    # Without survival.csv, a `dead` marker in a raw record identifies the old rule.
+    (source/'results/survival.csv').unlink()
+    path = source/'results/raw/3-dev-all.json'; raw = read_json(path); original = deepcopy(raw)
+    raw['methods'][0].update(state='dead', message='not executed; failed at index 1'); write_json(path, raw)
+    with pytest.raises(PipelineError, match='removed cumulative survival rule'):
+        import_experiment(target, source, 'dev-results')
+    write_json(path, original); write_csv(source/'results/survival.csv', curves, list(curves[0]))
+    import_experiment(target, source, 'dev-results')
+    state = read_json(target/'state/import.json')
+    assert state['dev-results']['survival_rule'] == 'per-commit'
+    # An import recorded by the old tool is refused where its per-commit records would be read.
+    del state['dev-results']['survival_rule']; write_json(target/'state/import.json', state)
+    assert imported_for(target, load(target), 'control')[1].keys() == {'dev-all', 'dev-scope'}
+    for stage in ('survive', 'cover'):
+        with pytest.raises(PipelineError, match='removed cumulative survival rule.*b1174d6'):
+            imported_for(target, load(target), stage)
+
+
+def test_refuses_coverage_that_is_older_than_the_survival_results(experiments):
+    """Survival measured again leaves the earlier coverage in place until cover runs."""
+    source, target, calls = experiments
+    files = lambda: sorted(p for p in target.rglob('*') if p.is_file() and p.name != 'run.lock')
+    before = files()
+    write_json(source/'state/cover.json', dict(status='pending', notes='Invalidated by survive'))
+    with pytest.raises(PipelineError, match='coverage of dev-(all|scope) in .* is not current for its survival results'):
+        import_experiment(target, source, 'dev-results')
+    (source/'state/cover.json').unlink()
+    # Coverage of the cumulative rule held only the methods that had not failed yet.
+    path = source/'results/raw-coverage/3-dev-all.json'; raw = read_json(path); original = deepcopy(raw)
+    raw['methods'] = raw['methods'][:1]; write_json(path, raw)
+    with pytest.raises(PipelineError, match='coverage of dev-all in .* was not measured on every method .*raw-coverage/3-dev-all.json'):
+        import_experiment(target, source, 'dev-results')
+    assert files() == before  # refused before anything was copied
+    write_json(path, original); write_json(source/'state/cover.json', dict(status='completed'))
+    import_experiment(target, source, 'dev-results')
+    assert read_json(target/'state/import.json')['dev-results']['survival_rule'] == 'per-commit'
+
+
+def test_batch_line_maps_of_the_cumulative_rule_are_refused_without_other_signs(tmp_path):
+    """No survival.csv, every method present and passing: only the line map shows the rule."""
+    from test_survival.dev_results import check_source_rule
+    methods = [dict(id='p.T#one', state='pass')]
+    write_json(tmp_path/'results/raw/1-dev.json', dict(status='evaluated', methods=methods))
+    write_json(tmp_path/'results/raw-coverage/1-dev.json', dict(status='evaluated', methods=methods))
+    relatives = ['results/raw/1-dev.json', 'results/raw-coverage/1-dev.json', 'results/coverage/1-dev-lines.csv']
+    plan = {r: tmp_path/r for r in relatives}
+    row = dict(file='src/main/java/A.java', line=1, covered='yes')
+    write_csv(tmp_path/relatives[2], [row], list(row), compress=True)
+    check_source_rule(tmp_path, 'dev', relatives, plan, {'p.T#one'})  # legacy maps never had the column
+    with pytest.raises(PipelineError, match='removed cumulative survival rule.*1-dev-lines.csv has no covered_passing column'):
+        check_source_rule(tmp_path, 'dev', relatives, plan, {'p.T#one'}, batch=True)
+    write_csv(tmp_path/relatives[2], [], ['file', 'line', 'covered', 'covered_passing'], compress=True)  # a map without rows
+    check_source_rule(tmp_path, 'dev', relatives, plan, {'p.T#one'}, batch=True)
+
+
+def test_records_beyond_the_last_commit_are_neither_checked_nor_copied(experiments):
+    """A range that was shortened leaves records the source can no longer measure again."""
+    source, target, calls = experiments
+    stale = read_json(source/'results/raw-coverage/3-dev-all.json'); stale['methods'] = stale['methods'][:1]
+    write_json(source/'results/raw-coverage/4-dev-all.json', stale)
+    old = read_json(source/'results/raw/3-dev-all.json'); old['methods'][0]['state'] = 'dead'
+    write_json(source/'results/raw/4-dev-all.json', old)
+    (source/'results/coverage/4-dev-all-lines.csv').write_text('file,line,covered\n')
+    import_experiment(target, source, 'dev-results')
+    files = read_json(target/'state/import.json')['dev-results']['files']
+    assert 'results/raw-coverage/3-dev-all.json' in files and not [f for f in files if '/4-dev-all' in f]
+    assert not list((target/'results').rglob('4-dev-all*'))
+
+
 def test_cover_runner_lifecycle_uses_submitted_jobs_even_with_extra_frozen_group(experiments):
     import shutil
     source, target, calls = experiments
@@ -478,8 +558,7 @@ def test_cover_runner_lifecycle_uses_submitted_jobs_even_with_extra_frozen_group
     frozen.pop('local')
     write_json(target/'results/frozen-denominators.json', frozen)
     import_experiment(target, source, 'dev-results')
-    for name in ('alive-entering.json', 'survival.csv'):
-        shutil.copy2(source/'results'/name, target/'results'/name)
+    shutil.copy2(source/'results/survival.csv', target/'results/survival.csv')
     cover.run(target, load(target))
     assert calls[0] == ('setup',)
     assert [(phase, group) for phase, _, group in calls[1:]] == [('B', 'llm')]*3
@@ -493,8 +572,7 @@ def test_cover_does_not_start_runner_when_no_measurement_jobs_exist(experiments)
     (target/'experiment.yaml').write_text(yaml.safe_dump(settings))
     for index in (1, 3):
         write_json(target/f'results/builds/{index}.json', {'build': 'fail'})
-    for name in ('alive-entering.json', 'survival.csv'):
-        shutil.copy2(source/'results'/name, target/'results'/name)
+    shutil.copy2(source/'results/survival.csv', target/'results/survival.csv')
     cover.run(target, load(target))
     assert calls == []
 
@@ -680,7 +758,7 @@ def test_selection_only_parent_preserves_imported_child_routing(experiments, whe
     assert {c[2] for c in calls if len(c)==3} == {'local','llm'}
     assert read_json(target/f'results/{folder}/2-dev-scope.json')['status']=='skipped-untouched'
     assert read_json(target/'results/survival-consistency.json')['raw_count_matches']
-    assert 'dev-all' not in read_json(target/'results/alive-entering.json')['1']
+    assert 'dev-all_alive' not in read_csv(target/'results/survival.csv')[0]
     from test_survival.adapters.java_maven import JavaMavenAdapter
     monkeypatch.setattr(JavaMavenAdapter,'provenance',lambda _: 'archived-runner')
     monkeypatch.setattr(JavaMavenAdapter,'run_fingerprints',lambda *a: ('archived-fingerprint',))
@@ -708,5 +786,5 @@ def test_selection_only_import_is_filtered_when_child_is_local(experiments):
     assert imported_for(target,config,'cover')[1]=={}
     for stage in (control,survive,cover):stage.run(target,config)
     assert {c[2] for c in calls if len(c)==3}=={'dev-scope','local','llm'}
-    assert 'dev-all' not in read_json(target/'results/alive-entering.json')['0']
+    assert 'dev-all_alive' not in read_csv(target/'results/survival.csv')[0]
     assert 'scope_dev-all_covered' not in read_csv(target/'results/changed-lines.csv')[0]

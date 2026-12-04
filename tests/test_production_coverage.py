@@ -177,7 +177,7 @@ def test_affected_policy_projects_each_carry_from_execution(tmp_path):
     active = segment(2,1,[member],[])
     write_json(b.exp/'results/policy/reset/segments.json',{'g':[segment(1,0,[],[]),active]})
     write_json(b.exp/f'results/policy/runs/{execution_id(member)}/1.json',{'sha':'1','methods':[executed_row]})
-    consumers = [('reset','g',active,{key(member)})]
+    consumers = [('reset','g',active)]
     decisions.measure(1,consumers,boundary=True)
     for i, universe in [(2,[[A,1]]),(3,[[A,1],[B,2],[B,3]])]:
         write_json(b.path/f'results/raw-coverage/{i}-g.json', {'universe':universe})

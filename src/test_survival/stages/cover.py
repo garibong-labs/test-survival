@@ -57,18 +57,22 @@ def aggregate(exp,config):
     # current and predecessor maps, even across a skipped predecessor alias.
     @lru_cache(maxsize=2)
     def line_maps(i):
-        result = {}
+        result = {}; passing = {}
         failed_build = i != 0 and read_json(exp/f'results/builds/{i}.json', {}).get('build') == 'fail'
         for g in groups:
             path = exp/f'results/coverage/{i}-{g}-lines.csv'
             if failed_build or not result_exists(path):
-                result[g] = None
+                result[g] = passing[g] = None
                 continue
             rows = read_csv(path)
             data = {(r['file'],int(r['line'])):r['covered']=='yes' for r in rows}
             if len(data) != len(rows): raise RuntimeError('Duplicate coverage lines')
             result[g] = data
-        return result
+            # Legacy execution has one coverage run per group and no per-method lines.
+            # A map without lines names no columns; the execution mode then decides.
+            measured = 'covered_passing' in rows[0] if rows else config['survival'].get('execution') == 'batch'
+            passing[g] = {(r['file'],int(r['line'])) for r in rows if r['covered_passing']=='yes'} if measured else None
+        return result, passing
 
     missing=[];identical=[];mismatches=[]
     production = config['coverage'].get('universe') == 'production'
@@ -77,7 +81,7 @@ def aggregate(exp,config):
     def flatten(image):return {(file,int(line)) for file,lines in image.items() for line in lines}
     by_index = {int(r['index']):r for r in commits}
     for i in indices:
-        current = line_maps(i)
+        current, passing = line_maps(i)
         missing.extend(dict(index=i,group=g) for g,m in current.items() if m is None)
         available = [m.keys() for m in current.values() if m is not None]
         if available and any(m!=available[0] for m in available):
@@ -88,7 +92,7 @@ def aggregate(exp,config):
         if not commit or commit['changes-src-main'] != 'yes' or not config['coverage']['changed_line']: continue
         change = read_json(exp/f'results/changes/{i}.json')
         post=flatten(change['post_image']);pre=flatten(change['pre_image'])
-        previous = line_maps(aliases.get(str(i-1), i-1))
+        previous, _ = line_maps(aliases.get(str(i-1), i-1))
         universe = available[0] if available else None
         if production and universe is None and curves[i]['evaluated'] == 'yes':
             universe = coordinates(exp, i, groups)
@@ -101,8 +105,9 @@ def aggregate(exp,config):
                 count=sum(current[g][p] for p in executable) if executable is not None and current[g] is not None else ''
                 row[category+'_'+g+'_covered']=count
                 row[category+'_'+g+'_percent']=round(100*count/n,3) if n not in ['',0] and count!='' else ''
+                row[category+'_'+g+'_covered_passing']=len(executable & passing[g]) if count!='' and passing[g] is not None else ''
         for g in groups:
-            row[g+'_lost']=int(curves[i][g+'_lost'])
+            row[g+'_broken']=int(curves[i][g+'_broken'])
             before=previous[g]
             row[g+'_pre_image_covered']=sum(before[p] for p in pre&before.keys()) if before is not None else ''
         partition = 'scope' if scope_only else 'all'
@@ -144,10 +149,10 @@ def run(exp,config):
             write_json(exp/f'results/changes/{i}.json',dict(index=i,sha=sha,parent=parent,pre_image=pre,post_image=post,diff=diff))
     write_json(exp/'results/coverage-index-aliases.json',aliases)
     write_csv(exp/'results/coverage-commits.csv',[dict(index=i) for i in sorted(indices)],['index'])
-    alive=read_json(exp/'results/alive-entering.json');frozen=execution_groups(config, frozen_after_control(exp, config))
+    frozen=execution_groups(config, frozen_after_control(exp, config))
     def job(i,g):
-        selected=set(alive[str(i)][g]);methods=[r for r in frozen[g] if r['id'] in selected]
-        raw=adapter.coverage(i,[],methods,group=g)
+        # Every group method runs: failing methods execute lines too.
+        raw=adapter.coverage(i,[],frozen[g],group=g)
         if raw['status']!='evaluated':raise RuntimeError('Coverage report failed')
         log(exp,f'cover: {i} {g} recorded',config)
     shas = {int(r['index']): r['sha'] for r in commits}
@@ -155,14 +160,14 @@ def run(exp,config):
     buildable = [i for i in sorted(indices) if i == 0 or read_json(exp/f'results/builds/{i}.json')['build'] == 'ok']
     for i in buildable:
         for g in imported:
-            raw = imported_record(exp, f'results/raw-coverage/{i}-{g}.json', sha=shas[i], method_ids=alive[str(i)][g], provenance=provenance)
+            raw = imported_record(exp, f'results/raw-coverage/{i}-{g}.json', sha=shas[i], method_ids=[m['id'] for m in frozen[g]], provenance=provenance)
             if raw.get('status') != 'evaluated':
                 raise RuntimeError('Imported coverage report failed')
             require_record(exp, provenance, f'results/coverage/{i}-{g}-lines.csv')
     if config['survival'].get('execution') == 'batch':
         from .batch import project_coverage
         for i in buildable:
-            project_coverage(exp, config, i, alive[str(i)])
+            project_coverage(exp, config, i)
     pending = [(i, g) for i in buildable for g in frozen if g not in imported and config['survival'].get('execution') != 'batch']
     for i in buildable:
         if all(g in imported for g in frozen):
@@ -194,4 +199,6 @@ def run(exp,config):
                 change[key]={f:[n for n in ns if (f,n) in universe] for f,ns in change[key].items()}
         write_json(path,change)
     result=aggregate(exp,config)
+    from ..report import per_test
+    per_test.build(exp,config)
     return f'{result["coverage_indices"]} coverage indices; {result["production_changes"]} production changes'

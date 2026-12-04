@@ -319,8 +319,8 @@ unchanged.
 Batch ignores `survival.flaky_rerun` and environment-error reruns during
 measurement, including fallback after a failed test JVM. Outcomes are `pass`,
 `fail`, `absent`, or `compile-fail`. Preparation and screening retain their own
-rules. Coverage uses exact alive-entry sets; skipped commits carry state and
-predecessor coverage aliases. Missing coverage remains unavailable and can be
+rules. Coverage uses every method executed at the index, passing or failing;
+skipped commits carry state and predecessor coverage aliases. Missing coverage remains unavailable and can be
 repaired by resuming the measuring stage while keeping its recorded survival
 verdict. See [batch result formats](docs/result-formats.md#batch-baseline-results). Fresh batch
 and policy runs now remove javac-error files and retry the remaining compilation
@@ -336,10 +336,12 @@ runner:
 
 `survival.selection` defaults to `all`. Affected mode records production-file
 runtime hits, compiled test/helper references, and source-name references at
-actual executions. It reruns an alive method when those files or production
+actual executions. It reruns a passing method when those files or production
 resources change, its resolved third-party classpath changes, or relevant compiler
-settings in any repository POM change. Missing or unbounded evidence executes
-conservatively. Control at t can seed the first segment. Carried methods retain
+settings in any repository POM change. A method that did not pass at its most
+recent execution is rerun at every evaluated commit until it passes, so an
+earlier pass is never carried over a failure. Missing or unbounded evidence
+executes conservatively. Control at t can seed the first segment. Carried methods retain
 state and scope lines, with their actual execution index recorded in raw results.
 
 Affected commit indices run in order. Within each index, the worker compiles
@@ -372,9 +374,11 @@ prepare → scope → generate → screen → control → survive → cover → 
 
 Screening keeps methods that pass every configured anchor run and removes exact whitespace-stripped duplicate bodies.
 
-Survival uses a fixed denominator: a lost method never returns. Build failures carry survivor counts forward.
+Survival uses a fixed denominator and judges every method at every evaluated commit. A group's survival at a commit is the number of its methods passing there. A method that does not pass is run again at the next evaluated commit and counts again once it passes, so the curve can rise as well as fall. Build failures and skipped commits carry the counts forward. `survival.csv` holds `<group>_alive` (passing), `<group>_broken` (newly broken), `<group>_recovered` and the check column `<group>_never_failed`; `state-changes.csv` lists every break and recovery, and `test-outcomes.csv` classifies each method as `always-pass`, `recovered` or `broken-at-end`.
 
-Coverage uses the methods alive entering each index. It measures changed production commits and their predecessors.
+This rule (`survival.definition: per-commit-fixed-denominator`) replaced the earlier cumulative rule, under which a method that failed once stayed lost. A configuration that still writes `survival.definition: cumulative-fixed-denominator` or `coverage.groups: alive-entering` fails validation; the last tool commit supporting them is `b1174d6`. Survival values measured under the two rules are not comparable. Generated tests and developer baselines of earlier experiments stay importable (`survival import --what generated,dev-baseline`), because the prepare, scope, generate, screen and control hashes did not change; developer results (`--what dev-results`) measured under the cumulative rule are refused. Survival and coverage are checked separately: a source whose survival was measured again but whose cover stage has not completed since, or whose coverage records do not hold every method of the group, is refused before anything is copied; so is a batch source whose line maps lack the `covered_passing` column. Records beyond the last commit of the source's range, left over from a longer range, are neither checked nor copied.
+
+Coverage at an index is the union over every group method executed there, passing or failing; a method that did not compile or is absent contributes nothing. It measures changed production commits and their predecessors. With batch execution, `changed-lines.csv` also holds `<partition>_<group>_covered_passing` (the union restricted to methods passing at the index), and `cover` writes per-test changed-line coverage (`per-test-changed-lines*.csv`, Table 6); legacy execution leaves that column empty and writes no per-test files.
 
 Reports include Markdown tables, an SVG figure, raw records, consistency checks, and a summary JSON file. A PNG is also produced when the JDK renderer succeeds.
 
@@ -500,6 +504,10 @@ Stage exceptions are saved in `state/<stage>-error.txt`. The failure log line na
 ## 7. Changing configuration after a run
 
 The CLI hashes result-affecting YAML settings as written, before filling defaults.
+The survive, cover and report hashes also contain the survival rule itself, so a
+run completed under the removed cumulative rule is measured again even when its
+YAML names neither `survival.definition` nor `coverage.groups`; `rehash` does not
+accept those three stages of such a run.
 Changes invalidate the affected stage and all later stages. Scheduling and host
 wiring do not affect stage hashes: `runner.workers`, `runner.reuse`,
 `runner.docker.mounts`, `runner.docker.env_file`, and `model.env_file` are ignored.

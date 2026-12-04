@@ -5,15 +5,15 @@ import threading
 
 from ..adapters.java_maven import JavaMavenAdapter
 from ..io import read_json, write_json, write_csv
-from ..rules.survival import FAILURES, dead_method
 from ..rules.coverage import usable_lines
+from ..rules.survival import retire_cumulative
 from ..runner.dispatch import dispatch
 from ..work import release_checkout
 from ..selection import executed, FIELDS
 from .artifacts import snapshot
 from .accounting import accounted, SelectionLedger
 from .config import COVERAGE_VERSION, MARKERS, active_plan, regenerates, reusable_run, unmet_rows
-from .segments import execution_id, key, identity, segment, regenerate, assemble, evaluate
+from .segments import execution_id, key, identity, segment, regenerate, assemble, evaluate, state_changes, STATE_CHANGES
 
 
 class Runs:
@@ -50,14 +50,15 @@ class Runs:
     def path(self, index, digest):
         return self.b.exp/f'results/policy/runs/{digest}/{index}.json'
 
-    def required(self, digest, alive):
-        """Members needed at an index: the alive entrants of the executing policies.
+    def required(self, digest, members):
+        """Members needed at an index: every member of the executing policies'
+        active segments (`members`; None means the whole catalog entry).
 
         Legacy baseline records and pool screening carry pass/fail only. A
-        policy table needs each surviving member's lines at every commit;
-        matching batch-baseline observations can supply those without execution.
+        policy table needs each member's lines at every commit; matching
+        batch-baseline observations can supply those without execution.
         """
-        return {ident for ident, t in self.catalog[digest].items() if alive is None or key(t) in alive}
+        return {ident for ident, t in self.catalog[digest].items() if members is None or key(t) in members}
 
     def seed_baseline(self, index, digest):
         """Import matching batch verdicts; unusable lines still require repair."""
@@ -87,12 +88,12 @@ class Runs:
                   coverage_reason='' if complete else 'batch baseline lacks usable per-test coverage',
                   measurement_source='batch baseline', methods=methods)), outputs=[path])
 
-    def run_index(self, index, digests, *, alive=None, dead_at=None, label=None, evaluated=None):
+    def run_index(self, index, digests, *, members=None, label=None, evaluated=None):
         """Measure the required members of `digests` at `index` that have no usable
         row yet, in one worker batch; the other rows of each record are kept
         when the record itself is current.
 
-        A usable row is a real observation (not a dead or not-selected marker)
+        A usable row is a real observation (not a not-selected marker)
         with its executed lines. `evaluated` names the members whose prior rows
         the policies evaluated from (None: every required member, the window's
         case): their lineless rows keep their verdict when measured again, and
@@ -100,7 +101,7 @@ class Runs:
         only adds the new composition. `label` names that second batch so its
         evidence does not overwrite the window's."""
         digests = sorted(digests)
-        required = {h: self.required(h, alive) for h in digests}
+        required = {h: self.required(h, members) for h in digests}
         consumed = {h: (required[h] if evaluated is None else {i for i, t in self.catalog[h].items() if key(t) in evaluated}) for h in digests}
         kept = {h: {} for h in digests}
         verdicts = {h: {} for h in digests}
@@ -122,8 +123,6 @@ class Runs:
                     # (the regeneration batch's new entrants), else write a marker.
                     if usable:
                         kept[h][ident] = row
-                    elif key(t) in (dead_at or {}):
-                        kept[h][ident] = dead_method(t, dead_at[key(t)])
                     else:
                         # A fill policy can select only part of a pool/file.
                         # Keep its full inventory without executing unused tests.
@@ -217,49 +216,27 @@ class Runs:
             else:
                 self.missing[k] = reason
 
-    def prefetch(self, indices, digests, *, alive, dead_at):
-        """Dispatch a fixed-composition window using completed observations.
+    def prefetch(self, indices, digests, *, members):
+        """Dispatch a fixed-composition window: every member at every index.
 
-        A regeneration boundary ends the window: fill/reset needs exact prior
-        outcomes before its next composition (and hence live union) is known.
+        A regeneration boundary ends the window: fill/reset needs the outcomes
+        at the trigger commit before its next composition is known.
         """
         if not digests:
             return
-        known = {k:v for k,v in dead_at.items() if k not in alive}
         def job(index, context):
-            self.run_index(index, digests, **context)
+            self.run_index(index, digests, members=members)
             return [read_json(self.path(index,h), {}) for h in sorted(digests)]
         def prepare(index, pending):
-            context = dict(alive=alive-known.keys(), dead_at=dict(known))
             cached = True
             for h in digests:
                 prior = read_json(self.path(index,h), {})
                 state = read_json(self.b.exp/f'state/policy-run-{h}-{index}.json', {})
-                if state.get('status') != 'completed' or not reusable_run(prior):
+                if (state.get('status') != 'completed' or not reusable_run(prior)
+                        or unmet_rows(prior, self.required(h, members)) != []):
                     cached = False
-                    continue
-                blocking = unmet_rows(prior, self.required(h, context['alive']))
-                if blocking is None or blocking:
-                    # A dead or not-selected marker may be excused by a death an
-                    # earlier pending index has yet to report, so wait for it; rows
-                    # that merely lack their lines are measured without waiting,
-                    # which keeps the window parallel after a run of JVM failures.
-                    if pending and blocking and any(t.get('state') in MARKERS for t in blocking):
-                        return None  # Earlier results may validate these omissions.
-                    cached = False
-            return context,job(index,context) if cached else None
+            return None,job(index,None) if cached else None
         def completed(index, records):
-            # Rows may lack file_hash (records written before this layout);
-            # resolve each row to its catalog test by identity for the key.
-            for h, record in zip(sorted(digests), records):
-                tests = self.catalog[h]
-                for t in record.get('methods', []):
-                    ref = tests.get(identity(t))
-                    if ref is None:
-                        continue
-                    k = key(ref)
-                    if k in alive and t['state'] in FAILURES:
-                        known[k] = min(index,known.get(k,index))
             for h in sorted(digests):
                 self.get(index, h)
             if index not in self.held_indices:
@@ -350,10 +327,9 @@ def survive(b, plan, pools, step):
     policies = {p['name']:p for p in b.options['set']}
     current = {p:{g:segment(1,0,tests,[]) for g,tests in frozen.items()} for p in policies}
     segments = {p:{g:[s] for g,s in gs.items()} for p,gs in current.items()}
-    alive = {p:{g:{key(t) for t in s['tests']} for g,s in gs.items()} for p,gs in current.items()}
+    passing = {p:{g:{key(t) for t in s['tests']} for g,s in gs.items()} for p,gs in current.items()}
     points = {p:{(x['group'],x['index']) for x in plan['points'] if x['trigger']==policy['trigger'] and x['index'] is not None and regenerates(b,x['group'],policy)} for p,policy in policies.items()}
-    curves = {p:[] for p in policies}; failures = {p:[] for p in policies}; alive_at = {p:{} for p in policies}
-    entering_at = {p:{} for p in policies}
+    curves = {p:[] for p in policies}; changes = {p:[] for p in policies}
     selection_at = {p:SelectionLedger() for p in policies}
     def row_for(commit, p, event, stats):
         row = {k:commit[k] for k in ('index','sha','date','subject','evaluated')}
@@ -361,26 +337,24 @@ def survive(b, plan, pools, step):
         for g in b.groups:
             row.update({g+'_'+k:v for k,v in stats[g].items()})
         curves[p].append(row)
-    dead_at = {}
     boundaries = sorted({i for ps in points.values() for _,i in ps})
     runs.held_indices = set(boundaries)
     prefetched_until = -1
-    def entering():
+    def members():
         # Members policy run records are read for: segment 1 is evaluated from
         # baseline raw records and never reads them.
-        return {ident for p in policies for g,s in current[p].items() if s['segment'] > 1 for ident in alive[p][g]}
+        return {key(t) for p in policies for s in current[p].values() if s['segment'] > 1 for t in s['tests']}
     for commit in b.curves:
         index = int(commit['index']); evaluable = index > 0 and b.evaluable(index)
         if index > prefetched_until:
             end = next((i for i in boundaries if i >= index),int(b.curves[-1]['index']))
             window_digests = {execution_id(t) for gs in current.values() for s in gs.values() if s['segment'] > 1 for t in s['tests']}
             runs.prefetch([int(c['index']) for c in b.curves if index <= int(c['index']) <= end and b.evaluable(int(c['index']))],
-                          window_digests,alive=entering(),dead_at=dead_at)
+                          window_digests,members=members())
             prefetched_until = end
-        before_evaluation = entering()
-        regenerated = set()
+        before_evaluation = members()
+        regenerated = set(); entered = []; boundary_rows = []
         for p, policy in policies.items():
-            entering_at[p][index] = {g:set(ids) for g,ids in alive[p].items()}
             stats = {}
             for g in b.groups:
                 s = current[p][g]; observations = []
@@ -392,24 +366,19 @@ def survive(b, plan, pools, step):
                 if index and not evaluable and s['segment'] > 1:
                     for digest in {execution_id(t) for t in s['tests']}:
                         runs.carry(index,digest)
-                selection_at[p].record(index,g,(r for r in observations if r['id'] in alive[p][g]))
-                alive[p][g], lost, stats[g] = evaluate(s, alive[p][g], observations, evaluated=evaluable)
-                dead_at.update({t['id']:index for t in lost})
-                failures[p].extend(dict(index=index,sha=commit['sha'],group=g,segment=s['segment'],id=t['id'],kind=t['state'],flaky=t.get('flaky',False)) for t in lost)
+                selection_at[p].record(index,g,observations)
+                passing[p][g], broken, recovered, stats[g] = evaluate(s, passing[p][g], observations, evaluated=evaluable)
+                changes[p].extend(state_changes(index,commit['sha'],g,s['segment'],broken,recovered))
             row_for(commit,p,'evaluate',stats)
             triggered = [g for g in b.groups if (g,index) in points[p]]
             if triggered:
                 for g in triggered:
-                    s = regenerate(current[p][g],alive[p][g],pools[(g,index)],action=policy['action'],developer=g in b.dev,seed=b.options['fill_seed'],index=index)
-                    current[p][g] = s; segments[p][g].append(s); alive[p][g] = {key(t) for t in s['tests']}
-                    entering_at[p][index][g].update(alive[p][g])
+                    # Fill keeps the members passing at this commit and replaces the others.
+                    s = regenerate(current[p][g],passing[p][g],pools[(g,index)],action=policy['action'],developer=g in b.dev,seed=b.options['fill_seed'],index=index)
+                    current[p][g] = s; segments[p][g].append(s); entered.append((p,g))
                     regenerated.update(execution_id(t) for t in s['tests'])
-                    _, _, stats[g] = evaluate(s,alive[p][g],[],evaluated=False)
-                # Non-triggered groups do not lose tests a second time on the regeneration row.
-                for g in b.groups:
-                    stats[g]['lost'] = 0
-                row_for(commit,p,'regenerate',stats)
-            alive_at[p][str(index)] = {g:[t for t in current[p][g]['tests'] if key(t) in alive[p][g]] for g in b.groups}
+                # The regeneration row follows the boundary measurement below.
+                boundary_rows.append((p,stats))
         if regenerated:
             # Every policy has evaluated this commit, so the new compositions are
             # executed once, in one batch across policies and sources, for the
@@ -417,24 +386,27 @@ def survive(b, plan, pools, step):
             # commit stay required and keep the rows the window measured here,
             # even without lines (the policies have evaluated this commit from
             # them); only members without a usable row are executed.
-            runs.run_index(index,sorted(regenerated),alive=before_evaluation|entering(),dead_at=dead_at,label='regenerate',evaluated=before_evaluation)
+            runs.run_index(index,sorted(regenerated),members=before_evaluation|members(),label='regenerate',evaluated=before_evaluation)
             for digest in sorted(regenerated):
                 runs.get(index,digest)  # inventory check of the record just written
-            for p in policies:
-                for g,s in current[p].items():
-                    if s['start'] != index: continue
-                    selection_at[p].record(index,g,assemble(s['tests'], {h:runs.get(index,h) for h in {execution_id(t) for t in s['tests']}}))
+        observed = {}
+        for p,g in entered:
+            s = current[p][g]
+            observed[p,g] = assemble(s['tests'], {h:runs.get(index,h) for h in {execution_id(t) for t in s['tests']}})
+            selection_at[p].record(index,g,observed[p,g])
+        for p,stats in boundary_rows:
+            for g in b.groups:
+                if (p,g) in observed:
+                    # A new segment starts from its members' verdicts at the
+                    # regeneration commit, not from an assumed pass.
+                    s = current[p][g]
+                    passing[p][g] = {r['id'] for r in observed[p,g] if r['state'] == 'pass'}
+                    _, _, _, stats[g] = evaluate(s,passing[p][g],[],evaluated=False)
+                # A segment's first row reports no change; other groups do not
+                # report their changes a second time.
+                stats[g]['broken'] = stats[g]['recovered'] = 0
+            row_for(commit,p,'regenerate',stats)
         release_checkout(b.exp, b.execution_config, index)
-    baseline_alive = {g:{key(t) for t in tests} for g,tests in frozen.items()}
-    baseline_at = {}
-    for commit in b.curves:
-        index = int(commit['index'])
-        if index and b.evaluable(index):
-            for g,tests in frozen.items():
-                raw = {r['id']:r for r in b.raw(index,g)['methods']}
-                baseline_alive[g] -= {key(t) for t in tests if raw[t['origin_id']]['state'] != 'pass'}
-        baseline_at[str(index)] = {g:[t for t in tests if key(t) in baseline_alive[g]] for g,tests in frozen.items()}
-    write_json(b.exp/'results/policy/none/alive.json', baseline_at)
     for p in policies:
         directory = b.exp/'results/policy'/p
         ledger = selection_at[p].rows()
@@ -442,15 +414,14 @@ def survive(b, plan, pools, step):
         write_json(directory/'final-summary.json',dict(selection='all',selection_totals=selection_at[p].totals(b.groups),
                          **({'coverage_scope':'production'} if b.execution_config.get('coverage', {}).get('universe') == 'production' else {})))
         write_json(directory/'segments.json', segments[p])
-        write_json(directory/'alive.json', alive_at[p])
         write_csv(directory/'survival.csv',curves[p],list(curves[p][0]))
-        write_csv(directory/'first-failures.csv',failures[p],['index','sha','group','segment','id','kind','flaky'])
+        write_csv(directory/'state-changes.csv',changes[p],STATE_CHANGES)
+        retire_cumulative(directory)
         missing = []
         for index in sorted({i for i,h in runs.missing}):
             for g, gs in segments[p].items():
                 active = [s for s in gs if s['start'] <= index][-1]
-                reasons = {runs.missing[index,key(t)] for t in active['tests']
-                           if key(t) in entering_at[p][index][g] and (index,key(t)) in runs.missing}
+                reasons = {runs.missing[index,key(t)] for t in active['tests'] if (index,key(t)) in runs.missing}
                 if reasons:
                     missing.append(dict(index=index,sha=b.by_index[index]['sha'],group=g,reason='; '.join(sorted(reasons))))
         write_csv(directory/'coverage-missing.csv',missing,['index','sha','group','reason'])

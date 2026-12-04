@@ -128,26 +128,19 @@ refresh through the existing version check. Older pre-version-2 executions are
 still upgraded.
 
 With `survival.selection: all`, baseline and policy survival dispatch up to
-`runner.workers.survive` indices/jobs concurrently. Each dispatch uses the failures
-confirmed by already-completed earlier jobs for that group or policy union.
-A lagging snapshot may request extra
-methods that an earlier in-flight index will later mark dead. Ordered aggregation
-ignores those extra observations and retains exact alive-entry sets and first
-failures. Policy dispatch stops at regeneration boundaries so reset/fill uses
-the exact prior outcomes; a physical method shared by policies is requested if
-any policy may still need it. Records retain omitted methods as `state: dead`, with
-`message: not executed; failed at index N`, keeping the full denominator.
-Unselected members of a partially selected policy pool are recorded as
-`not-selected`. Neither marker is a new first failure.
+`runner.workers.survive` indices/jobs concurrently. Every job requests the full
+frozen denominator (baseline) or every member of the active segments (policy):
+a method that did not pass at an earlier index is run again, so jobs do not
+depend on one another's results and aggregation in commit order is exact.
+Policy dispatch stops at regeneration boundaries so reset/fill uses the exact
+outcomes at the trigger commit; a physical method shared by policies is
+requested if any policy needs it. Unselected members of a partially selected
+policy pool are recorded as `not-selected`, which is not an observation.
 
-Baseline `input_sha256` still uses the full frozen method list. Existing PR #21
-survival records retain compatibility through an exact provenance check for the
-orchestration files changed here; other runner provenance must still match.
-Cached records are read unchanged and reconstruct alive-entry sets on resume.
-A record may have executed more methods than the current exact alive-entry set;
-it remains reusable if every method it omitted is still dead (or unselected).
-If an omission needs an earlier in-flight result to establish this, dispatch
-waits for that result instead of needlessly recomputing a valid cache.
+Baseline `input_sha256` uses the full frozen method list. A cached record is
+reused only when it holds an observation for every frozen method. A record
+written by a tool version up to `b1174d6` that holds `state: dead` rows
+(methods skipped after their first failure) is measured again.
 
 New policy processes inherit the environment of the shell that starts them.
 For a dnsjava baseline command chained into `survival policy plan` and
@@ -155,7 +148,7 @@ For a dnsjava baseline command chained into `survival policy plan` and
 if it is already exported in their launching shell. Exporting it in a different
 shell does not change an already-running process's environment.
 An already-running baseline coordinator also keeps its loaded orchestration
-code; alive-entry dispatch applies when survival starts in a new process.
+code; changed dispatch rules apply when survival starts in a new process.
 
 
 ## Baseline execution and screening runs

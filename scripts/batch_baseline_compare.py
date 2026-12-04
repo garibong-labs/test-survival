@@ -46,7 +46,9 @@ def setup(root, source):
                              dict(name='ktester',method='ktester',impl='author-tool',tool_path=str(source.parent/'KTester'),rounds=dict(max=1,until_dev_matched=False))],
                  screen=dict(stable_runs=1,dedup='exact-body',matching='none'),
                  survival=dict(flaky_rerun=0,environment_errors=dict(patterns=[],max_reruns=0,backoff_seconds=0)),
-                 coverage=dict(changed_line=True,at_anchor=True,groups='alive-entering'),
+                 # No survival.definition or coverage.groups: their only value differs between
+                 # tool versions, and a reference checkout (--prepare-tool) reads this file too.
+                 coverage=dict(changed_line=True,at_anchor=True),
                  runner=dict(docker=dict(image='survival-java:25',m2_volume='batch-baseline-'+mode+'-m2'),reuse=dict(checkouts=None,classpath_cache=None),
                              workers=dict(build=1,survive=1,cover=1),timeouts=dict(build=600,compile=300,test_class=120),jvm=dict(launcher='1g',javac='512m',jacoco='1g')))
         if mode=='batch':cfg['survival']['execution']='batch'
@@ -101,8 +103,8 @@ def compare(root):
             if index==0 or curves[mode][index]['evaluated']!='yes':continue
             for group in groups:
                 raw=read_json(e/f'results/raw/{index}-{group}.json')
-                for t in raw['methods']:
-                    if states[mode][group][t['id']]=='pass':states[mode][group][t['id']]=normalized(t['state'])
+                # Every method is judged at every evaluated index.
+                for t in raw['methods']:states[mode][group][t['id']]=normalized(t['state'])
         for group in groups:
             for ident,value in states['legacy'][group].items():
                 method_cells+=1
@@ -134,7 +136,12 @@ def compare(root):
     for a,b in zip(changed['legacy'],changed['batch']):
         assert a['index']==b['index']
         for k in a:
-            if k.startswith('scope_') and a[k]!=b[k]:changed_diffs.append(dict(index=int(a['index']),column=k,legacy=a[k],batch=b[k]))
+            if not k.startswith('scope_'):continue
+            if k.endswith('_covered_passing'):
+                # Batch-only: legacy coverage is one run per group, without per-method lines.
+                covered=b[k.removesuffix('_passing')]
+                assert a[k]=='' and (b[k]=='')==(covered=='') and (b[k]=='' or int(b[k])<=int(covered)), (a['index'],k)
+            elif a[k]!=b[k]:changed_diffs.append(dict(index=int(a['index']),column=k,legacy=a[k],batch=b[k]))
         assert all(v=='' for k,v in b.items() if k.startswith(('all_','other_')))
     inputs=read_json(root/'source-hashes.json')
     for item in inputs.values():

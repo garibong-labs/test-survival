@@ -263,7 +263,7 @@ def test_same_snapshot_can_have_different_policy_carry_origins(tmp_path):
     decisions.history['second','g',3,key(test)]=newer
     decisions.selector=SimpleNamespace(context=lambda *a:observation()['dependency_record']['context'],decision=lambda *a,**kw:None)
     decisions.physical=lambda *a:pytest.fail('Both logical consumers must carry')
-    result=decisions.measure(4,[('first','g',s1,{key(test)}),('second','g',s2,{key(test)})])
+    result=decisions.measure(4,[('first','g',s1),('second','g',s2)])
     assert result['first','g'][0]['carried_from_index']==1
     assert result['second','g'][0]['carried_from_index']==3
     assert result['second','g'][0]['lines'] != result['first','g'][0]['lines']
@@ -281,7 +281,7 @@ def test_fill_boundary_forces_one_shared_execution(tmp_path):
     def physical(index,wanted,context):
         calls.append(set(wanted));return {k:executed({**t,**observation()},index,'four',context) for k,t in wanted.items()}
     d.physical=physical
-    result=d.measure(4,[('one','g',s,{key(test)}),('two','g',s,{key(test)})],boundary=True)
+    result=d.measure(4,[('one','g',s),('two','g',s)],boundary=True)
     assert calls == [{key(test)}]
     assert all(rows[0]['selection_action']=='executed' and rows[0]['last_executed_index']==4 for rows in result.values())
 
@@ -297,7 +297,7 @@ def test_policy_resume_replays_cached_evidence_without_remeasurement_markers(tmp
     runs = SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
     context = observation()['dependency_record']['context']
     row = executed({**test, **observation(), 'state':state, 'lines':[]},1,'one',context)
-    consumers = [('reset','g',s,{key(test)})]
+    consumers = [('reset','g',s)]
     def coordinator(measured):
         d = Decisions(b,runs)
         d.selector = SimpleNamespace(context=lambda *args:context)
@@ -343,6 +343,28 @@ def test_policy_resume_requires_logical_rows_and_direct_physical_origin(tmp_path
     assert not records_complete(b)
 
 
+def test_policy_resume_rejects_a_pass_carried_over_a_later_failure(tmp_path):
+    from test_survival.policy.affected import logical_path, records_complete
+    from test_survival.policy.segments import segment, execution_id
+    from test_policy import test_test
+    test=test_test('one');s=segment(2,1,[test],[])
+    b=SimpleNamespace(exp=tmp_path,options={'set':[{'name':'p'}]},
+                      by_index={0:{'sha':'t'},1:{'sha':'one'},2:{'sha':'two'},3:{'sha':'three'}},evaluable=lambda _:True)
+    write_json(tmp_path/'results/policy/p/segments.json',{'g':[segment(1,0,[test],[]),s]})
+    context=observation()['dependency_record']['context']
+    rows={i:executed({**test,**observation(),'state':state},i,sha,context) for i,sha,state in [(1,'one','pass'),(2,'two','fail'),(3,'three','fail')]}
+    for i,row in rows.items():
+        write_json(tmp_path/f'results/policy/runs/{execution_id(test)}/{i}.json',dict(sha=row['last_executed_sha'],methods=[row]))
+        write_json(logical_path(b,'p','g',2,i),dict(sha=row['last_executed_sha'],methods=[row]))
+    assert records_complete(b)
+    # Index 3 carries the pass of index 1 although the member failed at index 2.
+    write_json(logical_path(b,'p','g',2,3),dict(sha='three',methods=[carry(rows[1])]))
+    assert not records_complete(b)
+    # The same carry is complete when index 2 carried the pass as well.
+    write_json(logical_path(b,'p','g',2,2),dict(sha='two',methods=[carry(rows[1])]))
+    assert records_complete(b)
+
+
 @pytest.mark.parametrize('source', ['physical','baseline'])
 def test_policy_execution_upgrades_outdated_dependency_evidence(tmp_path, source):
     from test_survival.policy.affected import Decisions
@@ -383,7 +405,7 @@ def test_outdated_policy_carry_does_not_preserve_an_unobserved_pass(tmp_path):
     decisions.selector=SimpleNamespace(context=lambda *args:context,decision=lambda *args,**kwargs:'missing segment dependencies')
     actual=executed({**test,**observation(),'state':'fail'},2,'two',context)
     decisions.physical=lambda *args:{key(test):actual}
-    rows=decisions.measure(2,[('p','g',s,{key(test)})])['p','g']
+    rows=decisions.measure(2,[('p','g',s)])['p','g']
     assert rows[0]['state']=='fail' and 'remeasured_state' not in rows[0]
 
 
@@ -688,3 +710,248 @@ def test_selection_counts_normalize_legacy_outcomes_without_mutation():
     assert counts(iter(rows))==dict(executed=7,carried=1)
     assert rows==before
     assert all('dependency_record' not in row and 'last_executed_index' not in row for row in rows)
+
+
+def test_baseline_never_carries_a_pass_over_a_failure(tmp_path, monkeypatch):
+    """Only index 2 touches a dependency. `a` fails there, so index 4 requests it
+    again although nothing it depends on changed; the passing methods are carried."""
+    from test_batch_baseline import fixture, setup_worker
+    from test_survival.stages import batch, control, survive
+    from test_survival.adapters.java_maven import JavaMavenAdapter
+    from test_survival.io import read_csv
+    config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=1
+    jobs=[];setup_worker(monkeypatch,jobs)
+    worker=JavaMavenAdapter.worker
+    def instrumented(self,job):
+        raw=worker(self,job)
+        for t in raw['methods']:
+            t['state']='fail' if t['method']=='a' and job['index']==2 else 'pass'
+            t['dependency_record']=dict(version=4,selection='affected',unbounded=False,files=['src/main/java/A.java'])
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
+    monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
+    monkeypatch.setattr(Selector,'interval',lambda self,old,new:(['src/main/java/A.java'] if new=='2' else [],False))
+    control.run(tmp_path,config);survive.run(tmp_path,config)
+    requested={j['index']:sorted(t['method'] for t in j['methods']) for j in jobs}
+    assert requested=={0:['a','b','c'],2:['a','b','c'],4:['a'],6:[]}
+    rows=read_csv(tmp_path/'results/survival.csv')
+    assert [r['dev_alive'] for r in rows]==['2','2','1','1','2','2','2']
+    assert [(r['dev_broken'],r['dev_recovered']) for r in rows if r['index'] in ('2','4')]==[('1','0'),('0','1')]
+    by_method=lambda index:{t['method']:t for t in read_json(tmp_path/f'results/raw/{index}-dev.json')['methods']}
+    assert (by_method(4)['a']['selection_action'],by_method(4)['a']['state'])==('executed','pass')
+    assert (by_method(4)['b']['selection_action'],by_method(4)['b']['carried_from_index'])==('carried',2)
+    # Once it passes again it is carried like any other passing method.
+    assert (by_method(6)['a']['selection_action'],by_method(6)['a']['carried_from_index'])==('carried',4)
+    assert batch.stage_complete(tmp_path,config,'survive')
+    before=len(jobs);survive.run(tmp_path,config);assert len(jobs)==before
+
+
+def test_policy_never_carries_a_pass_over_a_failure(tmp_path):
+    """Nothing changes after index 1. A member that passed there is carried; a
+    member that failed at index 2 is executed again at index 3 and then carried."""
+    from test_survival.policy.affected import Decisions
+    from test_survival.policy.segments import key, segment
+    from test_policy import test_test
+    passing=test_test('passing'); flipping=test_test('flipping'); s=segment(2,1,[passing,flipping],[])
+    b=SimpleNamespace(exp=tmp_path,by_index={i:{'sha':str(i)} for i in range(1,6)})
+    runs=SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
+    context=observation()['dependency_record']['context']
+    d=Decisions(b,runs); calls=[]
+    # The real rule for an unchanged interval: carry when a prior execution exists.
+    d.selector=SimpleNamespace(context=lambda *a:context,decision=lambda prior,*a,**kw:None if prior else 'missing observation')
+    def physical(index,wanted,context):
+        calls.append((index,sorted(t['method'] for t in wanted.values())))
+        return {k:executed({**t,**observation(),'state':'fail' if (index,t['method'])==(2,'flipping') else 'pass'},index,str(index),context)
+                for k,t in wanted.items()}
+    d.physical=physical
+    consumers=[('reset','g',s)]
+    d.measure(1,consumers,boundary=True)
+    d.history.pop(('reset','g',2,key(flipping)))  # as if a changed dependency selected it at index 2
+    states={}
+    for index in (2,3,4,5):
+        rows={r['method']:r for r in d.measure(index,consumers)['reset','g']}
+        states[index]={m:(r['state'],r['selection_action']) for m,r in rows.items()}
+    assert calls==[(1,['flipping','passing']),(2,['flipping']),(3,['flipping'])]
+    assert states[2]=={'passing':('pass','carried'),'flipping':('fail','executed')}
+    assert states[3]=={'passing':('pass','carried'),'flipping':('pass','executed')}
+    assert states[4]==states[5]=={'passing':('pass','carried'),'flipping':('pass','carried')}
+
+
+def test_policy_resume_does_not_keep_the_verdict_of_a_rejected_carry(tmp_path):
+    """Saved rows of indices 2 and 3 carry a pass. On resume the member fails at
+    both: the saved carries are not verdicts, so no recovery is reported at 3."""
+    from test_survival.policy.affected import Decisions
+    from test_survival.policy.segments import key, segment
+    from test_policy import test_test
+    passing=test_test('passing'); flipping=test_test('flipping'); s=segment(2,1,[passing,flipping],[])
+    b=SimpleNamespace(exp=tmp_path,by_index={i:{'sha':str(i)} for i in range(1,4)})
+    runs=SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
+    context=observation()['dependency_record']['context']
+    consumers=[('reset','g',s)]
+    def decisions(failing):
+        d=Decisions(b,runs)
+        d.selector=SimpleNamespace(context=lambda *a:context,decision=lambda prior,*a,**kw:None if prior else 'missing observation')
+        d.physical=lambda index,wanted,context:{k:executed({**t,**observation(),'state':'fail' if (index,t['method']) in failing else 'pass'},index,str(index),context)
+                                                for k,t in wanted.items()}
+        return d
+    first=decisions(set())
+    first.measure(1,consumers,boundary=True)
+    assert all(r['selection_action']=='carried' for i in (2,3) for r in first.measure(i,consumers)['reset','g'])
+    resumed=decisions({(2,'flipping'),(3,'flipping')})
+    resumed.measure(1,consumers,boundary=True)
+    resumed.history.pop(('reset','g',2,key(flipping)))  # as if a changed dependency selected it at index 2
+    for index in (2,3):
+        row={r['method']:r for r in resumed.measure(index,consumers)['reset','g']}['flipping']
+        assert (row['state'],row.get('remeasured_state'),row['selection_action'])==('fail',None,'executed')
+
+
+def test_policy_resume_keeps_an_execution_recorded_at_the_same_index(tmp_path):
+    """The saved row of index 3 is an execution that failed. On resume the pass
+    of index 2 is carriable, but it does not replace that execution."""
+    from test_survival.policy.affected import Decisions
+    from test_survival.policy.segments import key, segment
+    from test_policy import test_test
+    passing=test_test('passing'); flipping=test_test('flipping'); s=segment(2,1,[passing,flipping],[])
+    b=SimpleNamespace(exp=tmp_path,by_index={i:{'sha':str(i)} for i in range(1,4)})
+    runs=SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
+    context=observation()['dependency_record']['context']
+    consumers=[('reset','g',s)]
+    def decisions(calls):
+        d=Decisions(b,runs)
+        d.selector=SimpleNamespace(context=lambda *a:context,decision=lambda prior,*a,**kw:None if prior else 'missing observation')
+        def physical(index,wanted,context):
+            calls.append((index,sorted(t['method'] for t in wanted.values())))
+            return {k:executed({**t,**observation(),'state':'fail' if (index,t['method'])==(3,'flipping') else 'pass'},index,str(index),context)
+                    for k,t in wanted.items()}
+        d.physical=physical
+        return d
+    first=decisions([])
+    first.measure(1,consumers,boundary=True)
+    for index in (2,3):
+        first.history.pop(('reset','g',2,key(flipping)))  # as if a changed dependency selected it
+        first.measure(index,consumers)
+    calls=[]; resumed=decisions(calls)
+    resumed.measure(1,consumers,boundary=True)
+    rows={index:{r['method']:r for r in resumed.measure(index,consumers)['reset','g']} for index in (2,3)}
+    assert calls==[(1,['flipping','passing']),(2,['flipping']),(3,['flipping'])]
+    assert [(rows[i]['flipping']['state'],rows[i]['flipping']['selection_action']) for i in (2,3)]==[('pass','executed'),('fail','executed')]
+    assert rows[3]['passing']['selection_action']=='carried'
+
+
+def test_policy_resume_keeps_the_outcome_of_a_disagreeing_coverage_retry(tmp_path):
+    """The saved row is a pass without lines. Its coverage retry fails: the pass
+    stays the verdict of the index, and the failure stays on the row so that the
+    next commit executes the member instead of carrying the pass."""
+    from test_survival.policy.affected import Decisions
+    from test_survival.policy.segments import key, segment
+    from test_survival.selection import reason
+    from test_policy import test_test
+    test=test_test('one'); s=segment(2,1,[test],[])
+    b=SimpleNamespace(exp=tmp_path,by_index={1:{'sha':'one'},2:{'sha':'two'}})
+    runs=SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
+    context=observation()['dependency_record']['context']
+    consumers=[('reset','g',s)]
+    def coordinator(measured):
+        d=Decisions(b,runs)
+        d.selector=SimpleNamespace(context=lambda *args:context)
+        d.physical=lambda *args:{key(test):measured}
+        return d
+    lineless=executed({k:v for k,v in {**test,**observation()}.items() if k!='lines'},1,'one',context)
+    saved=coordinator(lineless).measure(1,consumers,boundary=True)['reset','g'][0]
+    assert saved['state']=='pass' and 'lines' not in saved
+    # `physical` settles the retry against the physical verdict: state stays, the outcome is kept apart.
+    retried=executed({**test,**observation(),'remeasured_state':'fail','message':'retry failed'},1,'one',context)
+    d=coordinator(retried); row=d.measure(1,consumers,boundary=True)['reset','g'][0]
+    assert (row['state'],row['remeasured_state'],row['lines'])==('pass','fail',observation()['lines'])
+    assert reason(d.history['reset','g',2,key(test)],2,'two',context,[],False,start=1)=='disagreeing repair'
+
+
+def test_baseline_coverage_repair_keeps_an_execution_recorded_at_the_same_index(tmp_path, monkeypatch):
+    """`a` was executed at 4 (pass) and at 6 (fail), both without usable lines.
+    Repairing 4 makes its pass carriable, but 6 holds its own execution: its
+    verdict stays and only its lines are measured again."""
+    from test_batch_baseline import fixture, setup_worker
+    from test_survival.stages import control, survive
+    from test_survival.adapters.java_maven import JavaMavenAdapter
+    config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=1
+    jobs=[];setup_worker(monkeypatch,jobs)
+    worker=JavaMavenAdapter.worker
+    first=[True]
+    def instrumented(self,job):
+        raw=worker(self,job)
+        for t in raw['methods']:
+            slot=(job['index'],t['method'])
+            t['state']='fail' if slot==(6,'a') else 'pass'
+            lineless=first[0] and slot in ((4,'a'),(6,'a'))
+            if lineless: t.pop('lines')
+            # A launch without coverage records no bounded dependencies.
+            t['dependency_record']=dict(version=4,selection='affected',unbounded=lineless,files=['src/main/java/A.java'],
+                                        **({'reason':'missing execution'} if lineless else {}))
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
+    monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
+    monkeypatch.setattr(Selector,'interval',lambda self,old,new:(['src/main/java/A.java'] if new=='4' else [],False))
+    control.run(tmp_path,config);survive.run(tmp_path,config)
+    row=lambda index:{t['method']:t for t in read_json(tmp_path/f'results/raw/{index}-dev.json')['methods']}['a']
+    assert [(row(i)['state'],row(i)['selection_action'],'lines' in row(i)) for i in (4,6)]==[('pass','executed',False),('fail','executed',False)]
+    first[0]=False; jobs.clear(); survive.run(tmp_path,config)
+    assert {j['index']:sorted(t['method'] for t in j['methods']) for j in jobs}=={4:['a'],6:['a']}
+    assert [(row(i)['state'],row(i)['selection_action'],'lines' in row(i)) for i in (4,6)]==[('pass','executed',True),('fail','executed',True)]
+
+
+@pytest.mark.parametrize('still_failing',[False,True])
+def test_baseline_resume_measures_again_a_pass_carried_over_a_recorded_failure(tmp_path, monkeypatch, still_failing):
+    """A saved record that carries a pass across a later failure is not reused:
+    the method's most recent execution did not pass, so it is executed, and the
+    rejected carry does not stand in for the verdict of that execution."""
+    from test_batch_baseline import fixture, setup_worker
+    from test_survival.stages import control, survive
+    from test_survival.adapters.java_maven import JavaMavenAdapter
+    from test_survival.io import read_csv
+    config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=1
+    jobs=[];setup_worker(monkeypatch,jobs)
+    worker=JavaMavenAdapter.worker
+    failing=set()
+    def instrumented(self,job):
+        raw=worker(self,job)
+        for t in raw['methods']:
+            t['state']='fail' if (job['index'],t['method']) in failing else 'pass'
+            t['dependency_record']=dict(version=4,selection='affected',unbounded=False,files=['src/main/java/A.java'])
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
+    monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
+    monkeypatch.setattr(Selector,'interval',lambda *args:([],False))
+    control.run(tmp_path,config);survive.run(tmp_path,config)
+    assert [r['dev_alive'] for r in read_csv(tmp_path/'results/survival.csv')]==['2']*7  # everything carried from t
+    # Index 2 is measured again and `a` now fails there. The saved records of
+    # indices 4 and 6 still carry the pass from t.
+    from test_survival.io import resolve_path
+    failing.add((2,'a')); monkeypatch.setattr(Selector,'interval',lambda self,old,new:(['src/main/java/A.java'] if new=='2' else [],False))
+    if still_failing: failing.add((4,'a'))
+    from test_survival.stages.batch import stage_complete
+    assert stage_complete(tmp_path,config,'survive')
+    measured=read_json(tmp_path/'results/baseline-batches/2.json')
+    a=next(t for t in measured['methods'] if t['method']=='a')
+    a.update(executed({**a,'state':'fail'},2,measured['sha'],a['dependency_record'].get('context')))
+    # A failure recorded at 2 while 4 and 6 still carry the pass from t: the
+    # stage is not complete, so the pipeline does not skip it.
+    resolve_path(tmp_path/'results/baseline-batches/2.json').unlink()
+    write_json(tmp_path/'results/baseline-batches/2.json',measured,compress=True)
+    assert not stage_complete(tmp_path,config,'survive')
+    resolve_path(tmp_path/'results/baseline-batches/2.json').unlink()
+    jobs.clear(); survive.run(tmp_path,config)
+    assert stage_complete(tmp_path,config,'survive')
+    requested={j['index']:sorted(t['method'] for t in j['methods']) for j in jobs}
+    # Index 4 executes `a` alone; `b` and `c` are carried from index 2, their latest execution.
+    alive=[r['dev_alive'] for r in read_csv(tmp_path/'results/survival.csv')]
+    at4={t['method']:t for t in read_json(tmp_path/'results/raw/4-dev.json')['methods']}['a']
+    rows={t['method']:t for t in read_json(tmp_path/'results/raw/6-dev.json')['methods']}
+    if still_failing:
+        assert requested=={2:['a','b','c'],4:['a'],6:['a']}
+        assert (at4['state'],at4.get('remeasured_state'),at4['selection_action'])==('fail',None,'executed')
+        assert alive==['2','2','1','1','1','1','2']
+        assert (rows['a']['selection_action'],rows['b']['carried_from_index'])==('executed',2)
+    else:
+        assert requested=={2:['a','b','c'],4:['a'],6:[]}
+        assert alive==['2','2','1','1','2','2','2']
+        assert (rows['a']['carried_from_index'],rows['b']['carried_from_index'])==(4,2)

@@ -94,7 +94,7 @@ def test_lower_and_raise_reuse_archives_without_calls_or_credentials(archived):
     from test_survival.report.consistency import build
     write_csv(exp/'results/survival.csv', [dict(index=0, dev_alive=0, ktester_alive=0, ouedraogo_alive=1)],
               ['index','dev_alive','ktester_alive','ouedraogo_alive'])
-    write_json(exp/'results/survival-consistency.json', dict(missing_records=[],nonincreasing=True,raw_count_matches=True))
+    write_json(exp/'results/survival-consistency.json', dict(missing_records=[], transition_identity=True, alive_within_denominator=True, never_failed_at_most_alive=True, never_failed_nonincreasing=True, raw_count_matches=True))
     write_json(exp/'results/coverage-consistency.json', dict(identical_executable_line_sets=[],coverage_indices=[],missing=[]))
     assert len(build(exp,c)['model_rounds']['ouedraogo']['rounds'])==1
     assert snapshot(higher)==before
