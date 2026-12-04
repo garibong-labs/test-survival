@@ -7,7 +7,7 @@ from ..io import read_json,read_csv,write_json,write_csv,result_exists,resolve_p
 from ..pipeline import log
 from ..runner import measurement_session
 from ..runner.dispatch import dispatch
-from ..rules.survival import transition, outcome
+from ..rules.survival import transition, outcome, retire_cumulative
 from .. import formats
 from ..rules.commits import skip_reason, coverage_indices
 from ..rules.dev_denominator import derive_record,validate_derived_subsets
@@ -89,6 +89,7 @@ def aggregate(exp,config):
                      index_zero_equals_denominators=all(curves[0][g+'_alive']==len(frozen[g]) for g in groups),raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
                      measured_raw_records=counts['raw'],derived_raw_records=counts['raw-derived'],expected_measured_raw_records=expected,expected_derived_raw_records=derived_expected,skipped_indices=sorted(skipped))
     write_json(exp/'results/survival-consistency.json',consistency)
+    retire_cumulative(exp/'results')
     return curves
 
 

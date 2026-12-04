@@ -106,7 +106,7 @@ def test_per_test_files_agree_with_changed_lines(tmp_path, monkeypatch):
         ('child','b'):('3','3','0.5','always-pass','0','0','0'), ('o','c'):('3','0','0.0','always-pass','0','0','0')}
     values = per_test.summary(tmp_path, config)
     assert values['dev'] == dict(executable=6, union_covered=5, indices=3, pairs=5, touching_pairs=5, mean_fraction=0.5,
-                                 mean_fraction_touching=0.5, mean_best_single=0.5, never_touching=0, methods=2)
+                                 mean_fraction_touching=0.5, mean_best_single=0.5, never_touching=0, no_pairs=0, methods=2)
     assert values['o']['never_touching'] == 1 and values['o']['mean_fraction_touching'] is None
     tables.build(tmp_path, config)
     table6 = (tmp_path/'results/table6-per-test-changed-line-coverage.md').read_text()
@@ -178,6 +178,24 @@ def test_a_break_without_coverage_is_unmeasured_not_non_touching(tmp_path, monke
     write_csv(tmp_path/'results/state-changes.csv', changes, list(changes[0]))
     per_test.build(tmp_path, config)
     assert counts()['dev','a'] == ('0','1','0')
+
+
+def test_methods_without_a_measured_pair_are_not_reported_as_never_touching(tmp_path, monkeypatch):
+    """Coverage of group `o` is unavailable at every changed commit: nothing is known about `c`."""
+    config, _ = measured(tmp_path, monkeypatch)
+    rows = read_csv(tmp_path/'results/changed-lines.csv')
+    for row in rows:
+        if row['scope_executable'] not in ('', '0'):
+            row['scope_o_covered'] = row['scope_o_covered_passing'] = ''
+    write_csv(tmp_path/'results/changed-lines.csv', rows, list(rows[0]))
+    per_test.build(tmp_path, config)
+    values = per_test.summary(tmp_path, config)
+    assert (values['o']['pairs'], values['o']['never_touching'], values['o']['no_pairs'], values['o']['methods']) == (0, 0, 1, 1)
+    assert (values['dev']['never_touching'], values['dev']['no_pairs']) == (0, 0)
+    tables.per_test_table(tmp_path, config, ['dev','child','o'], {g:g for g in ('dev','child','o')})
+    table = (tmp_path/'results/table6-per-test-changed-line-coverage.md').read_text()
+    assert 'Methods with pairs, none touching | Methods without a pair' in table
+    assert [line for line in table.splitlines() if line.startswith('| o |')][0].endswith('| 0 / 1 | 1 / 1 |')
 
 
 def test_disabled_changed_line_coverage_writes_no_per_test_files(tmp_path, monkeypatch):

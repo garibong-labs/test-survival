@@ -6,6 +6,7 @@ import threading
 from ..adapters.java_maven import JavaMavenAdapter
 from ..io import read_json, write_json, write_csv
 from ..rules.coverage import usable_lines
+from ..rules.survival import retire_cumulative
 from ..runner.dispatch import dispatch
 from ..work import release_checkout
 from ..selection import executed, FIELDS
@@ -415,6 +416,7 @@ def survive(b, plan, pools, step):
         write_json(directory/'segments.json', segments[p])
         write_csv(directory/'survival.csv',curves[p],list(curves[p][0]))
         write_csv(directory/'state-changes.csv',changes[p],STATE_CHANGES)
+        retire_cumulative(directory)
         missing = []
         for index in sorted({i for i,h in runs.missing}):
             for g, gs in segments[p].items():

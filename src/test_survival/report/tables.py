@@ -134,12 +134,12 @@ def per_test_table(exp,config,groups,labels):
         return
     share=lambda value:f'{100*value:.2f}%' if value is not None else 'n/a'
     lines=['# Table 6. Per-test changed-line coverage','','A pair is one test method at one evaluated commit with at least one executable changed line, where the method ran (passing or failing). A pair touches when the method executes at least one of that commit\'s changed lines.','',
-           '| Group | Union covered / executable | Pairs | Pairs touching | Mean coverage, all pairs | Mean coverage, touching pairs | Best single test, mean over commits | Methods never touching |','|---|---:|---:|---:|---:|---:|---:|---:|']
+           '| Group | Union covered / executable | Pairs | Pairs touching | Mean coverage, all pairs | Mean coverage, touching pairs | Best single test, mean over commits | Methods with pairs, none touching | Methods without a pair |','|---|---:|---:|---:|---:|---:|---:|---:|---:|']
     for g in groups:
         v=values[g]
         lines.append('| '+' | '.join([labels[g],f'{v["union_covered"]} / {v["executable"]} ({share(v["union_covered"]/v["executable"] if v["executable"] else None)})',str(v['pairs']),
                                       pct(v['touching_pairs'],v['pairs']),share(v['mean_fraction']),share(v['mean_fraction_touching']),share(v['mean_best_single']),
-                                      f'{v["never_touching"]} / {v["methods"]}'])+' |')
-    lines += ['','The union is line-weighted over all commits. The per-test means are pair-weighted.']
+                                      f'{v["never_touching"]} / {v["methods"]}',f'{v["no_pairs"]} / {v["methods"]}'])+' |')
+    lines += ['','The union is line-weighted over all commits. The per-test means are pair-weighted. A method without a pair was not observed at any commit with executable changed lines (its group\'s coverage was unavailable there, or the method did not run): whether it touches changed lines is unknown.']
     atomic_text(path,'\n'.join(lines)+'\n')
     notify(exp)

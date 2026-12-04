@@ -81,7 +81,7 @@ def test_dashboard_names_the_metric_of_each_experiment(tmp_path):
     html=(tmp_path/'out/index.html').read_text()
     data=json.loads(html.split('<script id="data" type="application/json">')[1].split('</script>')[0])
     assert [e['rule'] for e in data]==['per-commit','cumulative']
-    assert 'Final survivors' not in html and 'Passing at the last commit' in html and 'Never failed up to the last commit' in html
+    assert 'Final survivors' not in html and 'Passing at the last evaluated commit' in html and 'Never failed up to the last evaluated commit' in html
 
 
 def per_group_rule(tmp_path):

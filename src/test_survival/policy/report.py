@@ -4,6 +4,7 @@ import shutil
 
 from ..io import read_csv, read_json, write_csv, write_json, atomic_text
 from .config import regenerates
+from ..rules.survival import retire_cumulative
 
 
 def run(b):
@@ -12,6 +13,7 @@ def run(b):
     none = root/'none'; none.mkdir(parents=True, exist_ok=True)
     shutil.copy2(b.path/'results/survival.csv',none/'survival.csv')
     shutil.copy2(b.path/'results/state-changes.csv',none/'state-changes.csv')
+    retire_cumulative(none)
     changed = read_csv(b.path/'results/changed-lines.csv')
     reference_groups = [g for g in b.groups if not regenerates(b,g,'none')]
     partition = 'all' if b.execution_config.get('coverage', {}).get('universe') == 'production' else 'scope'

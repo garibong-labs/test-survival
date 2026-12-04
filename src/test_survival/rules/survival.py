@@ -4,7 +4,25 @@ Every method of a group is judged at every evaluated commit. A method that
 does not pass stays in the denominator and is judged again at the next one.
 """
 
+import os
+
 FAILURES={'compile-fail','fail','error','timeout','absent'}
+# Summaries of the removed cumulative rule that a rerun no longer writes.
+SUPERSEDED=('first-failures.csv','alive-entering.json','alive.json')
+RETIRED='cumulative-rule'
+
+
+def retire_cumulative(folder):
+    """Move the summaries of the removed cumulative rule out of the active results.
+
+    Called after the per-commit summaries of the folder are published. The old
+    files are kept, in a folder that names the rule they belong to.
+    """
+    for name in SUPERSEDED:
+        for old in (folder/name,folder/(name+'.gz')):
+            if old.is_file():
+                (folder/RETIRED).mkdir(exist_ok=True)
+                os.replace(old,folder/RETIRED/old.name)
 # Compile failures and absent methods did not run: they hold no executed lines.
 NOT_RUN={'compile-fail','absent'}
 

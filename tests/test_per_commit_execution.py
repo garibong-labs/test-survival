@@ -145,7 +145,14 @@ def test_baseline_remeasures_records_written_under_the_cumulative_rule(tmp_path,
         write_json(self.exp/job['output'], record)
         return record
     monkeypatch.setattr(JavaMavenAdapter, 'worker', worker)
+    # Summaries of the cumulative rule, left in the folder by the old tool.
+    (tmp_path/'results/first-failures.csv').write_text('index,sha,group,id\n1,1,dev,a\n')
+    write_json(tmp_path/'results/alive-entering.json', {'1':{'dev':['a','b','c']}})
     survive.run(tmp_path, config)
+    # They are kept, apart from the active results and under the name of their rule.
+    assert not (tmp_path/'results/first-failures.csv').exists() and not (tmp_path/'results/alive-entering.json').exists()
+    assert (tmp_path/'results/cumulative-rule/first-failures.csv').read_text().endswith('1,1,dev,a\n')
+    assert read_json(tmp_path/'results/cumulative-rule/alive-entering.json') == {'1':{'dev':['a','b','c']}}
     assert [(j['index'], [t['id'] for t in j['methods']]) for j in calls] == [(i,['a','b','c']) for i in range(2,8)]
     assert [r['dev_alive'] for r in read_csv(tmp_path/'results/survival.csv')] == ['3','2','3','3','3','3','3','3']
 
@@ -210,8 +217,10 @@ def policy_fixture(baseline, monkeypatch, states, *, action='reset'):
 def test_policy_judges_every_segment_member_at_every_evaluated_commit(baseline, monkeypatch):
     # a breaks at 2 and recovers at 3; b breaks at 3 and stays broken.
     execute, exp, b, plan, tests, calls = policy_fixture(baseline, monkeypatch, {(2,'a'):'fail', (3,'b'):'fail', (4,'b'):'fail'})
+    out=exp/'results/policy/policy'; out.mkdir(parents=True, exist_ok=True)
+    write_json(out/'alive.json', {'1':{'dev-scope':[]}}); (out/'first-failures.csv').write_text('index\n')  # from the old tool
     execute.survive(b,plan,{('dev-scope',1):tests},Steps(b,plan))
-    out=exp/'results/policy/policy'
+    assert sorted(p.name for p in (out/'cumulative-rule').iterdir())==['alive.json','first-failures.csv']
     assert sorted((j['index'],[t['id'] for t in j['methods']]) for j in calls)==[(i,['a','b','c']) for i in (1,2,3,4)]
     rows=[r for r in read_csv(out/'survival.csv') if int(r['index'])>=1 and r['event']==('regenerate' if r['index']=='1' else 'evaluate')]
     assert [(r['index'],r['dev-scope_alive'],r['dev-scope_broken'],r['dev-scope_recovered']) for r in rows]==[

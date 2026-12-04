@@ -838,6 +838,34 @@ def test_policy_resume_keeps_an_execution_recorded_at_the_same_index(tmp_path):
     assert rows[3]['passing']['selection_action']=='carried'
 
 
+def test_policy_resume_keeps_the_outcome_of_a_disagreeing_coverage_retry(tmp_path):
+    """The saved row is a pass without lines. Its coverage retry fails: the pass
+    stays the verdict of the index, and the failure stays on the row so that the
+    next commit executes the member instead of carrying the pass."""
+    from test_survival.policy.affected import Decisions
+    from test_survival.policy.segments import key, segment
+    from test_survival.selection import reason
+    from test_policy import test_test
+    test=test_test('one'); s=segment(2,1,[test],[])
+    b=SimpleNamespace(exp=tmp_path,by_index={1:{'sha':'one'},2:{'sha':'two'}})
+    runs=SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
+    context=observation()['dependency_record']['context']
+    consumers=[('reset','g',s)]
+    def coordinator(measured):
+        d=Decisions(b,runs)
+        d.selector=SimpleNamespace(context=lambda *args:context)
+        d.physical=lambda *args:{key(test):measured}
+        return d
+    lineless=executed({k:v for k,v in {**test,**observation()}.items() if k!='lines'},1,'one',context)
+    saved=coordinator(lineless).measure(1,consumers,boundary=True)['reset','g'][0]
+    assert saved['state']=='pass' and 'lines' not in saved
+    # `physical` settles the retry against the physical verdict: state stays, the outcome is kept apart.
+    retried=executed({**test,**observation(),'remeasured_state':'fail','message':'retry failed'},1,'one',context)
+    d=coordinator(retried); row=d.measure(1,consumers,boundary=True)['reset','g'][0]
+    assert (row['state'],row['remeasured_state'],row['lines'])==('pass','fail',observation()['lines'])
+    assert reason(d.history['reset','g',2,key(test)],2,'two',context,[],False,start=1)=='disagreeing repair'
+
+
 def test_baseline_coverage_repair_keeps_an_execution_recorded_at_the_same_index(tmp_path, monkeypatch):
     """`a` was executed at 4 (pass) and at 6 (fail), both without usable lines.
     Repairing 4 makes its pass carriable, but 6 holds its own execution: its

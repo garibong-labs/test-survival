@@ -516,6 +516,37 @@ def test_refuses_coverage_that_is_older_than_the_survival_results(experiments):
     assert read_json(target/'state/import.json')['dev-results']['survival_rule'] == 'per-commit'
 
 
+def test_batch_line_maps_of_the_cumulative_rule_are_refused_without_other_signs(tmp_path):
+    """No survival.csv, every method present and passing: only the line map shows the rule."""
+    from test_survival.dev_results import check_source_rule
+    methods = [dict(id='p.T#one', state='pass')]
+    write_json(tmp_path/'results/raw/1-dev.json', dict(status='evaluated', methods=methods))
+    write_json(tmp_path/'results/raw-coverage/1-dev.json', dict(status='evaluated', methods=methods))
+    relatives = ['results/raw/1-dev.json', 'results/raw-coverage/1-dev.json', 'results/coverage/1-dev-lines.csv']
+    plan = {r: tmp_path/r for r in relatives}
+    row = dict(file='src/main/java/A.java', line=1, covered='yes')
+    write_csv(tmp_path/relatives[2], [row], list(row), compress=True)
+    check_source_rule(tmp_path, 'dev', relatives, plan, {'p.T#one'})  # legacy maps never had the column
+    with pytest.raises(PipelineError, match='removed cumulative survival rule.*1-dev-lines.csv has no covered_passing column'):
+        check_source_rule(tmp_path, 'dev', relatives, plan, {'p.T#one'}, batch=True)
+    write_csv(tmp_path/relatives[2], [], ['file', 'line', 'covered', 'covered_passing'], compress=True)  # a map without rows
+    check_source_rule(tmp_path, 'dev', relatives, plan, {'p.T#one'}, batch=True)
+
+
+def test_records_beyond_the_last_commit_are_neither_checked_nor_copied(experiments):
+    """A range that was shortened leaves records the source can no longer measure again."""
+    source, target, calls = experiments
+    stale = read_json(source/'results/raw-coverage/3-dev-all.json'); stale['methods'] = stale['methods'][:1]
+    write_json(source/'results/raw-coverage/4-dev-all.json', stale)
+    old = read_json(source/'results/raw/3-dev-all.json'); old['methods'][0]['state'] = 'dead'
+    write_json(source/'results/raw/4-dev-all.json', old)
+    (source/'results/coverage/4-dev-all-lines.csv').write_text('file,line,covered\n')
+    import_experiment(target, source, 'dev-results')
+    files = read_json(target/'state/import.json')['dev-results']['files']
+    assert 'results/raw-coverage/3-dev-all.json' in files and not [f for f in files if '/4-dev-all' in f]
+    assert not list((target/'results').rglob('4-dev-all*'))
+
+
 def test_cover_runner_lifecycle_uses_submitted_jobs_even_with_extra_frozen_group(experiments):
     import shutil
     source, target, calls = experiments

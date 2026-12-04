@@ -150,5 +150,7 @@ def summary(exp, config):
                        mean_fraction=fractions/pairs if pairs else None,
                        mean_fraction_touching=fractions/touching if touching else None,
                        mean_best_single=sum(int(r['max_covered'])/int(r['executable']) for r in rows)/len(rows) if rows else None,
-                       never_touching=sum(t['commits_touching']=='0' for t in members),methods=len(members))
+                       # A method without a pair was never observed: it is not known to touch nothing.
+                       never_touching=sum(t['commits_touching']=='0' and t['commits_executed']!='0' for t in members),
+                       no_pairs=sum(t['commits_executed']=='0' for t in members),methods=len(members))
     return result

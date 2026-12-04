@@ -10,6 +10,7 @@ from ..io import read_json, write_json, write_csv
 from ..selection import Selector, carry, executed, counts
 from ..adapters.dependencies import RECORD_VERSION
 from ..rules.coverage import coordinates, projected_lines, usable_lines
+from ..rules.survival import retire_cumulative
 from ..work import release_checkout
 from .config import active_plan, regenerates, COVERAGE_VERSION, MARKERS
 from .accounting import accounted, SelectionLedger
@@ -196,6 +197,12 @@ class Decisions:
                         rows[k] = prior
                     else:
                         rows[k] = settle({**t, **row}, verdict, [])
+                        # `physical` has already settled a retry against the
+                        # physical verdict. Its `state` is that verdict, not what
+                        # the retry observed: keep the observed outcome, so a
+                        # disagreeing repair is never carried.
+                        if verdict is not None and row.get('remeasured_state') is not None:
+                            rows[k]['remeasured_state'] = row['remeasured_state']
                 rows[k] = {**rows[k], 'id':key(t)}
                 # The history is the member's most recent execution. A member that
                 # did not pass has no carriable row: it is requested at every
@@ -286,6 +293,7 @@ def survive(b, plan, pools, step):
         write_json(directory/'segments.json',segments[p])
         write_csv(directory/'survival.csv',curves[p],list(curves[p][0]))
         write_csv(directory/'state-changes.csv',changes[p],STATE_CHANGES)
+        retire_cumulative(directory)
         write_csv(directory/'coverage-missing.csv',[dict(index=i,sha=b.by_index[i]['sha'],group=g,reason=r) for (i,g),r in sorted(missing[p].items())],['index','sha','group','reason'])
         write_json(directory/'selection-phases.json',ledger[p])
         totals = selection_at[p].rows()
