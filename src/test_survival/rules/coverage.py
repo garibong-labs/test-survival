@@ -1,10 +1,18 @@
 """Per-test line evidence shared by batch baselines and policy execution."""
 from ..io import read_csv, read_json, result_exists
+from .survival import NOT_RUN
 
 
 def usable_lines(row):
-    """A non-executing retry cannot supply coverage for a preserved verdict."""
-    return 'lines' in row and row.get('remeasured_state') in (None, 'pass', 'fail')
+    """A non-executing retry cannot supply coverage for a verdict that ran.
+
+    When the preserved verdict itself says the method did not run, a retry that
+    did not run it either confirms that it holds no executed line.
+    """
+    if 'lines' not in row:
+        return False
+    retry = row.get('remeasured_state')
+    return retry in (None, 'pass', 'fail') or (row.get('state') in NOT_RUN and retry in NOT_RUN)
 
 
 def coordinates(exp, index, groups):

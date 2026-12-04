@@ -17,7 +17,9 @@ def test_dns_verification_preserves_original_retry_settings(tmp_path, monkeypatc
     retry=dict(flaky_rerun=1,environment_errors=dict(patterns=['java.net.BindException'],max_reruns=3,backoff_seconds=5))
     original=dict(anchor='abc',project=dict(repo='original'),range=dict(limit=178),
         generators=[dict(name='ouedraogo'),dict(name='ktester')],model=dict(name='test'),
-        runner=dict(docker=dict(image='test'),workers=dict(build=4,survive=4,cover=4)),survival=retry)
+        runner=dict(docker=dict(image='test'),workers=dict(build=4,survive=4,cover=4)),
+        # The archived experiment was run under the removed cumulative rule.
+        survival=dict(retry,definition='cumulative-fixed-denominator'),coverage=dict(changed_line=True,groups='alive-entering'))
     (source/'experiment.yaml').write_text(yaml.safe_dump(original))
     def git(args,**kwargs):
         if args[1]=='clone':Path(args[-1]).mkdir(parents=True)
@@ -27,6 +29,7 @@ def test_dns_verification_preserves_original_retry_settings(tmp_path, monkeypatc
     for mode in ('all','affected'):
         saved=yaml.safe_load((tmp_path/f'verification/repo/experiments/{mode}/experiment.yaml').read_text())
         assert saved['survival']==dict(retry,execution='batch',selection=mode)
+        assert saved['coverage']==dict(changed_line=True)  # rule-specific keys are left to each tool's default
         assert saved['runner']['workers']==dict(build=1,survive=1,cover=1)
         assert saved['range']['limit']==60
 
@@ -82,3 +85,13 @@ def test_resume_from_retimes_control_but_keeps_preparation(tmp_path, monkeypatch
     assert len(commands)==4 and commands[0][-3:]==['--stage','control','--no-panel']
     archived=list(tmp_path.glob('all-control.before-resume-*.log'))
     assert len(archived)==1 and archived[0].read_text()=='old control'
+
+
+def test_comparison_fixtures_hold_no_rule_specific_setting():
+    """The same YAML is read by a reference checkout of an earlier tool version,
+    which rejects the per-commit values (and this tool rejects the earlier ones)."""
+    scripts=Path(__file__).parents[1]/'scripts'
+    for name in ('footprint_fixture.py','batch_baseline_compare.py'):
+        text=(scripts/name).read_text()
+        for value in ('per-commit-fixed-denominator','cumulative-fixed-denominator','alive-entering',"groups='executed'",'groups: executed'):
+            assert value not in text,(name,value)

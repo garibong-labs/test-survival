@@ -24,11 +24,27 @@ OLD_RULE = ('measured under the removed cumulative survival rule (last supported
 MEASURED = ('raw', 'raw-derived', 'coverage', 'raw-coverage')
 
 
-def check_source_rule(source, name, relatives, plan):
-    """Refuse per-commit records of a group measured under the cumulative rule."""
+def check_source_rule(source, name, relatives, plan, wanted):
+    """Refuse per-commit records of a group measured under the cumulative rule.
+
+    Survival and coverage are checked separately: a source whose survival was
+    measured again can still hold coverage of the methods that had not failed yet.
+    """
     measured = [r for r in relatives if Path(r).parts[1] in MEASURED]
     if not measured:
         return
+    coverage = [r for r in measured if Path(r).parts[1] in ('coverage', 'raw-coverage')]
+    if coverage:
+        state = read_json(source/'state/cover.json')
+        if state is not None and state.get('status') != 'completed':
+            raise PipelineError(f'dev-results refused: coverage of {name} in {source} is not current for its survival results; '
+                                'run the source through cover first')
+        for relative in coverage:
+            if Path(relative).parts[1] == 'raw-coverage' and relative.endswith('.json'):
+                record = read_json(plan[relative], {}) or {}
+                if record.get('status') == 'evaluated' and {m.get('id') for m in record.get('methods', [])} != wanted:
+                    raise PipelineError(f'dev-results refused: coverage of {name} in {source} was not measured on every method '
+                                        f'of the group ({relative}); run the source through cover again with this tool')
     curves = source/'results/survival.csv'
     if result_exists(curves):
         rows = read_csv(curves)
@@ -225,7 +241,7 @@ def import_results(exp, source, config):
                     target = relative.replace(f'results/{source_folder}/', f'results/{target_folder}/', 1)
                     plan[target] = plan.pop(relative)
                     group_paths[position] = target
-        check_source_rule(source, name, group_paths, plan)
+        check_source_rule(source, name, group_paths, plan, {m['id'] for m in frozen[name]})
         control = f'results/control/0-{name}.json'
         if control not in plan:
             raise PipelineError(f'dev-results: missing control result for {name} in {source}')

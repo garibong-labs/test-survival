@@ -496,6 +496,26 @@ def test_refuses_sources_measured_under_the_cumulative_rule(experiments):
             imported_for(target, load(target), stage)
 
 
+def test_refuses_coverage_that_is_older_than_the_survival_results(experiments):
+    """Survival measured again leaves the earlier coverage in place until cover runs."""
+    source, target, calls = experiments
+    files = lambda: sorted(p for p in target.rglob('*') if p.is_file() and p.name != 'run.lock')
+    before = files()
+    write_json(source/'state/cover.json', dict(status='pending', notes='Invalidated by survive'))
+    with pytest.raises(PipelineError, match='coverage of dev-(all|scope) in .* is not current for its survival results'):
+        import_experiment(target, source, 'dev-results')
+    (source/'state/cover.json').unlink()
+    # Coverage of the cumulative rule held only the methods that had not failed yet.
+    path = source/'results/raw-coverage/3-dev-all.json'; raw = read_json(path); original = deepcopy(raw)
+    raw['methods'] = raw['methods'][:1]; write_json(path, raw)
+    with pytest.raises(PipelineError, match='coverage of dev-all in .* was not measured on every method .*raw-coverage/3-dev-all.json'):
+        import_experiment(target, source, 'dev-results')
+    assert files() == before  # refused before anything was copied
+    write_json(path, original); write_json(source/'state/cover.json', dict(status='completed'))
+    import_experiment(target, source, 'dev-results')
+    assert read_json(target/'state/import.json')['dev-results']['survival_rule'] == 'per-commit'
+
+
 def test_cover_runner_lifecycle_uses_submitted_jobs_even_with_extra_frozen_group(experiments):
     import shutil
     source, target, calls = experiments

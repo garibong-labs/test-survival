@@ -6,7 +6,14 @@ or failing, executed there or carried by affected selection. Compile failures
 and absent methods did not run and form no pair.
 """
 from collections import defaultdict
+from contextlib import contextmanager
+import csv
+import gzip
+import io
+import os
+from pathlib import Path
 from statistics import median
+import tempfile
 
 from ..config import group_names
 from ..denominators import frozen_after_control
@@ -24,6 +31,32 @@ def partition(config):
     return 'all' if config['coverage'].get('universe') == 'production' else 'scope'
 
 
+@contextmanager
+def pair_stream(path):
+    """Write pairs as they are counted; publish the file when the caller finishes.
+
+    The grid of methods and changed commits can hold millions of rows, so it is
+    never kept in memory. An error leaves the published file as it was.
+    """
+    path=Path(path);target=path.with_name(path.name+'.gz')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    fd,temporary=tempfile.mkstemp(dir=target.parent,prefix=target.name+'.',suffix='.tmp')
+    try:
+        with os.fdopen(fd,'wb') as raw:
+            # No name and no time in the header: equal pairs give equal bytes.
+            with gzip.GzipFile(filename='',mode='wb',fileobj=raw,compresslevel=6,mtime=0) as packed:
+                with io.TextIOWrapper(packed,encoding='utf-8',newline='') as text:
+                    writer=csv.DictWriter(text,fieldnames=PAIRS,lineterminator='\n')
+                    writer.writeheader()
+                    yield writer
+            raw.flush();os.fsync(raw.fileno())
+        os.replace(temporary,target)
+        path.unlink(missing_ok=True)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def build(exp, config):
     """Return the number of pairs, or None when the records hold no per-method lines."""
     from ..dev_results import load_provenance
@@ -38,63 +71,67 @@ def build(exp, config):
     groups=group_names(config);part=partition(config)
     provenance=load_provenance(exp);frozen=frozen_after_control(exp, config)
     scope={r['file'] for r in read_json(exp/'population/scope.json')['classes']}
-    pairs=[];commits=[]
+    commits=[];pairs=0
     totals={g:{t['id']:[0,0,0.0] for t in frozen[g]} for g in groups}
+    # Only a pair where the method broke is looked up again after the scan.
+    breaks=[(c['group'],c['id'],int(c['index']),c['state']) for c in read_csv(results/'state-changes.csv') if c['change'] == 'broke']
+    wanted={b[:3] for b in breaks}
     touched=set();unmeasured=set()
-    for row in read_csv(results/'changed-lines.csv'):
-        index=int(row['index'])
-        # No coverage is not a measured zero: a method that ran there may have
-        # executed a changed line.
-        unmeasured.update((g,index) for g in groups if row[part+'_executable'] == ''
-                          or (row[part+'_executable'] != '0' and row[f'{part}_{g}_covered'] == ''))
-        if row[part+'_executable'] in ('','0'):
-            continue
-        universe=coordinates(exp, index, groups)
-        executable=defaultdict(set);count=0
-        for file,lines in read_json(results/f'changes/{index}.json')['post_image'].items():
-            if part == 'scope' and file not in scope:
+    with pair_stream(results/FILES[0]) as writer:
+        for row in read_csv(results/'changed-lines.csv'):
+            index=int(row['index'])
+            # No coverage is not a measured zero: a method that ran there may have
+            # executed a changed line.
+            unmeasured.update((g,index) for g in groups if row[part+'_executable'] == ''
+                              or (row[part+'_executable'] != '0' and row[f'{part}_{g}_covered'] == ''))
+            if row[part+'_executable'] in ('','0'):
                 continue
-            for line in lines:
-                if (file,int(line)) in universe:
-                    executable[file].add(int(line));count+=1
-        if count != int(row[part+'_executable']):
-            raise RuntimeError(f'Executable changed lines differ from changed-lines.csv at index {index}')
-        for g in groups:
-            if row[f'{part}_{g}_covered'] == '':
-                continue  # coverage missing at this index: no partial per-test values
-            raw=read_json(results/f'{raw_folder(g,config,provenance)}/{index}-{g}.json')
-            union=set();covered=[]
-            for t in raw['methods']:
-                if t['state'] in NOT_RUN:
+            universe=coordinates(exp, index, groups)
+            executable=defaultdict(set);count=0
+            for file,lines in read_json(results/f'changes/{index}.json')['post_image'].items():
+                if part == 'scope' and file not in scope:
                     continue
-                hits={(f,n) for f,n in t['lines'] if n in executable.get(f,())}
-                union|=hits;covered.append(len(hits))
-                pairs.append(dict(index=index,sha=row['sha'],group=g,id=t['id'],state=t['state'],executable=count,covered=len(hits)))
-                total=totals[g][t['id']];total[0]+=1;total[2]+=len(hits)/count
-                if hits:
-                    total[1]+=1;touched.add((g,t['id'],index))
-            if len(union) != int(row[f'{part}_{g}_covered']):
-                raise RuntimeError(f'Per-test union differs from changed-lines.csv at index {index} for {g}')
-            touching=[n for n in covered if n]
-            commits.append(dict(index=index,sha=row['sha'],group=g,executable=count,union_covered=len(union),executed=len(covered),
-                                touching=len(touching),max_covered=max(covered,default=0),
-                                median_covered_touching=f'{median(touching):g}' if touching else '',sum_covered=sum(covered)))
-    broke=defaultdict(lambda:[0,0,0])
-    for change in read_csv(results/'state-changes.csv'):
-        if change['change'] == 'broke':
-            key=(change['group'],change['id']);index=int(change['index'])
+                for line in lines:
+                    if (file,int(line)) in universe:
+                        executable[file].add(int(line));count+=1
+            if count != int(row[part+'_executable']):
+                raise RuntimeError(f'Executable changed lines differ from changed-lines.csv at index {index}')
+            for g in groups:
+                if row[f'{part}_{g}_covered'] == '':
+                    continue  # coverage missing at this index: no partial per-test values
+                raw=read_json(results/f'{raw_folder(g,config,provenance)}/{index}-{g}.json')
+                union=set();covered=[]
+                for t in raw['methods']:
+                    if t['state'] in NOT_RUN:
+                        continue
+                    hits={(f,n) for f,n in t['lines'] if n in executable.get(f,())}
+                    union|=hits;covered.append(len(hits))
+                    writer.writerow(dict(index=index,sha=row['sha'],group=g,id=t['id'],state=t['state'],executable=count,covered=len(hits)))
+                    pairs+=1
+                    total=totals[g][t['id']];total[0]+=1;total[2]+=len(hits)/count
+                    if hits:
+                        total[1]+=1
+                        if (g,t['id'],index) in wanted:
+                            touched.add((g,t['id'],index))
+                if len(union) != int(row[f'{part}_{g}_covered']):
+                    raise RuntimeError(f'Per-test union differs from changed-lines.csv at index {index} for {g}')
+                touching=[n for n in covered if n]
+                commits.append(dict(index=index,sha=row['sha'],group=g,executable=count,union_covered=len(union),executed=len(covered),
+                                    touching=len(touching),max_covered=max(covered,default=0),
+                                    median_covered_touching=f'{median(touching):g}' if touching else '',sum_covered=sum(covered)))
+        broke=defaultdict(lambda:[0,0,0])
+        for group,name,index,state in breaks:
             # A method that did not compile or is absent executed no line at all.
-            known=change['state'] in NOT_RUN or (change['group'],index) not in unmeasured
-            broke[key][0 if (*key,index) in touched else 1 if known else 2]+=1
-    outcomes={(r['group'],r['id']):r['outcome'] for r in read_csv(results/'test-outcomes.csv')}
-    tests=[dict(group=g,id=name,commits_executed=executed,commits_touching=touching,
-                mean_fraction=round(fraction/executed,6) if executed else '',outcome=outcomes[g,name],
-                broke_touching=broke[g,name][0],broke_not_touching=broke[g,name][1],broke_unmeasured=broke[g,name][2])
-           for g in groups for name,(executed,touching,fraction) in totals[g].items()]
-    write_csv(results/FILES[0],pairs,PAIRS,compress=True)
+            known=state in NOT_RUN or (group,index) not in unmeasured
+            broke[group,name][0 if (group,name,index) in touched else 1 if known else 2]+=1
+        outcomes={(r['group'],r['id']):r['outcome'] for r in read_csv(results/'test-outcomes.csv')}
+        tests=[dict(group=g,id=name,commits_executed=executed,commits_touching=touching,
+                    mean_fraction=round(fraction/executed,6) if executed else '',outcome=outcomes[g,name],
+                    broke_touching=broke[g,name][0],broke_not_touching=broke[g,name][1],broke_unmeasured=broke[g,name][2])
+               for g in groups for name,(executed,touching,fraction) in totals[g].items()]
     write_csv(results/FILES[1],commits,COMMITS)
     write_csv(results/FILES[2],tests,TESTS)
-    return len(pairs)
+    return pairs
 
 
 def summary(exp, config):

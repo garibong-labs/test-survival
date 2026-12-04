@@ -109,7 +109,10 @@ and report formats, with these explicit differences:
   JVM-failure fallback disables both retry mechanisms. Remeasuring missing hits
   preserves consumed verdicts and records `remeasured_state` on disagreements.
   Repairs with `remeasured_state: absent` or `compile-fail` remain unavailable
-  and are retried on resume; an empty line list alone does not make them usable.
+  and are retried on resume when the preserved verdict ran (`pass`, `fail`); an
+  empty line list alone does not make them usable. When the preserved verdict is
+  itself `absent` or `compile-fail`, such a repair confirms that the method ran
+  no line: the row is settled and contributes no hits.
   Policy imports and shared-run caches apply the same rule. They retain the
   recorded survival verdict while repairing coverage, including previously
   seeded records that incorrectly claimed `coverage_status: complete`.
@@ -203,7 +206,9 @@ where a group's coverage is unavailable contributes no pairs for that group.
 
 - `results/per-test-changed-lines.csv.gz`: `index,sha,group,id,state,executable,covered`,
   one row per pair. `executable` is the index's executable changed-line count
-  and `covered` the number of those lines the method executed.
+  and `covered` the number of those lines the method executed. Rows are written
+  as a stream, and the file replaces the previous one only after every index
+  passed the union check below.
 - `results/per-test-changed-lines-commits.csv`:
   `index,sha,group,executable,union_covered,executed,touching,max_covered,median_covered_touching,sum_covered`,
   one row per index and group. `union_covered` equals the group's value in
@@ -491,7 +496,7 @@ The earlier introduction of the post-process visit record changed the KTester gr
 | per-group (commons-codec) | dev-survival.csv, llm-survival.csv | index | alive_count | alive_count at index 0 | sum `all_<group>_covered` / sum `all_executable_changed_lines` |
 | testpilot-ss | survival-by-commit.csv | n | dev_cum_subtests, llm_cum | respective index-0 counts | not measured when changed-lines.csv is absent |
 
-The dashboard embeds project, language, anchor, commit count, denominators, per-group curves, and coverage totals as JSON. Zero-denominator groups are unavailable for percentage curves. Missing measurements remain unavailable.
+The dashboard embeds project, language, anchor, commit count, denominators, per-group curves, coverage totals, and the survival rule as JSON. A unified experiment whose `survival.csv` has `<group>_broken` columns is labelled as counting tests passing at each commit; every other input counts tests that have never failed up to each commit, and is labelled so. The two values are not the same metric and each experiment card names its own. Zero-denominator groups are unavailable for percentage curves. Missing measurements remain unavailable.
 
 ## Report metadata
 

@@ -41,6 +41,9 @@ def setup(root, project):
         src=source_exp/'generated/ouedraogo';target=root/'generated-input/generated/ouedraogo'
         shutil.copytree(src,target)
         dump(root/'source-hashes.json',{'ouedraogo':{'source':str(src),'files':{str(p.relative_to(src)):hashlib.sha256(p.read_bytes()).hexdigest() for p in src.rglob('*') if p.is_file()}}})
+    # An archived experiment names the survival rule of the tool that ran it. Each
+    # tool version accepts only its own value, which is also its default.
+    original.get('survival',{}).pop('definition',None);original.get('coverage',{}).pop('groups',None)
     for mode in ('all','affected'):
         config=deepcopy(original);config['name']='affected-'+project+'-'+mode
         config['survival'].update(execution='batch',selection=mode)

@@ -173,7 +173,9 @@ of a remeasure is kept in `remeasured_state`; the record's reason notes every
 disagreement among its final rows. A retry that did not execute the method
 (`compile-fail` or `absent`) provides no usable coverage, even if its row has
 `lines: []` and preserves a failing verdict. Such rows remain listed and retryable
-until execution supplies lines. Batch-baseline seeds follow the same rule:
+until execution supplies lines. The exception is a preserved verdict that is
+itself `compile-fail` or `absent`: a retry that did not run the method either
+confirms it, and the row is settled with no executed line. Batch-baseline seeds follow the same rule:
 their recorded verdicts are imported, while missing or unusable coverage is
 repaired. Previously seeded records are checked too. Valid empty line lists
 remain reusable when they came from actual execution.

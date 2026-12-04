@@ -22,6 +22,9 @@ def coverage(path,groups):
     return result
 
 
+CUMULATIVE='cumulative'
+
+
 def unified(path):
     config=yaml.safe_load((path/'experiment.yaml').read_text()) if (path/'experiment.yaml').exists() else {}
     rows=read_csv(path/'results/survival.csv')
@@ -30,7 +33,10 @@ def unified(path):
     groups={g:[{'x':int(r['index']),'alive':int(r[g+'_alive'])} for r in rows] for g in denoms}
     anchor=read_json(path/'results/anchor.json',{})
     commits=read_csv(path/'results/commits.csv') if (path/'results/commits.csv').exists() else rows[1:]
-    return dict(project=Path(config.get('project',{}).get('repo',path.parents[1])).name,language=config.get('project',{}).get('language','java'),anchor=config.get('anchor',anchor.get('tag',rows[0]['sha'])),commit_count=len(commits),denominators=denoms,groups=groups,coverage=coverage(path,groups))
+    # `<group>_alive` counts methods passing at the commit when the file also has
+    # `<group>_broken`; files of the removed cumulative rule count methods that never failed.
+    rule='per-commit' if any(g+'_broken' in rows[0] for g in denoms) else CUMULATIVE
+    return dict(project=Path(config.get('project',{}).get('repo',path.parents[1])).name,language=config.get('project',{}).get('language','java'),anchor=config.get('anchor',anchor.get('tag',rows[0]['sha'])),commit_count=len(commits),denominators=denoms,groups=groups,coverage=coverage(path,groups),rule=rule)
 
 
 def per_group(path):
@@ -47,7 +53,7 @@ def per_group(path):
         else:raise ValueError(f'Unsupported historical survival columns: {file}')
         groups[group]=values;maximum=max(maximum,max(r['x'] for r in values))
     if not groups:raise ValueError('No per-group survival files: '+str(path))
-    return dict(project=path.parents[1].name,language='java',anchor=anchor,commit_count=maximum,denominators=denoms,groups=groups,coverage=coverage(path,groups))
+    return dict(project=path.parents[1].name,language='java',anchor=anchor,commit_count=maximum,denominators=denoms,groups=groups,coverage=coverage(path,groups),rule=CUMULATIVE)
 
 
 def testpilot_ss(path):
@@ -55,7 +61,7 @@ def testpilot_ss(path):
     mapping={'dev':'dev_cum_subtests','llm':'llm_cum'}
     groups={g:[{'x':int(r['n']),'alive':int(r[col])} for r in rows] for g,col in mapping.items()}
     denoms={g:int(rows[0][col]) for g,col in mapping.items()}
-    return dict(project=path.parents[1].name,language='javascript',anchor=rows[0]['tags'] or rows[0]['sha7'],commit_count=max(int(r['n']) for r in rows),denominators=denoms,groups=groups,coverage=coverage(path,groups))
+    return dict(project=path.parents[1].name,language='javascript',anchor=rows[0]['tags'] or rows[0]['sha7'],commit_count=max(int(r['n']) for r in rows),denominators=denoms,groups=groups,coverage=coverage(path,groups),rule=CUMULATIVE)
 
 
 READERS={'unified':unified,'per-group':per_group,'testpilot-ss':testpilot_ss}

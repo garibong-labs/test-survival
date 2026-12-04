@@ -125,6 +125,27 @@ def test_per_test_files_agree_with_changed_lines(tmp_path, monkeypatch):
         per_test.build(tmp_path, config)
 
 
+def test_pairs_are_written_as_a_stream_and_published_only_when_the_checks_pass(tmp_path, monkeypatch):
+    """The pair grid is never held as a list; a failed check keeps the published file."""
+    config, _ = measured(tmp_path, monkeypatch)
+    published = tmp_path/'results/per-test-changed-lines.csv.gz'
+    before = published.read_bytes(); rows = read_csv(tmp_path/'results/per-test-changed-lines.csv')
+    written = []
+    original = per_test.csv.DictWriter.writerow
+    monkeypatch.setattr(per_test.csv.DictWriter, 'writerow', lambda self, row: (written.append(row['id']), original(self, row))[1])
+    monkeypatch.setattr(per_test, 'write_csv', lambda path, data, fields, **options: written.append(path.name))
+    assert per_test.build(tmp_path, config) == len(rows)
+    # One row at a time through the stream; the two summaries follow the last pair.
+    assert written[0] == 'id' and written[1:-2] == [r['id'] for r in rows] and written[-2:] == list(per_test.FILES[1:])
+    assert published.read_bytes() == before  # equal pairs give equal bytes
+    monkeypatch.undo(); measured_rows = read_csv(tmp_path/'results/changed-lines.csv')
+    measured_rows[-1]['scope_dev_covered'] = '0'
+    write_csv(tmp_path/'results/changed-lines.csv', measured_rows, list(measured_rows[0]))
+    with pytest.raises(RuntimeError, match='Per-test union differs'):
+        per_test.build(tmp_path, config)
+    assert published.read_bytes() == before and not list((tmp_path/'results').glob('*.tmp'))
+
+
 def test_a_repaired_row_judged_not_to_have_run_contributes_no_line_anywhere(tmp_path, monkeypatch):
     """A coverage repair keeps the verdict and may bring lines from a retry that
     ran. The group union and the per-test rows apply the same rule to it."""
@@ -180,6 +201,28 @@ def test_legacy_passing_only_coverage_is_unavailable_for_a_map_without_lines(tmp
     cover.aggregate(tmp_path, config)
     row = {int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}[4]
     assert (row['scope_executable'], row['scope_dev_covered'], row['scope_dev_covered_passing']) == ('0','0','')
+
+
+def test_legacy_passing_only_totals_stay_unavailable_without_a_listed_commit(tmp_path, monkeypatch):
+    """With no commit to list there is nothing to sum, which is not a measured 0."""
+    config, _ = measured(tmp_path, monkeypatch)
+    groups = ('dev','child','o')
+    row = dict(index=2, sha='2', subject='change', **{f'{c}_executable':0 for c in ('all','scope','other')},
+               **{f'{c}_{g}_covered{suffix}':value for c in ('all','scope','other') for g in groups for suffix,value in (('',0),('_passing',''))},
+               **{f'{g}_broken':0 for g in groups}, **{f'{g}_pre_image_covered':'' for g in groups})
+    write_csv(tmp_path/'results/changed-lines.csv', [row], list(row))
+    config['survival']['execution'] = 'legacy'
+    tables.build(tmp_path, config)
+    consistency = read_json(tmp_path/'results/coverage-consistency.json')
+    for category in ('all','scope','other'):
+        assert consistency['totals'][category] == dict(executable=0, dev=0, child=0, o=0)
+        assert consistency['totals_passing_only'][category] == dict(dev=None, child=None, o=None)
+    table3 = (tmp_path/'results/table3-changed-line-coverage.md').read_text()
+    assert table3.count('| Total | Common measured commits | 0 |') == 3 and table3.count('unavailable | unavailable | unavailable') == 3
+    # Batch execution measured the lines: no listed commit is a total of 0 there.
+    config['survival']['execution'] = 'batch'
+    tables.build(tmp_path, config)
+    assert read_json(tmp_path/'results/coverage-consistency.json')['totals_passing_only']['scope'] == dict(dev=0, child=0, o=0)
 
 
 def test_legacy_execution_writes_no_per_test_files(tmp_path, monkeypatch):

@@ -619,6 +619,8 @@ def test_remeasure_that_does_not_run_the_method_keeps_the_row_lineless(baseline,
     ('pass','pass',True,''),                    # agrees: settled
     ('pass','fail',True,'remeasure disagreed'), # lines adopted, disagreement surfaced
     ('pass','compile-fail',False,'remeasure did not execute'),
+    ('absent','absent',True,''),                # a confirmed non-running verdict holds no line
+    ('compile-fail','absent',True,''),
 ])
 def test_settle_rules_for_remeasured_rows(verdict,remeasure,expect_lines,expect_reason,baseline,monkeypatch):
     from test_survival.policy.execute import Runs
@@ -634,7 +636,7 @@ def test_settle_rules_for_remeasured_rows(verdict,remeasure,expect_lines,expect_
     record=read_json(path); row=record['methods'][0]
     assert row['state']==verdict and row['remeasured_state']==remeasure and ('lines' in row)==expect_lines
     assert record['coverage_reason'].startswith(expect_reason)
-    usable = expect_lines and remeasure in ('pass', 'fail')
+    usable = expect_lines and (remeasure in ('pass', 'fail') or verdict in ('absent', 'compile-fail'))
     assert reusable_run(record,required_methods={'A#a'})==usable
     assert ((2,key(t)) in runs.missing)==(not usable)
 

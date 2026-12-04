@@ -60,3 +60,31 @@ def test_dashboard_reports_unresolvable_home_paths(tmp_path, monkeypatch):
     config.write_text(yaml.safe_dump({'experiments': [{'path': '~unresolvable/project', 'layout': 'unified'}]}))
     with pytest.raises(ConfigError, match=r'experiments\[0\].path: cannot expand'):
         build(config, tmp_path/'out')
+
+
+def test_dashboard_names_the_metric_of_each_experiment(tmp_path):
+    """`<group>_alive` is the passing count under the per-commit rule and the
+    never-failed count in files of the removed cumulative rule."""
+    from test_survival.dashboard.build import unified
+    paths={}
+    for name,extra in [('new',',dev_broken,dev_recovered,dev_never_failed'),('old',',dev_lost')]:
+        p=tmp_path/f'project/experiments/{name}';(p/'results').mkdir(parents=True);paths[name]=p
+        values={'new':[',0,0,2',',1,0,1',',0,1,1'],'old':[',0',',1',',0']}[name]
+        alive={'new':[2,1,2],'old':[2,1,1]}[name]
+        (p/'results/survival.csv').write_text(f'index,sha,dev_alive{extra}\n'+''.join(f'{i},s{i},{alive[i]}{values[i]}\n' for i in range(3)))
+        (p/'results/denominators.json').write_text(json.dumps({'dev':2}))
+    assert unified(paths['new'])['rule']=='per-commit' and unified(paths['old'])['rule']=='cumulative'
+    assert per_group_rule(tmp_path)=='cumulative'
+    config=tmp_path/'experiments.yaml'
+    config.write_text(yaml.safe_dump({'experiments':[{'path':str(p),'title':n,'layout':'unified'} for n,p in paths.items()]}))
+    build(config,tmp_path/'out')
+    html=(tmp_path/'out/index.html').read_text()
+    data=json.loads(html.split('<script id="data" type="application/json">')[1].split('</script>')[0])
+    assert [e['rule'] for e in data]==['per-commit','cumulative']
+    assert 'Final survivors' not in html and 'Passing at the last commit' in html and 'Never failed up to the last commit' in html
+
+
+def per_group_rule(tmp_path):
+    p=tmp_path/'legacy/experiments/old';(p/'results').mkdir(parents=True)
+    (p/'results/llm-survival.csv').write_text('index,sha,alive_count\n0,abc,10\n1,def,4\n')
+    return per_group(p)['rule']

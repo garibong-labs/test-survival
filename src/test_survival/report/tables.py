@@ -66,8 +66,10 @@ def build(exp,config):
         n=sum(r[category+'_executable'] for r in common)
         covered={g:sum(r[category+'_'+g+'_covered'] for r in common) for g in groups}
         broken={g:sum(r[g+'_broken'] for r in common) for g in groups}
-        # Legacy execution holds no per-method lines: its passing-only values are unavailable.
-        passing={g:sum(r[category+'_'+g+'_covered_passing'] for r in common) if all(r.get(category+'_'+g+'_covered_passing','')!='' for r in common) else None for g in groups}
+        # Legacy execution holds no per-method lines: its passing-only values are
+        # unavailable, also when no commit is listed and there is nothing to sum.
+        batch=config['survival'].get('execution')=='batch'
+        passing={g:sum(r[category+'_'+g+'_covered_passing'] for r in common) if batch and all(r.get(category+'_'+g+'_covered_passing','')!='' for r in common) else None for g in groups}
         totals[category]=dict(executable=n,**covered)
         # Kept apart from the per-group counts above, whose keys are group names.
         passing_totals[category]=passing;broken_totals[category]=broken
