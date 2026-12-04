@@ -105,8 +105,11 @@ and report formats, with these explicit differences:
   `measurement_source`, `coverage_version`, `coverage_status`, `coverage_reason`,
   and ignored retry settings. Methods retain baseline IDs and add source,
   resource and execution hashes plus `lines: [[file, line], ...]`. Missing
-  `lines` means unavailable; an empty list means no measured hits. Every
-  frozen method is requested at every evaluated index.
+  `lines` means unavailable for a method that ran (`pass`, `fail`); an empty
+  list means no measured hits. A method judged `absent` or `compile-fail` did
+  not run and holds no executed line, with or without `lines` (the JVM-failure
+  fallback records none), so it needs no coverage retry. Every frozen method is
+  requested at every evaluated index.
 - Batch outcomes are `pass`, `fail`, `absent`, `compile-fail`, with `flaky: false`.
   JVM-failure fallback disables both retry mechanisms. Remeasuring missing hits
   preserves consumed verdicts and records `remeasured_state` on disagreements.

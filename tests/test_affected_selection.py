@@ -363,6 +363,13 @@ def test_policy_resume_rejects_a_pass_carried_over_a_later_failure(tmp_path):
     # The same carry is complete when index 2 carried the pass as well.
     write_json(logical_path(b,'p','g',2,2),dict(sha='two',methods=[carry(rows[1])]))
     assert records_complete(b)
+    # A pass whose coverage retry failed is never carried: such a carry is not complete.
+    disagreeing={**rows[1],'remeasured_state':'fail'}
+    write_json(tmp_path/f'results/policy/runs/{execution_id(test)}/1.json',dict(sha='one',methods=[disagreeing]))
+    write_json(logical_path(b,'p','g',2,1),dict(sha='one',methods=[disagreeing]))
+    for i,sha in ((2,'two'),(3,'three')):
+        write_json(logical_path(b,'p','g',2,i),dict(sha=sha,methods=[carry(disagreeing)]))
+    assert not records_complete(b)
 
 
 @pytest.mark.parametrize('source', ['physical','baseline'])

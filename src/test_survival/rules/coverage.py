@@ -6,13 +6,15 @@ from .survival import NOT_RUN
 def usable_lines(row):
     """A non-executing retry cannot supply coverage for a verdict that ran.
 
-    When the preserved verdict itself says the method did not run, a retry that
-    did not run it either confirms that it holds no executed line.
+    A verdict that says the method did not run needs no line evidence: it holds
+    no executed line, with or without a `lines` field (a batch JVM fallback
+    records none), unless a retry did run the method. A retry that did not run
+    it either confirms the verdict.
     """
-    if 'lines' not in row:
-        return False
     retry = row.get('remeasured_state')
-    return retry in (None, 'pass', 'fail') or (row.get('state') in NOT_RUN and retry in NOT_RUN)
+    if row.get('state') in NOT_RUN and retry in (None, *NOT_RUN):
+        return True
+    return 'lines' in row and retry in (None, 'pass', 'fail')
 
 
 def coordinates(exp, index, groups):

@@ -276,10 +276,10 @@ def test_nonexecuting_coverage_repair_is_retried(tmp_path,monkeypatch,repair_sta
     assert batch.stage_complete(tmp_path,config,'survive')
 
 
-@pytest.mark.parametrize('first,retry,settled',[('absent','absent',True),('compile-fail','absent',True),('fail','absent',False)])
-def test_coverage_repair_accepts_a_confirmed_non_running_verdict(tmp_path,monkeypatch,first,retry,settled):
-    """A fallback records the method without lines. A retry that does not run it
-    either confirms a verdict of not running; it cannot stand in for one that ran."""
+@pytest.mark.parametrize('first,ran',[('absent',False),('compile-fail',False),('fail',True)])
+def test_a_non_running_verdict_without_lines_is_zero_coverage(tmp_path,monkeypatch,first,ran):
+    """A fallback records the method without lines. A verdict of not running holds
+    no executed line, so nothing is missing; a verdict that ran needs its lines."""
     config=fixture(tmp_path);config['runner']['workers']['survive']=1
     jobs=[];setup_worker(monkeypatch,jobs)
     original=JavaMavenAdapter.worker
@@ -290,23 +290,24 @@ def test_coverage_repair_accepts_a_confirmed_non_running_verdict(tmp_path,monkey
         return raw
     monkeypatch.setattr(JavaMavenAdapter,'worker',degraded)
     control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
-    assert not batch.stage_complete(tmp_path,config,'survive')
+    coverage={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    assert batch.stage_complete(tmp_path,config,'survive')==(not ran)
+    # Only `b` ran a changed line. With a lineless `fail` the group's value is unavailable.
+    assert (coverage[2]['scope_dev_covered'],coverage[2]['scope_dev_covered_passing'])==(('','') if ran else ('1','1'))
     before=(tmp_path/'results/survival.csv').read_bytes()
     def confirmed(self,job):
         raw=original(self,job)
         for t in raw['methods']:
-            if t['method']=='a':t.update(state=retry,lines=[])
+            if t['method']=='a':t.update(state='absent',lines=[])
         return raw
     monkeypatch.setattr(JavaMavenAdapter,'worker',confirmed)
-    for _ in range(2):
-        start=len(jobs);survive.run(tmp_path,config);cover.run(tmp_path,config)
-    row=next(t for t in read_json(tmp_path/'results/raw/2-dev.json')['methods'] if t['method']=='a')
-    assert row['state']==first and row['remeasured_state']==retry
+    start=len(jobs);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    assert (len(jobs)==start)==(not ran)  # no retry for a verdict of not running
     assert (tmp_path/'results/survival.csv').read_bytes()==before
-    assert batch.stage_complete(tmp_path,config,'survive')==settled
-    assert (len(jobs)==start)==settled  # a settled row is not measured again
-    coverage={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
-    assert coverage[2]['scope_dev_covered']==('1' if settled else '')  # only `b` ran a changed line
+    row=next(t for t in read_json(tmp_path/'results/raw/2-dev.json')['methods'] if t['method']=='a')
+    assert row['state']==first and row.get('remeasured_state')==('absent' if ran else None)
+    # A retry that does not run the method cannot stand in for a verdict that ran.
+    assert batch.stage_complete(tmp_path,config,'survive')==(not ran)
 
 
 def test_empty_local_populations_still_measure_scope_universe(tmp_path,monkeypatch):

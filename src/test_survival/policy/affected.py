@@ -70,7 +70,9 @@ def records_complete(b):
                             if actual.get('selection_action') != 'executed' or any(actual.get(n) != row.get(n) for n in
                                     ('state','dependency_record','last_executed_index','last_executed_sha')): return False
                         elif row.get('selection_action') != 'executed' or origin != index: return False
-                        elif row.get('state') == 'pass': latest[k] = index
+                        # A pass whose coverage retry did not pass is never carried
+                        # (selection.reason: disagreeing repair).
+                        elif row.get('state') == 'pass' and row.get('remeasured_state') in (None, 'pass'): latest[k] = index
                         else: latest.pop(k, None)
                         physical, physical_rows = evidence(b.exp/f'results/policy/runs/{execution_id(row)}/{origin}.json')
                         actual = physical_rows.get(k, {})

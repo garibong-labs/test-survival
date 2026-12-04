@@ -173,9 +173,11 @@ of a remeasure is kept in `remeasured_state`; the record's reason notes every
 disagreement among its final rows. A retry that did not execute the method
 (`compile-fail` or `absent`) provides no usable coverage, even if its row has
 `lines: []` and preserves a failing verdict. Such rows remain listed and retryable
-until execution supplies lines. The exception is a preserved verdict that is
-itself `compile-fail` or `absent`: a retry that did not run the method either
-confirms it, and the row is settled with no executed line. Batch-baseline seeds follow the same rule:
+until execution supplies lines. A verdict that is itself `compile-fail` or `absent` is different: the
+method did not run, so the row holds no executed line and needs no retry, with
+or without `lines`; a retry that did not run the method either confirms it.
+The completeness audit of affected policies also refuses a carry from an
+execution whose coverage retry disagreed with its pass. Batch-baseline seeds follow the same rule:
 their recorded verdicts are imported, while missing or unusable coverage is
 repaired. Previously seeded records are checked too. Valid empty line lists
 remain reusable when they came from actual execution.

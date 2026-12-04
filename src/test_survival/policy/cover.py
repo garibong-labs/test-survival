@@ -30,7 +30,7 @@ def covered_lines(b, policy, group, segment, index, executable, cache, reasons):
                 cache[digest] = raw, {identity(row):row for row in raw.get('methods', [])}
             raw, methods = cache[digest]
             found = methods.get(identity(test))
-        if found is None or 'lines' not in found:
+        if found is None or ('lines' not in found and found.get('state') not in NOT_RUN):
             reasons.add(raw.get('coverage_reason') or 'missing per-test coverage')
         elif not usable_lines(found):
             reasons.add('remeasure did not execute the method: '+str(found['remeasured_state']))
