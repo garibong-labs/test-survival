@@ -711,3 +711,17 @@ def test_policy_cli_shows_frozen_baseline_mismatch(baseline, capsys, manifest):
     for flags in ([], ['--background']):
         assert main(['policy', 'run', str(exp), *flags]) != 0
         assert capsys.readouterr().err == f'survival: {message}\n'
+
+
+def test_policy_coverage_takes_no_line_from_a_member_judged_not_to_have_run(tmp_path):
+    """A coverage repair keeps the verdict; lines of a retry that ran do not count."""
+    from types import SimpleNamespace
+    from test_survival.policy.cover import covered_lines
+    from test_survival.policy.segments import execution_id, identity, segment
+    ran=test_test('ran'); absent=test_test('absent'); s=segment(2,1,[ran,absent],[])
+    b=SimpleNamespace(exp=tmp_path,execution_config={'survival':{}})
+    rows=[{**ran,'state':'fail','lines':[['A.java',1]]},
+          {**absent,'state':'absent','remeasured_state':'pass','lines':[['A.java',2]]}]
+    cache={execution_id(t):({}, {identity(r):r for r in rows}) for t in (ran,absent)}
+    reasons=set()
+    assert covered_lines(b,'reset','g',s,1,{('A.java',1),('A.java',2)},cache,reasons)==(1,0) and not reasons

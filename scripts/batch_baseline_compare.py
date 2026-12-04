@@ -101,8 +101,8 @@ def compare(root):
             if index==0 or curves[mode][index]['evaluated']!='yes':continue
             for group in groups:
                 raw=read_json(e/f'results/raw/{index}-{group}.json')
-                for t in raw['methods']:
-                    if states[mode][group][t['id']]=='pass':states[mode][group][t['id']]=normalized(t['state'])
+                # Every method is judged at every evaluated index.
+                for t in raw['methods']:states[mode][group][t['id']]=normalized(t['state'])
         for group in groups:
             for ident,value in states['legacy'][group].items():
                 method_cells+=1
@@ -134,7 +134,12 @@ def compare(root):
     for a,b in zip(changed['legacy'],changed['batch']):
         assert a['index']==b['index']
         for k in a:
-            if k.startswith('scope_') and a[k]!=b[k]:changed_diffs.append(dict(index=int(a['index']),column=k,legacy=a[k],batch=b[k]))
+            if not k.startswith('scope_'):continue
+            if k.endswith('_covered_passing'):
+                # Batch-only: legacy coverage is one run per group, without per-method lines.
+                covered=b[k.removesuffix('_passing')]
+                assert a[k]=='' and (b[k]=='')==(covered=='') and (b[k]=='' or int(b[k])<=int(covered)), (a['index'],k)
+            elif a[k]!=b[k]:changed_diffs.append(dict(index=int(a['index']),column=k,legacy=a[k],batch=b[k]))
         assert all(v=='' for k,v in b.items() if k.startswith(('all_','other_')))
     inputs=read_json(root/'source-hashes.json')
     for item in inputs.values():

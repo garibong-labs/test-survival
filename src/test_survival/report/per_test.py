@@ -16,7 +16,7 @@ from ..rules.survival import NOT_RUN
 
 PAIRS=['index','sha','group','id','state','executable','covered']
 COMMITS=['index','sha','group','executable','union_covered','executed','touching','max_covered','median_covered_touching','sum_covered']
-TESTS=['group','id','commits_executed','commits_touching','mean_fraction','outcome','broke_touching','broke_not_touching']
+TESTS=['group','id','commits_executed','commits_touching','mean_fraction','outcome','broke_touching','broke_not_touching','broke_unmeasured']
 FILES=('per-test-changed-lines.csv','per-test-changed-lines-commits.csv','per-test-changed-lines-tests.csv')
 
 
@@ -29,8 +29,9 @@ def build(exp, config):
     from ..dev_results import load_provenance
     from ..stages.survive import raw_folder
     results=exp/'results'
-    if config['survival'].get('execution') != 'batch':
-        # Legacy execution measures one coverage run per group.
+    if config['survival'].get('execution') != 'batch' or not config['coverage']['changed_line']:
+        # Legacy execution measures one coverage run per group, and without
+        # changed lines there is nothing to relate a method's lines to.
         for name in FILES:
             resolve_path(results/name).unlink(missing_ok=True)
         return None
@@ -39,11 +40,15 @@ def build(exp, config):
     scope={r['file'] for r in read_json(exp/'population/scope.json')['classes']}
     pairs=[];commits=[]
     totals={g:{t['id']:[0,0,0.0] for t in frozen[g]} for g in groups}
-    touched=set()
+    touched=set();unmeasured=set()
     for row in read_csv(results/'changed-lines.csv'):
+        index=int(row['index'])
+        # No coverage is not a measured zero: a method that ran there may have
+        # executed a changed line.
+        unmeasured.update((g,index) for g in groups if row[part+'_executable'] == ''
+                          or (row[part+'_executable'] != '0' and row[f'{part}_{g}_covered'] == ''))
         if row[part+'_executable'] in ('','0'):
             continue
-        index=int(row['index'])
         universe=coordinates(exp, index, groups)
         executable=defaultdict(set);count=0
         for file,lines in read_json(results/f'changes/{index}.json')['post_image'].items():
@@ -74,15 +79,17 @@ def build(exp, config):
             commits.append(dict(index=index,sha=row['sha'],group=g,executable=count,union_covered=len(union),executed=len(covered),
                                 touching=len(touching),max_covered=max(covered,default=0),
                                 median_covered_touching=f'{median(touching):g}' if touching else '',sum_covered=sum(covered)))
-    broke=defaultdict(lambda:[0,0])
+    broke=defaultdict(lambda:[0,0,0])
     for change in read_csv(results/'state-changes.csv'):
         if change['change'] == 'broke':
-            key=(change['group'],change['id'])
-            broke[key][0 if (*key,int(change['index'])) in touched else 1]+=1
+            key=(change['group'],change['id']);index=int(change['index'])
+            # A method that did not compile or is absent executed no line at all.
+            known=change['state'] in NOT_RUN or (change['group'],index) not in unmeasured
+            broke[key][0 if (*key,index) in touched else 1 if known else 2]+=1
     outcomes={(r['group'],r['id']):r['outcome'] for r in read_csv(results/'test-outcomes.csv')}
     tests=[dict(group=g,id=name,commits_executed=executed,commits_touching=touching,
                 mean_fraction=round(fraction/executed,6) if executed else '',outcome=outcomes[g,name],
-                broke_touching=broke[g,name][0],broke_not_touching=broke[g,name][1])
+                broke_touching=broke[g,name][0],broke_not_touching=broke[g,name][1],broke_unmeasured=broke[g,name][2])
            for g in groups for name,(executed,touching,fraction) in totals[g].items()]
     write_csv(results/FILES[0],pairs,PAIRS,compress=True)
     write_csv(results/FILES[1],commits,COMMITS)

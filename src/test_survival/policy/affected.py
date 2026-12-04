@@ -47,6 +47,9 @@ def records_complete(b):
             for number, s in enumerate(entries):
                 if s['segment'] == 1: continue
                 end = entries[number+1]['start'] if number+1 < len(entries) else max(b.by_index)
+                # Index of each member's most recent execution, while that execution
+                # passed. A carry must continue it (see Decisions.measure).
+                latest = {}
                 for index in range(s['start'], end+1):
                     if index != s['start'] and not b.evaluable(index): continue
                     raw, rows = evidence(logical_path(b,p,g,s['segment'],index))
@@ -59,13 +62,15 @@ def records_complete(b):
                         if row.get('selection_action') == 'carried':
                             if raw.get('coverage_universe') == 'production':
                                 projection = universe(index)
-                            if origin >= index or row.get('carried_from_index') != origin: return False
+                            if origin >= index or row.get('carried_from_index') != origin or k not in latest or latest[k] != origin: return False
                             _, prior = evidence(logical_path(b,p,g,s['segment'],origin))
                             actual = prior.get(k, {})
                             if projected_lines(actual, projection) != row.get('lines'): return False
                             if actual.get('selection_action') != 'executed' or any(actual.get(n) != row.get(n) for n in
                                     ('state','dependency_record','last_executed_index','last_executed_sha')): return False
                         elif row.get('selection_action') != 'executed' or origin != index: return False
+                        elif row.get('state') == 'pass': latest[k] = index
+                        else: latest.pop(k, None)
                         physical, physical_rows = evidence(b.exp/f'results/policy/runs/{execution_id(row)}/{origin}.json')
                         actual = physical_rows.get(k, {})
                         if (physical.get('sha') != b.by_index[origin]['sha'] or actual.get('selection_action') != 'executed'
@@ -175,8 +180,8 @@ class Decisions:
                 if k not in rows:
                     row = physical[k]
                     prior = previous[slot].get(k)
-                    if prior and prior.get('selection_action') == 'carried' and not current_dependencies(prior):
-                        prior = None  # An outdated carry is not an observed verdict.
+                    if prior and prior.get('selection_action') == 'carried':
+                        prior = None  # A carry the selector no longer accepts is not a verdict of this index.
                     verdict = {n:prior[n] for n in ('state','message','flaky') if n in prior} if prior else None
                     evidence = ('state','message','flaky','lines','dependency_record',
                                 'last_executed_index','last_executed_sha','remeasured_state')

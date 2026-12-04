@@ -127,7 +127,7 @@ def run(exp,config):
         return None,cached
     def job(item,context):
         row,g=item
-        return adapter.run_group(int(row['index']),g,frozen[g])
+        return adapter.run_group(int(row['index']),g,frozen[g],exact=True)
     def completed(item,record):
         row,g=item; i=int(row['index'])
         if any(run.get('exit_code') in [-9,137] for f in record['files'] for run in [f['compile'],*f['runs']]):

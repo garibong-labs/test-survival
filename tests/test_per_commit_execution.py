@@ -38,6 +38,31 @@ def legacy_fixture(tmp_path, states, *, skip='main-sources'):
     return config, frozen, commits, observe
 
 
+@pytest.mark.parametrize('held', [[], ['a']])
+def test_baseline_measures_again_a_record_missing_a_requested_method(tmp_path, monkeypatch, held):
+    """The fingerprint matches and no row is a cumulative-rule marker, but the
+    record does not hold the requested methods: it is measured, not returned."""
+    config, frozen, commits, observe = legacy_fixture(tmp_path, {}, skip='none')
+    adapter = JavaMavenAdapter(tmp_path, config)
+    fingerprint = adapter.run_fingerprint(frozen['dev'])
+    write_json(tmp_path/'results/raw/1-dev.json',
+               dict(index=1, sha='1', group='dev', status='evaluated', files=[], input_sha256=fingerprint,
+                    runner_sha256=adapter.provenance(), methods=observe(1, [t for t in frozen['dev'] if t['id'] in held])))
+    calls=[]
+    monkeypatch.setattr(survive, 'measurement_session', lambda *a: nullcontext())
+    def worker(self, job):
+        calls.append(job['index'])
+        record=dict(index=job['index'], sha=job['sha'], group=job['group'], status='evaluated', files=[],
+                    input_sha256=job['input_sha256'], runner_sha256=job['runner_sha256'],
+                    methods=observe(job['index'], job['methods']))
+        write_json(self.exp/job['output'], record)
+        return record
+    monkeypatch.setattr(JavaMavenAdapter, 'worker', worker)
+    survive.run(tmp_path, config)
+    assert calls[0]==1
+    assert [t['id'] for t in read_json(tmp_path/'results/raw/1-dev.json')['methods']]==['a','b','c']
+
+
 def test_baseline_requests_every_method_at_every_evaluated_commit(tmp_path, monkeypatch):
     # a fails once and recovers, b stays broken from index 4, c is absent once and recovers.
     states = {(1,'a'):'fail', (4,'b'):'fail', (5,'b'):'compile-fail', (6,'b'):'fail', (7,'b'):'fail', (6,'c'):'absent'}

@@ -204,8 +204,8 @@ def compare(root,policy=False):
                     for g in groups:
                         path=e/f'results/raw-derived/{index}-{g}.json'
                         if not result_exists(path):path=e/f'results/raw/{index}-{g}.json'
-                        for t in read_json(path)['methods']:
-                            if states[m][g][t['id']]=='pass':states[m][g][t['id']]=t['state']
+                        # Every method is judged at every evaluated index.
+                        for t in read_json(path)['methods']:states[m][g][t['id']]=t['state']
             for g in groups:
                 for ident,value in states['all'][g].items():diff('method',[index,g,ident],value,states['affected'][g][ident])
         for name in ('state-changes.csv','changed-lines.csv','coverage-commits.csv'):

@@ -501,7 +501,7 @@ class JavaMavenAdapter:
     def run_fingerprint(self, methods, repeats=1):
         return self.run_fingerprints(methods, repeats)[0]
 
-    def run_group(self,index,group,methods,phase='A',repeats=1):
+    def run_group(self,index,group,methods,phase='A',repeats=1,*,exact=False):
         fingerprint,legacy=self.run_fingerprints(methods,repeats)
         provenance=self.provenance()
         folder='raw' if phase=='A' else 'raw-coverage' if phase=='B' else phase
@@ -512,6 +512,10 @@ class JavaMavenAdapter:
         # A record written under the cumulative rule omits methods that had
         # failed earlier. Every method is executed at every evaluated commit.
         complete = all(m.get('state') != 'dead' for m in old.get('methods', []))
+        if exact:
+            # The survive stage rejects a record whose inventory is not the
+            # requested one; returning it here would repeat that on every resume.
+            complete = complete and {m['id'] for m in old.get('methods', [])} == {m['id'] for m in methods}
         if old.get('input_sha256') in (fingerprint,legacy) and compatible and complete and old.get('sha')==commit['sha']:
             return old
         return self.worker(dict(action='run',index=index,sha=commit['sha'],group=group,phase=phase,methods=methods,repeats=repeats,

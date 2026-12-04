@@ -437,8 +437,13 @@ def panel_items(exp, stage, config, state):
                 completed.extend([path] for _ in record.get('methods', []))
         return completed, sum(map(len, frozen.values())) if frozen is not None else None, 'methods', {}
     if stage == 'report':
-        names = ('table1-survival-by-event.md', 'table2-breaking-commits.md',
-                 'table3-changed-line-coverage.md', 'table4-exposure-vs-break.md', 'coverage-t.md')
+        names = ['table1-survival-by-event.md', 'table2-breaking-commits.md',
+                 'table3-changed-line-coverage.md', 'table4-exposure-vs-break.md', 'coverage-t.md',
+                 'table5-test-outcomes.md']
+        # Table 6 is written from the per-test files of the cover stage.
+        from .report import per_test
+        if (exp/'results'/per_test.FILES[1]).exists():
+            names.append('table6-per-test-changed-line-coverage.md')
         start = datetime.fromisoformat(state['started']).timestamp() if state.get('started') else float('inf')
         completed = [[p] for name in names if (p := exp/'results'/name).exists() and p.stat().st_mtime >= start]
         return completed, len(names), 'tables', {}

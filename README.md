@@ -504,6 +504,10 @@ Stage exceptions are saved in `state/<stage>-error.txt`. The failure log line na
 ## 7. Changing configuration after a run
 
 The CLI hashes result-affecting YAML settings as written, before filling defaults.
+The survive, cover and report hashes also contain the survival rule itself, so a
+run completed under the removed cumulative rule is measured again even when its
+YAML names neither `survival.definition` nor `coverage.groups`; `rehash` does not
+accept those three stages of such a run.
 Changes invalidate the affected stage and all later stages. Scheduling and host
 wiring do not affect stage hashes: `runner.workers`, `runner.reuse`,
 `runner.docker.mounts`, `runner.docker.env_file`, and `model.env_file` are ignored.

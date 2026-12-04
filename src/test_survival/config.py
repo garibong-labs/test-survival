@@ -371,12 +371,15 @@ def generator_config(config, generator):
 REMOVED_VALUES = {('survival', 'definition'): ('cumulative-fixed-denominator', 'per-commit-fixed-denominator'),
                   ('coverage', 'groups'): ('alive-entering', 'executed')}
 LAST_CUMULATIVE_COMMIT = 'b1174d6'
+# Part of the identity of survive, cover and report (see stage_inputs).
+SURVIVAL_RULE = 'per-commit'
 
 
 def validate(data):
     data = as_written(data)
     for (section, key), (removed, current) in REMOVED_VALUES.items():
-        if isinstance(data.get(section), dict) and data[section].get(key) == removed:
+        # A root that is not a mapping is reported by the schema check below.
+        if isinstance(data, dict) and isinstance(data.get(section), dict) and data[section].get(key) == removed:
             raise ConfigError(f'{section}.{key}: {removed} was removed; this tool judges every method at every evaluated commit '
                               f'({section}.{key}: {current}). The last tool commit supporting {removed} is {LAST_CUMULATIVE_COMMIT}')
     c = _validate(data, SCHEMA)
@@ -643,6 +646,10 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
         data['coverage'] = c['coverage']
     if index >= 7:
         data = c
+    if index >= 5:
+        # The rule is a default the YAML may omit, so the written keys alone
+        # cannot tell these results from ones measured under the removed rule.
+        data = {**data, 'survival_rule': SURVIVAL_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
     return data

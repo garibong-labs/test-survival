@@ -187,16 +187,19 @@ at individual commits.
 
 ## Per-test changed-line coverage
 
-With `survival.execution: batch`, `cover` also writes three files from the
-per-method lines already recorded. They need no Java run. Legacy execution
-records one coverage run per group, so it writes none of them and no Table 6.
+With `survival.execution: batch` and `coverage.changed_line: true`, `cover`
+also writes three files from the per-method lines already recorded. They need
+no Java run. Legacy execution records one coverage run per group, so it writes
+none of them and no Table 6.
 
 A pair is one group method at one evaluated index that has at least one
 executable changed line (post-image; partition `all` under
 `coverage.universe: production`, otherwise `scope`), where the method ran:
 passing or failing, executed there or carried by affected selection. A method
-that did not compile or is absent did not run and forms no pair. An index where
-a group's coverage is unavailable contributes no pairs for that group.
+that did not compile or is absent did not run and forms no pair. The recorded
+verdict decides this, also for a row whose coverage was repaired by a retry
+that ran: such a row contributes no line to the group union either. An index
+where a group's coverage is unavailable contributes no pairs for that group.
 
 - `results/per-test-changed-lines.csv.gz`: `index,sha,group,id,state,executable,covered`,
   one row per pair. `executable` is the index's executable changed-line count
@@ -207,12 +210,15 @@ a group's coverage is unavailable contributes no pairs for that group.
   `changed-lines.csv`; a difference stops the stage with an error. `executed` is
   the number of pairs, `touching` the pairs with `covered > 0`.
 - `results/per-test-changed-lines-tests.csv`:
-  `group,id,commits_executed,commits_touching,mean_fraction,outcome,broke_touching,broke_not_touching`,
+  `group,id,commits_executed,commits_touching,mean_fraction,outcome,broke_touching,broke_not_touching,broke_unmeasured`,
   one row per method. `mean_fraction` is the mean of `covered / executable` over
   the method's pairs, `outcome` comes from `test-outcomes.csv`, and
   `broke_touching` / `broke_not_touching` count the method's `broke` events at
   indices where it did, or did not, execute a changed line (a compile failure
-  counts as not touching).
+  or an absent method counts as not touching, as does an index without an
+  executable changed line). `broke_unmeasured` counts the `broke` events of a
+  method that ran at an index whose changed-line coverage is unavailable for
+  the group: it may have executed a changed line.
 
 In Table 6 the union is line-weighted over all commits, while the per-test
 means are pair-weighted, so the two are not directly comparable.
@@ -491,7 +497,7 @@ The dashboard embeds project, language, anchor, commit count, denominators, per-
 
 `results/survival-consistency.json`: `transition_identity` (alive = previous alive − broken + recovered on every row), `alive_within_denominator` (0 ≤ alive ≤ denominator), `never_failed_at_most_alive`, `never_failed_nonincreasing`, `index_zero_equals_denominators`, `raw_records`, `expected_raw_records`, `raw_count_matches`, `missing_records`, `build_fail_indices`. Missing-record entries identify `index` and `group`.
 
-`results/coverage-consistency.json`: `coverage_indices`, `production_changes`, `identical_executable_line_sets` (indices), `missing` (index/group entries), `zero_executable_change_commits`, `unavailable_commits`. Report adds `totals`, keyed by all/scope/other with `executable`, group covered counts, `covered_passing` counts, and `methods_broken_in_listed_commits`; `baseline` maps scope file to `executable` and per-group covered counts.
+`results/coverage-consistency.json`: `coverage_indices`, `production_changes`, `identical_executable_line_sets` (indices), `missing` (index/group entries), `zero_executable_change_commits`, `unavailable_commits`. Report adds `totals`, keyed by all/scope/other with `executable`, group covered counts, and `methods_broken_in_listed_commits`; `totals_passing_only`, keyed the same way with the per-group passing-only counts (`null` where unavailable); `baseline` maps scope file to `executable` and per-group covered counts.
 
 `results/final-summary.json`: `status`, `finished`, `denominators`, `final_survivors`, `model_rounds` (group to saved round manifest), `phase_seconds` (completed stage elapsed times), `final_verification`, `survival_consistency`, `coverage_consistency`, `pushed`. Verification includes `transition_identity`, `alive_within_denominator`, `never_failed_at_most_alive`, `never_failed_nonincreasing`, `raw_count_matches`, `missing_survival_records`, and `missing_coverage_records`.
 

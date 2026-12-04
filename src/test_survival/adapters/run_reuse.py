@@ -164,7 +164,7 @@ _FROZEN_TREE_EQUIVALENT = {
     # java_maven.py without dead-method bookkeeping: run_group requests every
     # method at every evaluated commit. Compilation, execution and coverage of
     # a requested method are unchanged, so screening evidence stays reusable.
-    '9f7cac066c72cbe70b4a41412017e38edf599ca2e1e9325a61b581548dcde13a':
+    'c7e731fb64612c3b7a80744e2d86310551f9ff5ac536c52074d19009d9f3aeb2':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':

@@ -343,6 +343,28 @@ def test_policy_resume_requires_logical_rows_and_direct_physical_origin(tmp_path
     assert not records_complete(b)
 
 
+def test_policy_resume_rejects_a_pass_carried_over_a_later_failure(tmp_path):
+    from test_survival.policy.affected import logical_path, records_complete
+    from test_survival.policy.segments import segment, execution_id
+    from test_policy import test_test
+    test=test_test('one');s=segment(2,1,[test],[])
+    b=SimpleNamespace(exp=tmp_path,options={'set':[{'name':'p'}]},
+                      by_index={0:{'sha':'t'},1:{'sha':'one'},2:{'sha':'two'},3:{'sha':'three'}},evaluable=lambda _:True)
+    write_json(tmp_path/'results/policy/p/segments.json',{'g':[segment(1,0,[test],[]),s]})
+    context=observation()['dependency_record']['context']
+    rows={i:executed({**test,**observation(),'state':state},i,sha,context) for i,sha,state in [(1,'one','pass'),(2,'two','fail'),(3,'three','fail')]}
+    for i,row in rows.items():
+        write_json(tmp_path/f'results/policy/runs/{execution_id(test)}/{i}.json',dict(sha=row['last_executed_sha'],methods=[row]))
+        write_json(logical_path(b,'p','g',2,i),dict(sha=row['last_executed_sha'],methods=[row]))
+    assert records_complete(b)
+    # Index 3 carries the pass of index 1 although the member failed at index 2.
+    write_json(logical_path(b,'p','g',2,3),dict(sha='three',methods=[carry(rows[1])]))
+    assert not records_complete(b)
+    # The same carry is complete when index 2 carried the pass as well.
+    write_json(logical_path(b,'p','g',2,2),dict(sha='two',methods=[carry(rows[1])]))
+    assert records_complete(b)
+
+
 @pytest.mark.parametrize('source', ['physical','baseline'])
 def test_policy_execution_upgrades_outdated_dependency_evidence(tmp_path, source):
     from test_survival.policy.affected import Decisions
@@ -755,9 +777,39 @@ def test_policy_never_carries_a_pass_over_a_failure(tmp_path):
     assert states[4]==states[5]=={'passing':('pass','carried'),'flipping':('pass','carried')}
 
 
-def test_baseline_resume_measures_again_a_pass_carried_over_a_recorded_failure(tmp_path, monkeypatch):
+def test_policy_resume_does_not_keep_the_verdict_of_a_rejected_carry(tmp_path):
+    """Saved rows of indices 2 and 3 carry a pass. On resume the member fails at
+    both: the saved carries are not verdicts, so no recovery is reported at 3."""
+    from test_survival.policy.affected import Decisions
+    from test_survival.policy.segments import key, segment
+    from test_policy import test_test
+    passing=test_test('passing'); flipping=test_test('flipping'); s=segment(2,1,[passing,flipping],[])
+    b=SimpleNamespace(exp=tmp_path,by_index={i:{'sha':str(i)} for i in range(1,4)})
+    runs=SimpleNamespace(adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}}),initialize=lambda:None)
+    context=observation()['dependency_record']['context']
+    consumers=[('reset','g',s)]
+    def decisions(failing):
+        d=Decisions(b,runs)
+        d.selector=SimpleNamespace(context=lambda *a:context,decision=lambda prior,*a,**kw:None if prior else 'missing observation')
+        d.physical=lambda index,wanted,context:{k:executed({**t,**observation(),'state':'fail' if (index,t['method']) in failing else 'pass'},index,str(index),context)
+                                                for k,t in wanted.items()}
+        return d
+    first=decisions(set())
+    first.measure(1,consumers,boundary=True)
+    assert all(r['selection_action']=='carried' for i in (2,3) for r in first.measure(i,consumers)['reset','g'])
+    resumed=decisions({(2,'flipping'),(3,'flipping')})
+    resumed.measure(1,consumers,boundary=True)
+    resumed.history.pop(('reset','g',2,key(flipping)))  # as if a changed dependency selected it at index 2
+    for index in (2,3):
+        row={r['method']:r for r in resumed.measure(index,consumers)['reset','g']}['flipping']
+        assert (row['state'],row.get('remeasured_state'),row['selection_action'])==('fail',None,'executed')
+
+
+@pytest.mark.parametrize('still_failing',[False,True])
+def test_baseline_resume_measures_again_a_pass_carried_over_a_recorded_failure(tmp_path, monkeypatch, still_failing):
     """A saved record that carries a pass across a later failure is not reused:
-    the method's most recent execution did not pass, so it is executed."""
+    the method's most recent execution did not pass, so it is executed, and the
+    rejected carry does not stand in for the verdict of that execution."""
     from test_batch_baseline import fixture, setup_worker
     from test_survival.stages import control, survive
     from test_survival.adapters.java_maven import JavaMavenAdapter
@@ -780,12 +832,32 @@ def test_baseline_resume_measures_again_a_pass_carried_over_a_recorded_failure(t
     # Index 2 is measured again and `a` now fails there. The saved records of
     # indices 4 and 6 still carry the pass from t.
     from test_survival.io import resolve_path
-    resolve_path(tmp_path/'results/baseline-batches/2.json').unlink()
     failing.add((2,'a')); monkeypatch.setattr(Selector,'interval',lambda self,old,new:(['src/main/java/A.java'] if new=='2' else [],False))
+    if still_failing: failing.add((4,'a'))
+    from test_survival.stages.batch import stage_complete
+    assert stage_complete(tmp_path,config,'survive')
+    measured=read_json(tmp_path/'results/baseline-batches/2.json')
+    a=next(t for t in measured['methods'] if t['method']=='a')
+    a.update(executed({**a,'state':'fail'},2,measured['sha'],a['dependency_record'].get('context')))
+    # A failure recorded at 2 while 4 and 6 still carry the pass from t: the
+    # stage is not complete, so the pipeline does not skip it.
+    resolve_path(tmp_path/'results/baseline-batches/2.json').unlink()
+    write_json(tmp_path/'results/baseline-batches/2.json',measured,compress=True)
+    assert not stage_complete(tmp_path,config,'survive')
+    resolve_path(tmp_path/'results/baseline-batches/2.json').unlink()
     jobs.clear(); survive.run(tmp_path,config)
+    assert stage_complete(tmp_path,config,'survive')
     requested={j['index']:sorted(t['method'] for t in j['methods']) for j in jobs}
     # Index 4 executes `a` alone; `b` and `c` are carried from index 2, their latest execution.
-    assert requested=={2:['a','b','c'],4:['a'],6:[]}
-    assert [r['dev_alive'] for r in read_csv(tmp_path/'results/survival.csv')]==['2','2','1','1','2','2','2']
+    alive=[r['dev_alive'] for r in read_csv(tmp_path/'results/survival.csv')]
+    at4={t['method']:t for t in read_json(tmp_path/'results/raw/4-dev.json')['methods']}['a']
     rows={t['method']:t for t in read_json(tmp_path/'results/raw/6-dev.json')['methods']}
-    assert (rows['a']['carried_from_index'],rows['b']['carried_from_index'])==(4,2)
+    if still_failing:
+        assert requested=={2:['a','b','c'],4:['a'],6:['a']}
+        assert (at4['state'],at4.get('remeasured_state'),at4['selection_action'])==('fail',None,'executed')
+        assert alive==['2','2','1','1','1','1','2']
+        assert (rows['a']['selection_action'],rows['b']['carried_from_index'])==('executed',2)
+    else:
+        assert requested=={2:['a','b','c'],4:['a'],6:[]}
+        assert alive==['2','2','1','1','2','2','2']
+        assert (rows['a']['carried_from_index'],rows['b']['carried_from_index'])==(4,2)

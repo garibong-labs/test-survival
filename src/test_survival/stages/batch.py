@@ -17,6 +17,7 @@ from ..frozen_tree import frozen_resource_hash
 from ..policy.artifacts import tree_hash
 from ..policy.execute import screening_exclusion_details, settle
 from ..rules.coverage import projected_lines, usable_lines
+from ..rules.survival import NOT_RUN
 from ..runner import measurement_session
 from ..runner.dispatch import dispatch
 from ..work import release_checkout
@@ -159,7 +160,9 @@ class Measurements:
             else:
                 # Includes every method whose most recent execution did not pass.
                 requested.append(t)
-                if row:
+                # A coverage repair keeps the verdict of the execution it repairs.
+                # A carry the selector no longer accepts is not a verdict of this index.
+                if row and row.get('selection_action') != 'carried':
                     verdicts[k] = {n:row[n] for n in ('state', 'message', 'flaky') if n in row}
         if not self.unique and self.imported:
             # All roots are imported; local children need projections only.
@@ -345,7 +348,9 @@ def project_coverage(exp, config, index):
             resolve_path(output).unlink(missing_ok=True)
             output.unlink(missing_ok=True)
             continue
-        hits = {tuple(line) for t in rows for line in t['lines']}
+        # The verdict decides: a method judged not to have run contributes no
+        # line, also when a coverage repair of that verdict did run it.
+        hits = {tuple(line) for t in rows if t['state'] not in NOT_RUN for line in t['lines']}
         passing = {tuple(line) for t in rows if t['state'] == 'pass' for line in t['lines']}
         yes = lambda found: 'yes' if found else 'no'
         write_csv(output,[dict(file=f,line=n,covered=yes((f,n) in hits),covered_passing=yes((f,n) in passing)) for f,n in raw['universe']],
@@ -396,6 +401,13 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
     digest = None if historical else m.digest
     folders = {g: 'control' if stage == 'control' else raw_folder(g, config, m.provenance) for g in m.frozen}
     completed = []
+    # Index of each method's most recent execution, while that execution passed.
+    # A carry must continue it: the survive loop applies the same rule (stale_carry).
+    latest = {}
+    if stage == 'survive' and m.selector:
+        control = m.cached(0, anchor['sha'], historical=historical)
+        if control:
+            latest = {identity(t):t.get('last_executed_index') for t in control['methods'] if t['state'] == 'pass'}
     for r in rows:
         i=int(r['index'])
         paths = {g: exp/f'results/{folder}/{i}-{g}.json' for g, folder in folders.items()}
@@ -412,6 +424,13 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
         if record is None:
             continue
         valid = (stage == 'control' and config['survival'].get('control_failures') == 'exclude') or complete_lines(record)
+        if stage == 'survive' and m.selector:
+            for t in record['methods']:
+                k = identity(t)
+                if t.get('selection_action') == 'carried':
+                    if k not in latest or latest[k] != t.get('last_executed_index'): valid = False
+                elif t['state'] == 'pass': latest[k] = t.get('last_executed_index')
+                else: latest.pop(k, None)
         for g, ids in method_ids.items():
             if not projection_complete(paths[g], method_ids=ids, digest=digest, memo=projection_memo):
                 valid = False

@@ -42,12 +42,13 @@ def build(exp,config):
             if key.endswith(('_covered','_covered_passing','_executable','_broken')) and row[key]!='':row[key]=int(row[key])
     coverage=read_json(exp/'results/coverage-consistency.json')
     lines=['# Table 3. Changed-line coverage','','Coverage is the union over every group method executed at the index, passing or failing. "Passing only" restricts the union to methods passing at the index. Changed-line coordinates are the post-image added/modified lines. Build failures and missing coverage remain unavailable.','']
-    totals={}
+    totals={};passing_totals={}
     for category in ['all','scope','other']:
         lines += ['## '+category.capitalize()+' files','','| Index | Subject | Executable lines | '+' | '.join(labels[g]+' covered' for g in groups)+' | '+' | '.join(labels[g]+' passing only' for g in groups)+' | '+' | '.join(labels[g]+' broken' for g in groups)+' |','|---:|---|---:|'+'---:|'*(3*len(groups))]
         if scope_only and category != 'scope':
             lines.append('Unavailable: batch execution measures scope files only.')
             totals[category] = dict(executable=None, **{g:None for g in groups})
+            passing_totals[category] = {g:None for g in groups}
             continue
         visible=[r for r in rows if r[category+'_executable'] not in ['',0]]
         for row in visible:
@@ -62,7 +63,9 @@ def build(exp,config):
         broken={g:sum(r[g+'_broken'] for r in common) for g in groups}
         # Legacy execution holds no per-method lines: its passing-only values are unavailable.
         passing={g:sum(r[category+'_'+g+'_covered_passing'] for r in common) if all(r.get(category+'_'+g+'_covered_passing','')!='' for r in common) else None for g in groups}
-        totals[category]=dict(executable=n,**covered,covered_passing=passing,methods_broken_in_listed_commits=broken)
+        totals[category]=dict(executable=n,**covered,methods_broken_in_listed_commits=broken)
+        # Kept apart from the per-group counts above, whose keys are group names.
+        passing_totals[category]=passing
         lines.append('| Total | Common measured commits | '+str(n)+' | '+' | '.join(pct(covered[g],n) for g in groups)+' | '+' | '.join(pct(passing[g],n) if passing[g] is not None else 'unavailable' for g in groups)+' | '+' | '.join(str(broken[g]) for g in groups)+' |')
         lines.append('')
     lines.append(f'Production-change commits: {len(rows)}. Commits with zero executable changed lines: {coverage["zero_executable_change_commits"]}. Commits without an executable-line measurement: {coverage["unavailable_commits"]}.')
@@ -95,7 +98,7 @@ def build(exp,config):
         lines.append('| '+file+' | '+str(len(keys))+' | '+' | '.join(pct(covered[g],len(keys)) if covered[g] is not None else 'unavailable' for g in groups)+' |')
     atomic_text(exp/'results/coverage-t.md','\n'.join(lines)+'\n')
     notify(exp)
-    coverage.update(totals=totals,baseline=baseline);write_json(exp/'results/coverage-consistency.json',coverage)
+    coverage.update(totals=totals,totals_passing_only=passing_totals,baseline=baseline);write_json(exp/'results/coverage-consistency.json',coverage)
     outcomes(exp,groups,labels,counts)
     per_test_table(exp,config,groups,labels)
 

@@ -2,6 +2,7 @@
 from ..io import result_exists, read_csv, read_json, write_csv, write_json
 from ..report import coverage_total
 from ..rules.coverage import coordinates, usable_lines
+from ..rules.survival import NOT_RUN
 from .config import regenerates
 from .segments import execution_id, identity, key
 
@@ -33,7 +34,8 @@ def covered_lines(b, policy, group, segment, index, executable, cache, reasons):
             reasons.add(raw.get('coverage_reason') or 'missing per-test coverage')
         elif not usable_lines(found):
             reasons.add('remeasure did not execute the method: '+str(found['remeasured_state']))
-        else:
+        elif found['state'] not in NOT_RUN:
+            # The verdict decides, also when a coverage repair of it did run the member.
             lines = {(f,int(n)) for f,n in found['lines']}
             hits |= lines
             if found['state'] == 'pass':

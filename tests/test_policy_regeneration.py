@@ -234,7 +234,7 @@ def test_selection_only_parent_is_skipped_by_control_survive_cover_and_report(tm
         def __init__(self,*args):self.runner=self
         def setup_runner(self):pass
         def session(self,stage):return nullcontext()
-        def run_group(self,index,group,methods,phase='A'):
+        def run_group(self,index,group,methods,phase='A',*,exact=False):
             calls.append((phase,index,group));assert group=='dev-scope' and methods==[a]
             result=dict(index=index,group=group,status='evaluated',methods=[dict(a,state='pass',flaky=False)],files=[])
             write_json(tmp_path/f'results/raw/{index}-{group}.json',result);return result
