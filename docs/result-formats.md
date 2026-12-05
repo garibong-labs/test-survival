@@ -109,7 +109,11 @@ and report formats, with these explicit differences:
   list means no measured hits. A method judged `absent` or `compile-fail` did
   not run and holds no executed line, with or without `lines` (the JVM-failure
   fallback records none), so it needs no coverage retry. Every frozen method is
-  requested at every evaluated index.
+  requested at every evaluated index. `coverage_status` in a batch record and
+  in these raw/control records is the status computed when the batch was
+  measured; it is not rewritten when a later version reads the same rows as
+  complete. The tool decides from the method rows, and the current status of an
+  index is the one in `results/raw-coverage/<index>-<group>.json`.
 - Batch outcomes are `pass`, `fail`, `absent`, `compile-fail`, with `flaky: false`.
   JVM-failure fallback disables both retry mechanisms. Remeasuring missing hits
   preserves consumed verdicts and records `remeasured_state` on disagreements.
