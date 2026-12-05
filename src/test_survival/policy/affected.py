@@ -86,13 +86,20 @@ def records_complete(b):
                             if actual.get('selection_action') != 'executed' or any(actual.get(n) != row.get(n) for n in
                                     ('state','dependency_record','last_executed_index','last_executed_sha')): return False
                         elif row.get('selection_action') != 'executed' or origin != index: return False
-                        elif row.get('state') == 'pass': latest[k] = index
+                        # A pass whose coverage retry did not pass is never carried
+                        # (selection.reason: disagreeing repair).
+                        elif row.get('state') == 'pass' and row.get('remeasured_state') in (None, 'pass'): latest[k] = index
                         else: latest.pop(k, None)
                         physical, physical_rows = evidence(b.exp/f'results/policy/runs/{execution_id(row)}/{origin}.json')
                         actual = physical_rows.get(k, {})
                         if (physical.get('sha') != b.by_index[origin]['sha'] or actual.get('selection_action') != 'executed'
                                 or projected_lines(actual, projection) != row.get('lines')
                                 or any(actual.get(n) != row.get(n) for n in ('dependency_record','last_executed_sha'))): return False
+                        # The logical row of an earlier tool version can say that the retry
+                        # passed while the physical origin recorded that it did not.
+                        if row.get('state') == 'pass' and actual.get('remeasured_state') not in (None, 'pass'):
+                            if row.get('selection_action') == 'carried': return False
+                            latest.pop(k, None)
     return True
 
 

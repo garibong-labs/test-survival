@@ -10,7 +10,7 @@ from ..pipeline import log
 from ..work import release_checkout
 from ..runner import measurement_session
 from ..config import group_names, execution_groups
-from ..rules.coverage import coordinates
+from ..rules.coverage import coordinates, usable_lines
 from ..rules.commits import coverage_indices
 from .survive import skipped_commits
 
@@ -44,6 +44,48 @@ def validate_index(exp, index, groups):
     if universes and any(u != universes[0] for u in universes):
         write_json(exp/'results/coverage-universe-mismatches.json', [index])
         raise RuntimeError('Executable line universes differ across groups')
+
+
+def absent_projections(exp, config):
+    """Indices whose batch line map is absent although the saved methods can build it.
+
+    Batch survive publishes a line map at every evaluated index, and this stage
+    only projects saved rows. A record that an earlier version read as
+    unavailable (a verdict of not running without `lines`) has no line map;
+    survive no longer measures it again, so the completed stage must be run
+    again. No test is executed. This audit lives outside `stages/batch.py`,
+    whose bytes are part of the measurement key.
+    """
+    from ..dev_results import imported_for
+    from .survive import raw_folder
+    provenance, imported = imported_for(exp, config, 'cover')
+    frozen = frozen_after_control(exp, config)
+    commits = read_csv(exp/'results/commits.csv')
+    skipped = skipped_commits(exp, config, commits)
+    absent = []
+    for index in sorted({0, *(int(r['index']) for r in commits)} - set(skipped)):
+        # A failed build has no line map by definition, whatever an earlier
+        # successful build at the index left behind.
+        if index and read_json(exp/f'results/builds/{index}.json', {}).get('build') != 'ok':
+            continue
+        for g in group_names(config):
+            if g in imported or result_exists(exp/f'results/coverage/{index}-{g}-lines.csv'):
+                continue
+            folder = 'control' if index == 0 else raw_folder(g, config, provenance)
+            raw = read_json(exp/f'results/{folder}/{index}-{g}.json')
+            if not raw or raw.get('execution') != 'batch':
+                continue  # nothing measured: survive reports that
+            wanted = {t['id'] for t in frozen[g]}
+            rows = [t for t in raw.get('methods', []) if t['id'] in wanted]
+            if {t['id'] for t in rows} == wanted and all(usable_lines(t) for t in rows):
+                absent.append(index)
+                break
+    return absent
+
+
+def projections_current(exp, config):
+    """Resume gate of a completed batch cover stage."""
+    return not absent_projections(exp, config)
 
 
 def aggregate(exp,config):
@@ -166,7 +208,9 @@ def run(exp,config):
             require_record(exp, provenance, f'results/coverage/{i}-{g}-lines.csv')
     if config['survival'].get('execution') == 'batch':
         from .batch import project_coverage
-        for i in buildable:
+        # Also an index the changed-line report does not consume: a later import of
+        # these results needs the line map of every evaluated index.
+        for i in sorted({*buildable, *absent_projections(exp, config)}):
             project_coverage(exp, config, i)
     pending = [(i, g) for i in buildable for g in frozen if g not in imported and config['survival'].get('execution') != 'batch']
     for i in buildable:

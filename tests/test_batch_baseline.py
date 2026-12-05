@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from test_survival.config import validate, stage_hash, STAGES
-from test_survival.io import read_json, read_csv, write_json, write_csv
+from test_survival.io import read_json, read_csv, write_json, write_csv, resolve_path, result_exists
 from test_survival.adapters.java_maven import JavaMavenAdapter
 from test_survival.stages import batch, control, survive, cover
 from test_survival.progress import items
@@ -276,10 +276,10 @@ def test_nonexecuting_coverage_repair_is_retried(tmp_path,monkeypatch,repair_sta
     assert batch.stage_complete(tmp_path,config,'survive')
 
 
-@pytest.mark.parametrize('first,retry,settled',[('absent','absent',True),('compile-fail','absent',True),('fail','absent',False)])
-def test_coverage_repair_accepts_a_confirmed_non_running_verdict(tmp_path,monkeypatch,first,retry,settled):
-    """A fallback records the method without lines. A retry that does not run it
-    either confirms a verdict of not running; it cannot stand in for one that ran."""
+@pytest.mark.parametrize('first,ran',[('absent',False),('compile-fail',False),('fail',True)])
+def test_a_non_running_verdict_without_lines_is_zero_coverage(tmp_path,monkeypatch,first,ran):
+    """A fallback records the method without lines. A verdict of not running holds
+    no executed line, so nothing is missing; a verdict that ran needs its lines."""
     config=fixture(tmp_path);config['runner']['workers']['survive']=1
     jobs=[];setup_worker(monkeypatch,jobs)
     original=JavaMavenAdapter.worker
@@ -290,23 +290,111 @@ def test_coverage_repair_accepts_a_confirmed_non_running_verdict(tmp_path,monkey
         return raw
     monkeypatch.setattr(JavaMavenAdapter,'worker',degraded)
     control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
-    assert not batch.stage_complete(tmp_path,config,'survive')
+    coverage={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    assert batch.stage_complete(tmp_path,config,'survive')==(not ran)
+    # Only `b` ran a changed line. With a lineless `fail` the group's value is unavailable.
+    assert (coverage[2]['scope_dev_covered'],coverage[2]['scope_dev_covered_passing'])==(('','') if ran else ('1','1'))
     before=(tmp_path/'results/survival.csv').read_bytes()
     def confirmed(self,job):
         raw=original(self,job)
         for t in raw['methods']:
-            if t['method']=='a':t.update(state=retry,lines=[])
+            if t['method']=='a':t.update(state='absent',lines=[])
         return raw
     monkeypatch.setattr(JavaMavenAdapter,'worker',confirmed)
-    for _ in range(2):
-        start=len(jobs);survive.run(tmp_path,config);cover.run(tmp_path,config)
-    row=next(t for t in read_json(tmp_path/'results/raw/2-dev.json')['methods'] if t['method']=='a')
-    assert row['state']==first and row['remeasured_state']==retry
+    start=len(jobs);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    assert (len(jobs)==start)==(not ran)  # no retry for a verdict of not running
     assert (tmp_path/'results/survival.csv').read_bytes()==before
-    assert batch.stage_complete(tmp_path,config,'survive')==settled
-    assert (len(jobs)==start)==settled  # a settled row is not measured again
+    row=next(t for t in read_json(tmp_path/'results/raw/2-dev.json')['methods'] if t['method']=='a')
+    assert row['state']==first and row.get('remeasured_state')==('absent' if ran else None)
+    # A retry that does not run the method cannot stand in for a verdict that ran.
+    assert batch.stage_complete(tmp_path,config,'survive')==(not ran)
+
+
+def earlier_rule(monkeypatch):
+    """The rule of the merged tool: every row needs `lines`, also one that did not run."""
+    rule=lambda row:'lines' in row and row.get('remeasured_state') in (None,'pass','fail')
+    monkeypatch.setattr(batch,'usable_lines',rule);monkeypatch.setattr(cover,'usable_lines',rule)
+
+
+def lineless_absent(monkeypatch):
+    original=JavaMavenAdapter.worker
+    def degraded(self,job):
+        raw=original(self,job)
+        for t in raw['methods']:
+            if job['index'] and t['method']=='a':t['state']='absent';t.pop('lines')
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter,'worker',degraded)
+
+
+def test_the_batch_module_keeps_its_measurement_key():
+    """`Measurements` hashes the module's bytes into the key of every batch record.
+    An edit makes a completed experiment measure every test again on resume and drop
+    its saved verdicts. Change the module only together with an entry in the
+    equivalence tables of `adapters/run_reuse.py` (both universes), then this digest."""
+    from test_survival.adapters.run_reuse import frozen_tree_fingerprint
+    from pathlib import Path
+    digest=hashlib.sha256(Path(batch.__file__).read_bytes()).hexdigest()
+    assert frozen_tree_fingerprint(digest)=='a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39'
+
+
+def test_cover_is_projected_again_for_records_an_earlier_tool_read_as_unavailable(tmp_path,monkeypatch):
+    """The earlier rule needed `lines` on every row: a lineless `absent` left the group
+    without a line map. Under the current rule survive is complete, so the completed
+    cover stage has to notice the absent projection; it builds it without a test run."""
+    config=fixture(tmp_path);config['runner']['workers']['survive']=1
+    jobs=[];setup_worker(monkeypatch,jobs);lineless_absent(monkeypatch)
+    with monkeypatch.context() as earlier:
+        earlier_rule(earlier)
+        control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+        assert not batch.stage_complete(tmp_path,config,'survive')
+        assert cover.projections_current(tmp_path,config)  # nothing to project while the row is unavailable
+    blank={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    assert blank[2]['scope_dev_covered']=='' and read_json(tmp_path/'results/raw-coverage/2-dev.json')['coverage_status']=='missing'
+    # After the upgrade: survive has nothing to measure and is skipped, cover is not current.
+    assert batch.stage_complete(tmp_path,config,'survive') and cover.absent_projections(tmp_path,config)==[2,4,6]
+    start=len(jobs);cover.run(tmp_path,config)
+    assert len(jobs)==start
     coverage={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
-    assert coverage[2]['scope_dev_covered']==('1' if settled else '')  # only `b` ran a changed line
+    assert (coverage[2]['scope_dev_covered'],coverage[2]['scope_dev_covered_passing'])==('1','1')
+    assert read_json(tmp_path/'results/raw-coverage/2-dev.json')['coverage_status']=='complete'
+    # Index 5 failed to build: it stays listed as missing, and that is not an absent projection.
+    assert read_json(tmp_path/'results/coverage-consistency.json')['missing']==[dict(index=5,group=g) for g in ('dev','child','o')]
+    assert cover.projections_current(tmp_path,config)
+
+
+def test_a_failed_build_is_not_an_absent_projection(tmp_path,monkeypatch):
+    """A build that now fails can still hold the batch record of an earlier successful
+    build. Cover does not project a failed build, so the gate must not ask for it."""
+    config=fixture(tmp_path);config['runner']['workers']['survive']=1
+    jobs=[];setup_worker(monkeypatch,jobs)
+    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    assert cover.projections_current(tmp_path,config)
+    write_json(tmp_path/'results/builds/4.json',dict(sha='4',build='fail'))
+    for g in ('dev','child','o'):
+        resolve_path(tmp_path/f'results/coverage/4-{g}-lines.csv').unlink()
+    assert read_json(tmp_path/'results/raw/4-dev.json')['execution']=='batch'
+    assert cover.absent_projections(tmp_path,config)==[]
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
+    assert cover.projections_current(tmp_path,config)
+    assert dict(index=4,group='dev') in read_json(tmp_path/'results/coverage-consistency.json')['missing']
+
+
+def test_cover_projects_an_absent_line_map_the_changed_line_report_does_not_use(tmp_path,monkeypatch):
+    """Batch survive publishes a line map at every evaluated index and an import of
+    these results needs each of them, also with `coverage.changed_line: false`."""
+    config=fixture(tmp_path);config['runner']['workers']['survive']=1;config['coverage']['changed_line']=False
+    jobs=[];setup_worker(monkeypatch,jobs);lineless_absent(monkeypatch)
+    with monkeypatch.context() as earlier:
+        earlier_rule(earlier)
+        control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    assert read_json(tmp_path/'results/coverage-consistency.json')['missing']==[]
+    assert read_json(tmp_path/'results/raw-coverage/2-dev.json')['status']=='coverage-missing'
+    assert batch.stage_complete(tmp_path,config,'survive') and not cover.projections_current(tmp_path,config)
+    start=len(jobs);cover.run(tmp_path,config)
+    assert len(jobs)==start and cover.projections_current(tmp_path,config)
+    for i in (2,4,6):
+        assert read_json(tmp_path/f'results/raw-coverage/{i}-dev.json')['status']=='evaluated'
+        assert result_exists(tmp_path/f'results/coverage/{i}-dev-lines.csv')
 
 
 def test_empty_local_populations_still_measure_scope_universe(tmp_path,monkeypatch):

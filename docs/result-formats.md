@@ -105,8 +105,15 @@ and report formats, with these explicit differences:
   `measurement_source`, `coverage_version`, `coverage_status`, `coverage_reason`,
   and ignored retry settings. Methods retain baseline IDs and add source,
   resource and execution hashes plus `lines: [[file, line], ...]`. Missing
-  `lines` means unavailable; an empty list means no measured hits. Every
-  frozen method is requested at every evaluated index.
+  `lines` means unavailable for a method that ran (`pass`, `fail`); an empty
+  list means no measured hits. A method judged `absent` or `compile-fail` did
+  not run and holds no executed line, with or without `lines` (the JVM-failure
+  fallback records none), so it needs no coverage retry. Every frozen method is
+  requested at every evaluated index. `coverage_status` in a batch record and
+  in these raw/control records is the status computed when the batch was
+  measured; it is not rewritten when a later version reads the same rows as
+  complete. The tool decides from the method rows, and the current status of an
+  index is the one in `results/raw-coverage/<index>-<group>.json`.
 - Batch outcomes are `pass`, `fail`, `absent`, `compile-fail`, with `flaky: false`.
   JVM-failure fallback disables both retry mechanisms. Remeasuring missing hits
   preserves consumed verdicts and records `remeasured_state` on disagreements.
@@ -114,7 +121,12 @@ and report formats, with these explicit differences:
   and are retried on resume when the preserved verdict ran (`pass`, `fail`); an
   empty line list alone does not make them usable. When the preserved verdict is
   itself `absent` or `compile-fail`, such a repair confirms that the method ran
-  no line: the row is settled and contributes no hits.
+  no line: the row is settled and contributes no hits. A completed `cover`
+  stage is projected again, without executing a test, when the line map of an
+  evaluated index with a successful build is absent and can be built from the
+  saved methods (records an earlier version read as unavailable, for example).
+  This covers indices the changed-line report does not consume; a failed build
+  has no line map and is never asked for.
   Policy imports and shared-run caches apply the same rule. They retain the
   recorded survival verdict while repairing coverage, including previously
   seeded records that incorrectly claimed `coverage_status: complete`.

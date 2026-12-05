@@ -619,8 +619,6 @@ def test_remeasure_that_does_not_run_the_method_keeps_the_row_lineless(baseline,
     ('pass','pass',True,''),                    # agrees: settled
     ('pass','fail',True,'remeasure disagreed'), # lines adopted, disagreement surfaced
     ('pass','compile-fail',False,'remeasure did not execute'),
-    ('absent','absent',True,''),                # a confirmed non-running verdict holds no line
-    ('compile-fail','absent',True,''),
 ])
 def test_settle_rules_for_remeasured_rows(verdict,remeasure,expect_lines,expect_reason,baseline,monkeypatch):
     from test_survival.policy.execute import Runs
@@ -636,9 +634,39 @@ def test_settle_rules_for_remeasured_rows(verdict,remeasure,expect_lines,expect_
     record=read_json(path); row=record['methods'][0]
     assert row['state']==verdict and row['remeasured_state']==remeasure and ('lines' in row)==expect_lines
     assert record['coverage_reason'].startswith(expect_reason)
-    usable = expect_lines and (remeasure in ('pass', 'fail') or verdict in ('absent', 'compile-fail'))
+    usable = expect_lines and remeasure in ('pass', 'fail')
     assert reusable_run(record,required_methods={'A#a'})==usable
     assert ((2,key(t)) in runs.missing)==(not usable)
+
+
+@pytest.mark.parametrize('state,retry,lines,usable', [
+    ('absent',None,None,True), ('compile-fail',None,None,True),   # did not run: no executed line, no `lines` needed
+    ('absent','absent',[],True), ('compile-fail','absent',None,True),  # a retry that did not run it either confirms it
+    ('absent','pass',[],True), ('absent','pass',None,False),      # a retry ran the method: its lines are the evidence
+    ('pass',None,None,False), ('fail',None,None,False),           # ran, without lines: unavailable
+    ('pass',None,[],True), ('fail','pass',[],True),
+    ('fail','absent',[],False), ('pass','compile-fail',[],False), # a non-running retry cannot stand in for a verdict that ran
+])
+def test_line_evidence_a_row_needs(state,retry,lines,usable):
+    from test_survival.rules.coverage import usable_lines
+    row=dict(state=state,**({} if retry is None else {'remeasured_state':retry}),**({} if lines is None else {'lines':lines}))
+    assert usable_lines(row)==usable
+
+
+def test_policy_run_needs_no_retry_for_a_lineless_verdict_of_not_running(baseline,monkeypatch):
+    from test_survival.policy.execute import Runs
+    exp,config,_=baseline;b=Baseline(exp,config);steps=Steps(b,build_plan(b));runs=Runs(b,steps)
+    t=dict(test_test('a'),execution_hash='shared');runs.register([t]);runs.ready=True
+    path=runs.path(2,'shared')
+    record=dict(index=2,sha=b.by_index[2]['sha'],status='evaluated',coverage_version=3,coverage_status='complete',
+                coverage_reason='',methods=[dict(t,state='absent',message='',flaky=False)])
+    write_json(path,record)
+    write_json(exp/'state/policy-run-shared-2.json',dict(status='completed',config_hash=steps.digest))
+    assert reusable_run(record,required_methods={'A#a'})
+    monkeypatch.setattr(runs.adapter,'build',lambda *a: {'build':'ok'})
+    monkeypatch.setattr(runs.adapter,'worker',lambda job: pytest.fail('measured again'))
+    runs.run_index(2,{'shared'},members={key(t)})
+    assert (2,key(t)) not in runs.missing and 'lines' not in read_json(path)['methods'][0]
 
 
 def test_window_rewrite_keeps_measured_rows_of_members_outside_its_demand(baseline,monkeypatch):
@@ -724,6 +752,19 @@ def test_cover_reads_a_non_executing_remeasure_as_unavailable_not_zero(baseline,
     cover.run(b,None)
     assert read_csv(out/'coverage-commits.csv')[0]['dev-scope_covered']==''
     assert read_csv(out/'coverage-missing.csv')[0]['reason'].startswith('remeasure did not execute the method')
+    # A retry that ran the member but lost its lines is unavailable for the record's own reason.
+    write_json(exp/'results/policy/runs/shared/1.json',dict(index=1,coverage_version=3,coverage_status='missing',coverage_reason='batch JVM failed or timed out',
+               methods=[dict(t,state='absent',message='v',remeasured_state='pass')]))
+    (out/'coverage-missing.csv').unlink()  # survive rewrites the list; cover only adds to it
+    cover.run(b,None)
+    assert read_csv(out/'coverage-commits.csv')[0]['dev-scope_covered']==''
+    assert read_csv(out/'coverage-missing.csv')[0]['reason']=='batch JVM failed or timed out'
+    # A verdict of not running without lines is a measured zero.
+    write_json(exp/'results/policy/runs/shared/1.json',dict(index=1,coverage_version=3,coverage_status='complete',coverage_reason='',
+               methods=[dict(t,state='absent',message='v')]))
+    (out/'coverage-missing.csv').unlink()
+    cover.run(b,None)
+    assert read_csv(out/'coverage-commits.csv')[0]['dev-scope_covered']=='0' and not read_csv(out/'coverage-missing.csv')
 
 
 def test_cover_keeps_every_survival_missing_entry(baseline):

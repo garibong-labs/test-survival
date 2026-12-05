@@ -173,9 +173,11 @@ of a remeasure is kept in `remeasured_state`; the record's reason notes every
 disagreement among its final rows. A retry that did not execute the method
 (`compile-fail` or `absent`) provides no usable coverage, even if its row has
 `lines: []` and preserves a failing verdict. Such rows remain listed and retryable
-until execution supplies lines. The exception is a preserved verdict that is
-itself `compile-fail` or `absent`: a retry that did not run the method either
-confirms it, and the row is settled with no executed line. Batch-baseline seeds follow the same rule:
+until execution supplies lines. A verdict that is itself `compile-fail` or `absent` is different: the
+method did not run, so the row holds no executed line and needs no retry, with
+or without `lines`; a retry that did not run the method either confirms it.
+The completeness audit of affected policies also refuses a carry from an
+execution whose coverage retry disagreed with its pass. Batch-baseline seeds follow the same rule:
 their recorded verdicts are imported, while missing or unusable coverage is
 repaired. Previously seeded records are checked too. Valid empty line lists
 remain reusable when they came from actual execution.
@@ -226,7 +228,11 @@ shared runs, coverage jobs, and stages. Changed inputs require `--force`; comple
 work is otherwise reused. `regenerate_developer` and per-policy `developer` switches are excluded from the pool digest;
 changing it filters saved plans without invalidating any pool or measured-source
 identity. Aggregate survival/coverage/report steps track their execution revision
-separately. Coverage schema version 2 records the isolated snapshot compilation
+separately. The coverage and report steps also record the digests of the baseline's
+`changed-lines.csv` and `coverage-total.csv`, which reference groups and segments
+before a regeneration copy from: when a baseline repair changes either file, the
+two steps are aggregated again without rebuilding a pool or a run (evidence
+completed before the digests were recorded is aggregated again once). Coverage schema version 2 records the isolated snapshot compilation
 semantics; version 1 cross-root measurements must be upgraded as well. Completed
 measured run records without the current coverage schema are
 recomputed automatically, without `--force`, in every experiment. Import and
@@ -349,7 +355,9 @@ including intervening untouched and failed-build commits. It carries usable per-
 lines along with state. Missing dependencies, unknown classpath/POM evidence,
 unbounded dependencies, and unusable coverage force measurement. Coverage repair
 preserves consumed verdicts and retains `remeasured_state` when results disagree;
-a disagreeing repair cannot authorize future carrying.
+a disagreeing repair cannot authorize future carrying. The resume audit reads
+the retry outcome from the physical record a decision row originates from, so a
+row written before that outcome was copied onto it is caught as well.
 
 Affected mode serializes indices and runs chunks at the same index concurrently,
 up to `runner.workers.survive`. Its selected compilation inputs are executed test
