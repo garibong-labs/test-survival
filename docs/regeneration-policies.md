@@ -228,7 +228,11 @@ shared runs, coverage jobs, and stages. Changed inputs require `--force`; comple
 work is otherwise reused. `regenerate_developer` and per-policy `developer` switches are excluded from the pool digest;
 changing it filters saved plans without invalidating any pool or measured-source
 identity. Aggregate survival/coverage/report steps track their execution revision
-separately. Coverage schema version 2 records the isolated snapshot compilation
+separately. The coverage and report steps also record the digests of the baseline's
+`changed-lines.csv` and `coverage-total.csv`, which reference groups and segments
+before a regeneration copy from: when a baseline repair changes either file, the
+two steps are aggregated again without rebuilding a pool or a run (evidence
+completed before the digests were recorded is aggregated again once). Coverage schema version 2 records the isolated snapshot compilation
 semantics; version 1 cross-root measurements must be upgraded as well. Completed
 measured run records without the current coverage schema are
 recomputed automatically, without `--force`, in every experiment. Import and

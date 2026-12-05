@@ -118,9 +118,11 @@ and report formats, with these explicit differences:
   empty line list alone does not make them usable. When the preserved verdict is
   itself `absent` or `compile-fail`, such a repair confirms that the method ran
   no line: the row is settled and contributes no hits. A completed `cover`
-  stage is projected again, without executing a test, when a line map it listed
-  in `coverage-consistency.json` as missing can be built from the saved methods
-  (records an earlier version read as unavailable, for example).
+  stage is projected again, without executing a test, when the line map of an
+  evaluated index with a successful build is absent and can be built from the
+  saved methods (records an earlier version read as unavailable, for example).
+  This covers indices the changed-line report does not consume; a failed build
+  has no line map and is never asked for.
   Policy imports and shared-run caches apply the same rule. They retain the
   recorded survival verdict while repairing coverage, including previously
   seeded records that incorrectly claimed `coverage_status: complete`.
