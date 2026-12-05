@@ -675,6 +675,37 @@ def test_excluded_for_follows_the_worker_root_rule(baseline):
     assert runs.excluded_for([])==set()
 
 
+def test_excluded_for_resolves_each_exclusion_once_and_keeps_the_per_root_answer(tmp_path, monkeypatch):
+    """One batch can span hundreds of source roots and the exclusions number in
+    the thousands. The filter runs at every commit, so it resolves each path
+    once and still answers as a test of every exclusion against every root."""
+    from test_survival.policy import execute
+    exp=tmp_path/'exp'; sources='pools/g/1/sources'
+    roots=[f'{sources}/Class{n}' for n in range(30)]
+    for root in roots: (exp/root).mkdir(parents=True)
+    (exp/'pools/g/1/linked').symlink_to(exp/sources/'Class3',target_is_directory=True)
+    excluded={f'{root}/temp/Attempt{n}.java' for root in roots for n in range(3)}  # absent on disk
+    excluded|={f'{sources}/Class1x/A.java',          # shares a name prefix with a root without lying under it
+               f'{sources}/Class2',                   # is a root itself
+               'pools/g/1/linked/B.java',             # reaches a root through a link
+               f'{sources}/Class4/../Class40/C.java', # leaves the root it names
+               'pools/g/2/sources/Class5/D.java',f'{sources}/E.java'}
+    methods=[dict(file=f'{root}/T.java',source_root=root) for root in roots[:20] for _ in range(4)]
+    methods.append(dict(file=f'{sources}/Class25/T.java'))  # the worker falls back to the file's folder
+    resolved=exp.resolve()
+    selected={(resolved/execute.source_root_of(t)).resolve() for t in methods}
+    per_root={p for p in excluded if any((resolved/p).resolve().is_relative_to(root) for root in selected)}
+    assert {f'{sources}/Class2','pools/g/1/linked/B.java',f'{sources}/Class25/temp/Attempt0.java'} <= per_root
+    assert not {f'{sources}/Class1x/A.java',f'{sources}/Class4/../Class40/C.java',f'{sources}/Class29/temp/Attempt0.java'} & per_root
+    calls=[]; resolve=Path.resolve
+    def counted(self,*args,**kwargs):
+        calls.append(self); return resolve(self,*args,**kwargs)
+    monkeypatch.setattr(Path,'resolve',counted)
+    runs=SimpleNamespace(b=SimpleNamespace(exp=exp),excluded=excluded)
+    assert execute.Runs.excluded_for(runs,methods)==per_root
+    assert len(calls) <= 1+len(selected)+len(excluded)
+
+
 def test_cover_reads_a_non_executing_remeasure_as_unavailable_not_zero(baseline,monkeypatch):
     """A row settled by a compile-fail remeasure carries empty lines. A policy that
     revives the member at that commit reads it: cover must report the coverage as

@@ -199,8 +199,14 @@ class Runs:
         """The exclusions that lie under the source roots of a batch (the worker's
         root rule: `source_root`, else the file's folder; compared as resolved paths)."""
         exp = self.b.exp.resolve()
-        roots = {(exp/source_root_of(t)).resolve() for t in methods}
-        return {p for p in self.excluded if any((exp/p).resolve().is_relative_to(r) for r in roots)}
+        roots = {(exp/root).resolve() for root in {source_root_of(t) for t in methods}}
+        def under_a_root(path):
+            # Same test as `is_relative_to` against every root, with one path
+            # resolution per exclusion: a batch can span hundreds of roots and
+            # the exclusions number in the thousands, at every commit.
+            resolved = (exp/path).resolve()
+            return resolved in roots or not roots.isdisjoint(resolved.parents)
+        return {p for p in self.excluded if under_a_root(p)}
 
     def track_missing(self, index, digest, saved):
         """List unusable coverage with its reason until a usable retry clears it.
