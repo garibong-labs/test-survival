@@ -4,6 +4,7 @@ A logical row belongs to a policy/group/segment. Physical runs never contain
 selection carries and can satisfy multiple logical consumers at the same SHA.
 """
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 from ..io import read_json, write_json, write_csv
@@ -20,6 +21,21 @@ from .execute import Runs, baseline_tests, baseline_observations, generator_meth
 
 def logical_path(b, policy, group, number, index):
     return b.exp/f'results/policy/{policy}/decisions/{group}/{number}/{index}.json'
+
+
+RECORD_WRITERS = 8
+
+
+def write_records(records):
+    """Publish independent (path, record) pairs; a failed write is raised.
+
+    Every record is its own atomic, synced file, and one commit writes one per
+    executed source file. The time is spent waiting for each sync, so the
+    waits overlap; no record's content or name depends on the others.
+    """
+    with ThreadPoolExecutor(max_workers=RECORD_WRITERS) as writers:
+        for _ in writers.map(lambda item: write_json(*item), records):
+            pass
 
 
 def current_dependencies(row):
@@ -141,16 +157,17 @@ class Decisions:
         if set(observed) != set(wanted): raise ValueError('Incomplete affected policy physical batch')
         grouped = defaultdict(list)
         for k,t in wanted.items(): grouped[execution_id(t)].append(observed[k])
+        records = []
         for digest, rows in grouped.items():
-            path = self.runs.path(index, digest)
             prior, prior_rows = physical_records[digest]
             combined = dict(prior_rows) if prior.get('sha') == sha else {}
             combined.update({key(r):r for r in rows})
             record = dict(index=index, sha=sha, status='evaluated', coverage_version=COVERAGE_VERSION,
                           coverage_status='complete' if all(usable_lines(r) for r in combined.values()) else 'missing',
                           methods=list(combined.values()))
-            write_json(path, record)
-            self.runs.needed.add((digest,index))
+            records.append((self.runs.path(index, digest), record))
+        write_records(records)
+        self.runs.needed.update((digest,index) for digest in grouped)
         return observed
 
     def measure(self, index, consumers, *, boundary=False):

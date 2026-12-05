@@ -99,3 +99,39 @@ def test_physical_indexes_shared_records_once_per_measurement(tmp_path, monkeypa
     decisions.physical(1,{key(t):t for t in tests},context)
     assert len(calls)==1 and len(calls[0]['methods'])==1
     assert key(calls[0]['methods'][0])==key(tests[-1])
+
+
+def test_measured_rows_are_published_per_source_and_listed_as_needed(tmp_path):
+    tests,rows,context=evidence()
+    b=SimpleNamespace(exp=tmp_path,by_index={1:{'sha':'one'}},groups=['g'],raw=lambda index,group:{},
+                      scope={'classes':[{'file':'src/main/java/A.java','class':'A'}]})
+    def worker(job):
+        return dict(methods=[dict(t,state='pass',lines=[['src/main/java/A.java',1]],dependency_record=rows[0]['dependency_record'])
+                             for t in job['methods']])
+    adapter=SimpleNamespace(config={'project':{'repo':str(tmp_path),'module':'.'}},worker=worker)
+    runs=SimpleNamespace(adapter=adapter,initialize=lambda:None,excluded_for=lambda tests:set(),needed=set(),
+                         path=lambda index,digest:tmp_path/f'results/policy/runs/{digest}/{index}.json')
+    observed=affected.Decisions(b,runs).physical(1,{key(t):t for t in tests},context)
+    assert runs.needed=={('first',1),('second',1)}
+    for digest in ('first','second'):
+        saved=read_json(runs.path(1,digest))
+        assert saved['sha']=='one' and saved['coverage_status']=='complete'
+        assert saved['methods']==[observed[key(t)] for t in tests if t['execution_hash']==digest]
+
+
+def test_records_written_together_equal_records_written_in_turn(tmp_path, monkeypatch):
+    records=[(tmp_path/f'together/{n}/1.json',dict(index=1,methods=[dict(id=str(n),lines=[['A.java',n]])])) for n in range(40)]
+    affected.write_records(records)
+    for path,record in records:
+        write_json(tmp_path/'in-turn'/path.parent.name/path.name,record)
+        assert path.read_bytes()==(tmp_path/'in-turn'/path.parent.name/path.name).read_bytes()
+    assert not [p for p in (tmp_path/'together').rglob('*') if p.is_file() and p.name!='1.json']  # no temporary file left
+    affected.write_records([])
+    write=affected.write_json
+    def failing(path,value):
+        if path==records[7][0]:
+            raise OSError('disk full')
+        write(path,value)
+    monkeypatch.setattr(affected,'write_json',failing)
+    with pytest.raises(OSError,match='disk full'):
+        affected.write_records(records)
