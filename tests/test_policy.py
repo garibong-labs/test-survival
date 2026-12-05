@@ -211,6 +211,31 @@ def test_finished_steps_resume_and_changed_inputs_fail(baseline):
         Steps(changed,build_plan(changed))('pool',lambda:None)
 
 
+def test_cover_and_report_follow_a_repair_of_the_baseline_coverage(baseline):
+    """Reference groups and segments before a regeneration copy the baseline's coverage.
+    A baseline repair that fills a cell changes no policy input, so the aggregate
+    steps compare the coverage files they copied from; pools and survive stay."""
+    exp,config,_ = baseline
+    b = Baseline(exp,config); step = Steps(b,build_plan(b)); calls=[]
+    for p in b.options['set']:
+        write_csv(exp/f'results/policy/{p["name"]}/coverage-missing.csv',[],['index','sha','group','reason'])
+    def resume():
+        for name in ('pools','survive','cover','report'):
+            step(name,lambda name=name:calls.append(name))
+    resume(); resume()
+    assert calls == ['pools','survive','cover','report']
+    path = b.path/'results/changed-lines.csv'
+    path.write_bytes(path.read_bytes().replace(b'\n',b',repaired\n',1))
+    resume(); resume()
+    assert calls == ['pools','survive','cover','report','cover','report']
+    # Evidence completed before this input was recorded is aggregated again once.
+    for name in ('cover','report'):
+        state = read_json(exp/f'state/policy-{name}.json'); del state['revision']['baseline_coverage']
+        write_json(exp/f'state/policy-{name}.json',state)
+    resume(); resume()
+    assert calls[6:] == ['cover','report']
+
+
 def test_policy_section_does_not_change_baseline_stage_hashes(baseline):
     _,config,_ = baseline
     without = deepcopy(config); del without['policies']

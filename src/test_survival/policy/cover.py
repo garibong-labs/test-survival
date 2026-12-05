@@ -30,16 +30,18 @@ def covered_lines(b, policy, group, segment, index, executable, cache, reasons):
                 cache[digest] = raw, {identity(row):row for row in raw.get('methods', [])}
             raw, methods = cache[digest]
             found = methods.get(identity(test))
-        if found is None or 'lines' not in found:
+        if found is not None and usable_lines(found):
+            if found['state'] not in NOT_RUN:
+                # The verdict decides, also when a coverage repair of it did run the member.
+                lines = {(f,int(n)) for f,n in found['lines']}
+                hits |= lines
+                if found['state'] == 'pass':
+                    passing |= lines
+        elif found is None or 'lines' not in found:
+            # Also a retry that ran the member and lost its lines: the record names the cause.
             reasons.add(raw.get('coverage_reason') or 'missing per-test coverage')
-        elif not usable_lines(found):
+        else:
             reasons.add('remeasure did not execute the method: '+str(found['remeasured_state']))
-        elif found['state'] not in NOT_RUN:
-            # The verdict decides, also when a coverage repair of it did run the member.
-            lines = {(f,int(n)) for f,n in found['lines']}
-            hits |= lines
-            if found['state'] == 'pass':
-                passing |= lines
     return ('', '') if reasons else (len(hits & executable), len(passing & executable))
 
 

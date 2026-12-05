@@ -1,4 +1,5 @@
 """Policy transactions, resumability and background execution."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -25,6 +26,13 @@ class Steps:
         self.digest = canonical_hash(dict(evidence_version=3, config=result_inputs(baseline.execution_config), policies=digest_options(baseline.options), plan=digest_plan(plan),
                                           frozen=baseline.frozen, survival=baseline.curves))
 
+    def baseline_coverage(self):
+        digests = {}
+        for name in ('changed-lines.csv', 'coverage-total.csv'):
+            path = resolve_path(self.b.path/'results'/name)
+            digests[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        return digests
+
     def pool_complete(self, output):
         from ..generators.ktester_tool import verified_archives
         root = output.parent
@@ -43,6 +51,10 @@ class Steps:
         # Revision 6 judges every segment member at every evaluated commit.
         revision = dict(coverage_version=COVERAGE_VERSION, regenerate_developer=self.b.options.get('regenerate_developer', True), survive=6)
         revision['developer'] = {p['name']:p.get('developer', 'regenerate' if self.b.options.get('regenerate_developer', True) else 'keep') for p in self.b.options['set']}
+        if name in ('cover', 'report'):
+            # Reference groups and segments before a regeneration copy the baseline's
+            # coverage: a baseline repair that fills a cell must reach these aggregates.
+            revision['baseline_coverage'] = self.baseline_coverage()
         fresh = True
         if name.startswith('run-'):
             fresh = all(reusable_run(read_json(p, {}), required_methods=required_methods) for p in outputs)

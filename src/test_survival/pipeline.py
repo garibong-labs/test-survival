@@ -260,6 +260,9 @@ def _run(exp, config, *, selected, force=False, group=None, handlers=None, resen
             if config['survival'].get('execution') == 'batch' and previous.get('status') == 'completed' and previous.get('config_hash') == digest and handlers is None:
                 from .stages.batch import stage_complete
                 batch_current = stage_complete(exp, config, current)
+                if current == 'cover':
+                    from .stages.cover import projections_current
+                    batch_current = projections_current(exp, config)
             if current == 'control' and handlers is None:
                 from .denominators import control_policy_current
                 batch_current = batch_current and control_policy_current(exp, config)
