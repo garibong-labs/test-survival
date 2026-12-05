@@ -441,8 +441,40 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
     return completed, len(rows)
 
 
+def projections_current(exp, config):
+    """False when a line map listed as missing can now be built from the saved methods.
+
+    The cover stage only projects saved rows. A record that an earlier tool
+    version read as unavailable (a verdict of not running without `lines`) leaves
+    no line map and a blank in `changed-lines.csv`; survive no longer measures it
+    again, so the completed cover stage must be run again. No test is executed.
+    """
+    from ..dev_results import imported_for
+    from .survive import raw_folder
+    listed = (read_json(exp/'results/coverage-consistency.json', {}) or {}).get('missing', [])
+    if not listed:
+        return True
+    provenance, imported = imported_for(exp, config, 'cover')
+    frozen = frozen_after_control(exp, config)
+    for entry in listed:
+        index, g = int(entry['index']), entry['group']
+        if g in imported or g not in frozen:
+            continue
+        folder = 'control' if index == 0 else raw_folder(g, config, provenance)
+        raw = read_json(exp/f'results/{folder}/{index}-{g}.json')
+        if not raw or raw.get('execution') != 'batch':
+            continue  # a failed build, or nothing measured: nothing to project
+        wanted = {t['id'] for t in frozen[g]}
+        rows = [t for t in raw.get('methods', []) if t['id'] in wanted]
+        if {t['id'] for t in rows} == wanted and all(usable_lines(t) for t in rows):
+            return False
+    return True
+
+
 def stage_complete(exp, config, stage):
     """Completed aggregate state must not hide a batch needing coverage repair."""
+    if stage == 'cover':
+        return projections_current(exp, config)
     if stage not in ('control', 'survive'):
         return True
     completed, total = completed_items(exp, config, stage)

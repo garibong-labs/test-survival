@@ -351,7 +351,9 @@ including intervening untouched and failed-build commits. It carries usable per-
 lines along with state. Missing dependencies, unknown classpath/POM evidence,
 unbounded dependencies, and unusable coverage force measurement. Coverage repair
 preserves consumed verdicts and retains `remeasured_state` when results disagree;
-a disagreeing repair cannot authorize future carrying.
+a disagreeing repair cannot authorize future carrying. The resume audit reads
+the retry outcome from the physical record a decision row originates from, so a
+row written before that outcome was copied onto it is caught as well.
 
 Affected mode serializes indices and runs chunks at the same index concurrently,
 up to `runner.workers.survive`. Its selected compilation inputs are executed test

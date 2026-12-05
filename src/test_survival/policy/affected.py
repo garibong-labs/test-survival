@@ -79,6 +79,11 @@ def records_complete(b):
                         if (physical.get('sha') != b.by_index[origin]['sha'] or actual.get('selection_action') != 'executed'
                                 or projected_lines(actual, projection) != row.get('lines')
                                 or any(actual.get(n) != row.get(n) for n in ('dependency_record','last_executed_sha'))): return False
+                        # The logical row of an earlier tool version can say that the retry
+                        # passed while the physical origin recorded that it did not.
+                        if row.get('state') == 'pass' and actual.get('remeasured_state') not in (None, 'pass'):
+                            if row.get('selection_action') == 'carried': return False
+                            latest.pop(k, None)
     return True
 
 

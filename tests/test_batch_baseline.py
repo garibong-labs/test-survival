@@ -310,6 +310,41 @@ def test_a_non_running_verdict_without_lines_is_zero_coverage(tmp_path,monkeypat
     assert batch.stage_complete(tmp_path,config,'survive')==(not ran)
 
 
+def test_cover_is_projected_again_for_records_an_earlier_tool_read_as_unavailable(tmp_path,monkeypatch):
+    """The earlier rule needed `lines` on every row: a lineless `absent` left the group
+    without a line map. Under the current rule survive is complete, so the completed
+    cover stage has to notice the stale projection; it rebuilds it without a test run."""
+    from test_survival.rules import coverage as rule
+    config=fixture(tmp_path);config['runner']['workers']['survive']=1
+    jobs=[];setup_worker(monkeypatch,jobs)
+    original=JavaMavenAdapter.worker
+    def degraded(self,job):
+        raw=original(self,job)
+        for t in raw['methods']:
+            if job['index'] and t['method']=='a':t['state']='absent';t.pop('lines')
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter,'worker',degraded)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(batch,'usable_lines',lambda row:'lines' in row and row.get('remeasured_state') in (None,'pass','fail'))
+        control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+        assert not batch.stage_complete(tmp_path,config,'survive')
+        assert batch.stage_complete(tmp_path,config,'cover')  # nothing to project while the row is unavailable
+    blank={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    assert blank[2]['scope_dev_covered']=='' and read_json(tmp_path/'results/raw-coverage/2-dev.json')['coverage_status']=='missing'
+    assert dict(index=2,group='dev') in read_json(tmp_path/'results/coverage-consistency.json')['missing']
+    # After the upgrade: survive has nothing to measure, cover is stale.
+    assert batch.stage_complete(tmp_path,config,'survive') and not batch.stage_complete(tmp_path,config,'cover')
+    start=len(jobs);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    assert len(jobs)==start
+    coverage={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    assert (coverage[2]['scope_dev_covered'],coverage[2]['scope_dev_covered_passing'])==('1','1')
+    assert read_json(tmp_path/'results/raw-coverage/2-dev.json')['coverage_status']=='complete'
+    # Index 5 failed to build: it stays listed as missing and is not a stale projection.
+    # Index 5 failed to build: it stays listed as missing, and that is not a stale projection.
+    assert read_json(tmp_path/'results/coverage-consistency.json')['missing']==[dict(index=5,group=g) for g in ('dev','child','o')]
+    assert batch.stage_complete(tmp_path,config,'cover')
+
+
 def test_empty_local_populations_still_measure_scope_universe(tmp_path,monkeypatch):
     config=fixture(tmp_path)
     write_json(tmp_path/'results/frozen-denominators.json', {g:[] for g in ('dev','child','o')})

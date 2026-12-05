@@ -370,6 +370,15 @@ def test_policy_resume_rejects_a_pass_carried_over_a_later_failure(tmp_path):
     for i,sha in ((2,'two'),(3,'three')):
         write_json(logical_path(b,'p','g',2,i),dict(sha=sha,methods=[carry(disagreeing)]))
     assert not records_complete(b)
+    # An earlier tool version settled the logical row twice: it says the retry passed,
+    # while the physical origin recorded the failure. The origin decides.
+    settled_twice={**rows[1],'remeasured_state':'pass'}
+    write_json(logical_path(b,'p','g',2,1),dict(sha='one',methods=[settled_twice]))
+    for i,sha in ((2,'two'),(3,'three')):
+        write_json(logical_path(b,'p','g',2,i),dict(sha=sha,methods=[carry(settled_twice)]))
+    assert not records_complete(b)
+    write_json(tmp_path/f'results/policy/runs/{execution_id(test)}/1.json',dict(sha='one',methods=[settled_twice]))
+    assert records_complete(b)  # a retry that agreed with the pass
 
 
 @pytest.mark.parametrize('source', ['physical','baseline'])

@@ -721,6 +721,19 @@ def test_cover_reads_a_non_executing_remeasure_as_unavailable_not_zero(baseline,
     cover.run(b,None)
     assert read_csv(out/'coverage-commits.csv')[0]['dev-scope_covered']==''
     assert read_csv(out/'coverage-missing.csv')[0]['reason'].startswith('remeasure did not execute the method')
+    # A retry that ran the member but lost its lines is unavailable for the record's own reason.
+    write_json(exp/'results/policy/runs/shared/1.json',dict(index=1,coverage_version=3,coverage_status='missing',coverage_reason='batch JVM failed or timed out',
+               methods=[dict(t,state='absent',message='v',remeasured_state='pass')]))
+    (out/'coverage-missing.csv').unlink()  # survive rewrites the list; cover only adds to it
+    cover.run(b,None)
+    assert read_csv(out/'coverage-commits.csv')[0]['dev-scope_covered']==''
+    assert read_csv(out/'coverage-missing.csv')[0]['reason']=='batch JVM failed or timed out'
+    # A verdict of not running without lines is a measured zero.
+    write_json(exp/'results/policy/runs/shared/1.json',dict(index=1,coverage_version=3,coverage_status='complete',coverage_reason='',
+               methods=[dict(t,state='absent',message='v')]))
+    (out/'coverage-missing.csv').unlink()
+    cover.run(b,None)
+    assert read_csv(out/'coverage-commits.csv')[0]['dev-scope_covered']=='0' and not read_csv(out/'coverage-missing.csv')
 
 
 def test_cover_keeps_every_survival_missing_entry(baseline):
