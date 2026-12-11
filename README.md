@@ -97,6 +97,8 @@ Set at least these keys in `experiment.yaml`:
 | `model`, `generators` | The model with its `env_file`, and the generator groups (KTester, Ouédraogo, TestPilot) |
 | `runner.docker.image` | The runner image you built, such as `survival-java:25` |
 
+The template's default generator group is KTester, with a placeholder `tool_path`. Before the first run, either configure its tool path and Compose override ([KTester setup](docs/setup.md#ktester)) or replace it with a supported native generator such as [TestPilot](docs/experiment-configuration.md#testpilot-generator). Otherwise `prepare` stops, because it reads the KTester checkout.
+
 [Configuring an experiment](docs/experiment-configuration.md) explains every optional setting.
 
 ## Stages
@@ -109,7 +111,7 @@ flowchart TB
   end
   subgraph B["Across the commit range, then the report"]
     direction LR
-    survive["survive<br/>run every test<br/>at every commit"] --> cover["cover<br/>changed-line<br/>coverage"] --> report["report<br/>tables, figure,<br/>consistency checks"]
+    survive["survive<br/>judge every test<br/>at every commit"] --> cover["cover<br/>changed-line<br/>coverage"] --> report["report<br/>tables, figure,<br/>consistency checks"]
   end
   A --> B
   style generate fill:#fff8c5,stroke:#9a6700,color:#1f2328
@@ -122,7 +124,7 @@ flowchart TB
 | generate | Runs each generator group in rounds. Model calls happen in this stage. |
 | screen | Compiles and runs the generated tests at `t`, keeps methods that pass every configured run, removes duplicate bodies, and freezes each group's denominator. |
 | control | Runs every frozen method once more at `t`. |
-| survive | Runs every frozen method at every evaluated commit of the range. |
+| survive | Judges every frozen method at every evaluated commit of the range. By default each method runs at each commit. With [affected-test selection](docs/experiment-configuration.md#affected-test-selection), a passing method keeps its recorded outcome instead of running again when a commit changes nothing it depends on. |
 | cover | Computes changed-line coverage for changed production commits and their predecessors. |
 | report | Writes Markdown tables, an SVG figure, consistency checks, and a summary JSON file. |
 
@@ -144,6 +146,8 @@ flowchart LR
 ```
 
 Coverage at a commit is the union over every group method executed there, passing or failing. It measures changed production commits and their predecessors.
+
+A recorded outcome is not always a fresh execution. Build failures and skipped commits carry the counts forward. With affected-test selection, a method that is not run again at a commit keeps its earlier state and line hits, and both count at that commit.
 
 See [survival and coverage rules](docs/experiment-configuration.md#survival-and-coverage-rules) for the result columns and the earlier cumulative rule.
 
