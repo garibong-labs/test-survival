@@ -118,6 +118,21 @@ def test_all_unmatched_methods_are_reported_across_classes():
             assert any(cls in msg and signature in msg for msg in messages)
 
 
+def test_unresolved_methods_are_handed_to_the_caller_instead_of_stopping():
+    eligible = {'p.A': ['visit(A.X)', 'visit(BA.X)', 'visit(Missing)']}
+    spoon = extractor(visit(1, 'p.BA$X'), visit(2, 'p.A$X'))
+    indexed = {'p.A': {'methods': index('visit(A.X)', 'visit(BA.X)')}}
+    unresolved = []
+    matches = match_methods(['p.A'], eligible, spoon, indexed, unresolved)
+    # The author lookup resolves visit(A.X) to the BA.X overload, and Missing has no Spoon method.
+    assert [(m.cls, m.original) for m in matches] == [('p.A', 'visit(BA.X)')]
+    assert [(u.cls, u.signature, u.reason) for u in unresolved] == [
+        ('p.A', 'visit(Missing)', 'no-unique-overload'), ('p.A', 'visit(A.X)', 'author-lookup-unresolved')]
+    with pytest.raises(ValueError) as error:
+        match_methods(['p.A'], eligible, spoon, indexed)
+    assert str(error.value).splitlines()[1:] == [u.detail for u in unresolved]
+
+
 def test_empty_bodies_report_all_original_class_and_signature_pairs():
     matches = [FocalMethod('p.A', 'visit(@Ann X)', 'visit(X)'), FocalMethod('p.B', 'visit(Y)', 'visit(Y)')]
     rows = [{'class': 'p.B', 'method-name': 'visit(Y)', 'focal-method': ' '},
@@ -141,7 +156,7 @@ def test_dataset_publishes_original_names_after_author_lookup(tmp_path, monkeypa
         {'class': cls, 'signature': original, 'eligible': True}]}}))
     (population/'scope.json').write_text(json.dumps({'classes': [{'class': cls}], 'm': 1}))
     for key, value in dict(EXP=tmp_path, RESULTS=tmp_path, DS=ds, PROJECT=tmp_path, INDEX=tmp_path,
-                           PROJECT_NAME='fixture').items():
+                           PROJECT_NAME='fixture', JOB={'params': {}}).items():
         monkeypatch.setattr(ktester_worker, key, value, raising=False)
 
     def read_json(path):
@@ -169,6 +184,78 @@ def test_dataset_publishes_original_names_after_author_lookup(tmp_path, monkeypa
         reader = csv.DictReader(stream)
         assert reader.fieldnames == ['class', 'original', 'lookup']
         assert list(reader) == ([{'class': cls, 'original': original, 'lookup': lookup}] if original != lookup else [])
+    assert not (population/'ktester-unresolved-methods.csv').exists()
+    assert read_json(tmp_path/'ktester-population-validation.json') == {'valid': True, 'entries': 1, 'unique_ids': 1}
+
+
+def dataset_with_unresolved_overload(tmp_path, monkeypatch, params, scoped):
+    """p.Visitor has visit(BA.X) and visit(A.X); the author lookup of visit(A.X) returns the BA.X overload."""
+    cls = 'p.Visitor'
+    population = tmp_path/'population'
+    population.mkdir()
+    ds = tmp_path/'dataset'
+    ds.mkdir()
+    (tmp_path/'json').mkdir()
+    (tmp_path/'json/fixture.json').write_text(json.dumps({'source': {cls: {'methods': index(*scoped)}}}))
+    (tmp_path/'source-inventory.json').write_text(json.dumps({'main': {'methods': [
+        {'class': cls, 'signature': s, 'eligible': True} for s in scoped]}}))
+    (population/'scope.json').write_text(json.dumps({'classes': [{'class': cls}], 'm': len(scoped)}))
+    for key, value in dict(EXP=tmp_path, RESULTS=tmp_path, DS=ds, PROJECT=tmp_path, INDEX=tmp_path,
+                           PROJECT_NAME='fixture', JOB={'params': params}).items():
+        monkeypatch.setattr(ktester_worker, key, value, raising=False)
+    prepared = []
+
+    def prepare(args):
+        names = json.loads((ds/'dataset_meta.json').read_text())[0]['method_name_to_idx']
+        prepared.append(list(names))
+        rows = [{'id': 'Visitor_visit', 'class': cls, 'method-name': name[len(cls) + 1:], 'focal-method': 'void visit() {}',
+                 'test-class': 'p.Visitor_visit_Test', 'test-path': 'src/test/java/p/Visitor_visit_Test.java'}
+                for name in names]
+        (ds/'dataset_info.json').write_text(json.dumps({'fixture': {'focal-methods': rows}}))
+
+    classes = {'extractor.SpoonExtractor': lambda *args: extractor(visit(1, 'p.BA$X'), visit(2, 'p.A$X')),
+               'DatasetPrepare': SimpleNamespace(main=prepare)}
+    monkeypatch.setitem(sys.modules, 'jpype', SimpleNamespace(JClass=classes.__getitem__, shutdownJVM=lambda: None))
+    monkeypatch.setattr(ktester_worker, 'start_jvm', lambda: None)
+    return prepared
+
+
+def test_dataset_stops_on_an_unresolved_method_by_default(tmp_path, monkeypatch):
+    prepared = dataset_with_unresolved_overload(tmp_path, monkeypatch, {}, ['visit(BA.X)', 'visit(A.X)'])
+    with pytest.raises(ValueError, match=r'p\.Visitor\.visit\(A\.X\): DatasetPrepare lookup'):
+        ktester_worker.dataset()
+    assert prepared == []
+    assert not (tmp_path/'population/ktester-unresolved-methods.csv').exists()
+
+
+def test_dataset_excludes_and_records_unresolved_methods_when_configured(tmp_path, monkeypatch):
+    prepared = dataset_with_unresolved_overload(tmp_path, monkeypatch, {'unresolved_methods': 'exclude'},
+                                                ['visit(BA.X)', 'visit(A.X)'])
+    ktester_worker.dataset()
+    population = tmp_path/'population'
+    # Only the resolved method reaches the author tool and the published population.
+    assert prepared == [['p.Visitor.visit(BA.X)']]
+    with (population/'ktester-population.csv').open() as stream:
+        assert [(r['class'], r['method-name']) for r in csv.DictReader(stream)] == [('p.Visitor', 'visit(BA.X)')]
+    with (population/'ktester-unresolved-methods.csv').open() as stream:
+        assert list(csv.DictReader(stream)) == [
+            {'class': 'p.Visitor', 'method-name': 'visit(A.X)', 'reason': 'author-lookup-unresolved'}]
+    assert json.loads((tmp_path/'ktester-population-validation.json').read_text()) == {
+        'valid': True, 'entries': 1, 'unique_ids': 1, 'scoped': 2, 'excluded': 1}
+
+
+def test_dataset_records_an_empty_exclusion_list_when_every_method_resolves(tmp_path, monkeypatch):
+    dataset_with_unresolved_overload(tmp_path, monkeypatch, {'unresolved_methods': 'exclude'}, ['visit(BA.X)'])
+    ktester_worker.dataset()
+    assert (tmp_path/'population/ktester-unresolved-methods.csv').read_text() == 'class,method-name,reason\n'
+    assert json.loads((tmp_path/'ktester-population-validation.json').read_text())['excluded'] == 0
+
+
+def test_dataset_stops_when_no_scoped_method_resolves(tmp_path, monkeypatch):
+    prepared = dataset_with_unresolved_overload(tmp_path, monkeypatch, {'unresolved_methods': 'exclude'}, ['visit(Missing)'])
+    with pytest.raises(ValueError, match='resolved none of the scoped methods'):
+        ktester_worker.dataset()
+    assert prepared == []
 
 
 def test_population_preserves_overloads_after_author_id_collisions():
