@@ -177,10 +177,13 @@ For example, after a change to a `screen` setting, the next run skips prepare, s
 flowchart LR
   change(["screen setting changed"]) -.-> screen
   prepare --> scope --> generate --> screen --> control --> survive --> cover --> report
+  %% Invisible spacer: keeps GitHub's pan and zoom buttons off the last node.
+  report ~~~ pad["pan and zoom"]
   classDef kept fill:#dafbe1,stroke:#1a7f37,color:#1f2328
   classDef stale fill:#fff1e5,stroke:#bc4c00,color:#1f2328
   class prepare,scope,generate kept
   class screen,control,survive,cover,report stale
+  style pad fill:transparent,stroke:transparent,color:transparent
 ```
 
 When a developer group uses `coverage-scoped`, changes to `survival.environment_errors` also invalidate scope. Historical per-method evidence used those retry settings; new scope measurements use bounded per-test coverage batches without flaky rescue.
