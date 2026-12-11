@@ -22,8 +22,13 @@ flowchart LR
   CLI -- "build, test, coverage" --> Runner
   CLI -- "KTester generation" --> KT
   KT --> API
-  Runner -- "checks out commits" --> Repo
+  Runner -- "mounted fork" --> Repo
   CLI -- "evidence and reports" --> Exp
+  %% Invisible spacer: keeps GitHub's pan and zoom buttons off the last node.
+  Repo ~~~ pad["controls"]
+  Exp ~~~ pad
+  API ~~~ pad
+  style pad fill:transparent,stroke:transparent,color:transparent
 ```
 
 The CLI and the native model client run on the host. All Java builds, test launches, and JaCoCo runs execute inside Docker. Java/Maven projects with JUnit 4 or JUnit 5 are supported.
@@ -136,14 +141,17 @@ Survival uses a fixed denominator and judges every method at every evaluated com
 
 ```mermaid
 flowchart LR
-  T(["Frozen test method<br/>passed at anchor t"]) --> P
-  P["Passing<br/>counted in survival"]
-  N["Not passing<br/>fails, does not compile,<br/>or is absent"]
-  P -- "broken at this commit" --> N
-  N -- "run again at the next commit,<br/>recovered when it passes" --> P
-  style P fill:#dafbe1,stroke:#1a7f37,color:#1f2328
-  style N fill:#ffebe9,stroke:#cf222e,color:#1f2328
+  c0["anchor t<br/>passes"] --> c1["commit 1<br/>passes"] --> c2["commit 2<br/>fails<br/>(broken)"] --> c3["commit 3<br/>fails<br/>(run again)"] --> c4["commit 4<br/>passes<br/>(recovered)"]
+  %% Invisible spacer: keeps GitHub's pan and zoom buttons off the last node.
+  c4 ~~~ pad["controls"]
+  classDef pass fill:#dafbe1,stroke:#1a7f37,color:#1f2328
+  classDef fail fill:#ffebe9,stroke:#cf222e,color:#1f2328
+  class c0,c1,c4 pass
+  class c2,c3 fail
+  style pad fill:transparent,stroke:transparent,color:transparent
 ```
+
+The figure follows one frozen test method over five evaluated commits. It counts toward survival at `t`, commit 1 and commit 4 (green) and does not count at commits 2 and 3 (red). Not passing means that the method fails, does not compile, or is absent at that commit.
 
 Coverage at a commit is the union over every group method executed there, passing or failing. It measures changed production commits and their predecessors.
 
