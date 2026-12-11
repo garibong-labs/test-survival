@@ -13,8 +13,12 @@ import urllib.error
 SPEC = importlib.util.spec_from_file_location("sender", Path(__file__).with_name("review_request_discord.py"))
 sender = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(sender)
-WEBHOOK = f"https://discord.com/api/webhooks/123/fake_test_token?thread_id={sender.THREAD}"
+WEBHOOK_BASE = "https://discord.com/api/webhooks/123/fake_test_token"
+OLD_THREAD = "1565259949536313415"
+NEW_THREAD = "1580906454817316925"
+WEBHOOK = f"{WEBHOOK_BASE}?thread_id={NEW_THREAD}"
 POST_URL = WEBHOOK + "&wait=true"
+LEGACY_WEBHOOK = f"{WEBHOOK_BASE}?thread_id={OLD_THREAD}"
 
 
 class Contract(unittest.TestCase):
@@ -48,7 +52,17 @@ class Contract(unittest.TestCase):
         self.assertEqual(sender.REPO, "garibong-labs/test-survival")
         self.assertEqual(sender.REVIEWER, "agent-eli")
         self.assertEqual(sender.BOT, "1469949769605583050")
-        self.assertEqual(sender.THREAD, "1565259949536313415")
+        self.assertEqual(sender.THREAD, NEW_THREAD)
+
+    def test_existing_secret_still_posts_only_to_new_thread(self):
+        for kind in ("pull_request_target", "workflow_dispatch"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.env.update(GITHUB_EVENT_NAME=kind, GITHUB_REF="refs/heads/main",
+                                ELI_REVIEW_DISCORD_WEBHOOK_URL=LEGACY_WEBHOOK)
+                self.assertEqual(self.run_sender(), "Notification delivered.")
+                self.assertEqual([call[:2] for call in self.calls if call[1] == "POST"],
+                                 [(POST_URL, "POST")])
 
     def test_main_base_required_in_event_and_live_pr(self):
         for source in ["event", "live"]:
@@ -163,13 +177,15 @@ class Contract(unittest.TestCase):
 
     def test_webhook_validation(self):
         self.assertEqual(sender.validate_webhook(WEBHOOK), WEBHOOK)
+        self.assertEqual(sender.validate_webhook(LEGACY_WEBHOOK), WEBHOOK)
         self.assertEqual(sender.validate_webhook(WEBHOOK.replace("discord.com", "discordapp.com")),
                          WEBHOOK.replace("discord.com", "discordapp.com"))
         invalid = [None, "", WEBHOOK.replace("https:", "http:"),
                    WEBHOOK.replace("discord.com", "discord.com.evil.invalid"),
                    WEBHOOK.replace("discord.com", "user:pass@discord.com"),
                    WEBHOOK.replace("discord.com", "discord.com:443"),
-                   WEBHOOK.replace(sender.THREAD, "999"), WEBHOOK + "&thread_id=999",
+                   WEBHOOK_BASE, WEBHOOK.replace(NEW_THREAD, "999"), WEBHOOK + "&thread_id=999",
+                   LEGACY_WEBHOOK + f"&thread_id={NEW_THREAD}", LEGACY_WEBHOOK + "&wait=true",
                    WEBHOOK + "#fragment", WEBHOOK.replace("/api/", "/api/v10/"),
                    WEBHOOK + "\n", WEBHOOK.replace("?thread_id=", "?wait=true&thread_id="),
                    POST_URL, WEBHOOK + "&wait=false"]
