@@ -178,7 +178,7 @@ flowchart LR
   change(["screen setting changed"]) -.-> screen
   prepare --> scope --> generate --> screen --> control --> survive --> cover --> report
   %% Invisible spacer: keeps GitHub's pan and zoom buttons off the last node.
-  report ~~~ pad["controls"]
+  report ~~~ pad["pan and zoom"]
   classDef kept fill:#dafbe1,stroke:#1a7f37,color:#1f2328
   classDef stale fill:#fff1e5,stroke:#bc4c00,color:#1f2328
   class prepare,scope,generate kept

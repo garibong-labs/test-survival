@@ -25,7 +25,7 @@ flowchart LR
   Runner -- "mounted fork" --> Repo
   CLI -- "evidence and reports" --> Exp
   %% Invisible spacer: keeps GitHub's pan and zoom buttons off the last node.
-  Repo ~~~ pad["controls"]
+  Repo ~~~ pad["pan and zoom"]
   Exp ~~~ pad
   API ~~~ pad
   style pad fill:transparent,stroke:transparent,color:transparent
@@ -143,7 +143,7 @@ Survival uses a fixed denominator and judges every method at every evaluated com
 flowchart LR
   c0["anchor t<br/>passes"] --> c1["commit 1<br/>passes"] --> c2["commit 2<br/>fails<br/>(broken)"] --> c3["commit 3<br/>fails<br/>(run again)"] --> c4["commit 4<br/>passes<br/>(recovered)"]
   %% Invisible spacer: keeps GitHub's pan and zoom buttons off the last node.
-  c4 ~~~ pad["controls"]
+  c4 ~~~ pad["pan and zoom"]
   classDef pass fill:#dafbe1,stroke:#1a7f37,color:#1f2328
   classDef fail fill:#ffebe9,stroke:#cf222e,color:#1f2328
   class c0,c1,c4 pass
