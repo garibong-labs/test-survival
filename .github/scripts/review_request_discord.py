@@ -9,7 +9,8 @@ import urllib.request
 REPO = "garibong-labs/test-survival"
 REVIEWER = "agent-eli"
 BOT = "1469949769605583050"
-THREAD = "1565259949536313415"
+THREAD = "1580906454817316925"
+LEGACY_SECRET_THREAD = "1565259949536313415"
 TIMEOUT = 10
 MAX_RESPONSE = 1024 * 1024
 
@@ -48,12 +49,14 @@ def request(url, method, headers, data=None):
 def validate_webhook(url):
     # Canonical exact syntax also rejects credentials, ports, fragments, alternate
     # encodings, duplicate parameters, and any extra query/path components.
-    if not isinstance(url, str) or not re.fullmatch(
-        r"https://(?:discord\.com|discordapp\.com)/api/webhooks/[0-9]+/"
-        r"[A-Za-z0-9_-]+\?thread_id=" + THREAD, url
-    ):
+    match = re.fullmatch(
+        r"(https://(?:discord\.com|discordapp\.com)/api/webhooks/[0-9]+/[A-Za-z0-9_-]+)"
+        rf"\?thread_id=(?:{THREAD}|{LEGACY_SECRET_THREAD})", url
+    ) if isinstance(url, str) else None
+    if match is None:
         raise SafeError("Invalid Discord webhook configuration.")
-    return url
+    # Both threads use the same parent webhook. Never route using the saved query.
+    return f"{match[1]}?thread_id={THREAD}"
 
 
 def positive_number(value):
