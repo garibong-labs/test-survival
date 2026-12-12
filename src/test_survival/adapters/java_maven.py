@@ -420,8 +420,10 @@ class JavaMavenAdapter:
             # result/hash inputs. env also works inside a reused Docker session.
             forwarded['SURVIVAL_JVM_JACOCO'] = os.environ['SURVIVAL_JVM_JACOCO']
         if job['action'] == 'policy-survive' and test_jvm_tiers() != 'default':
-            # Survival batches only. Their callers key their records by this profile.
-            forwarded['SURVIVAL_JVM_TEST_TIERS'] = test_jvm_tiers()
+            # Survival batches only. Their callers key their records by this
+            # profile, so the job states it: the worker never takes it from its
+            # own environment, which an image or env file can set unseen here.
+            job['test_jvm_tiers'] = test_jvm_tiers()
         if forwarded:
             job['coverage_environment'] = forwarded
             command = ['env', *[name+'='+value for name, value in forwarded.items()], *command]

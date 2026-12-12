@@ -213,6 +213,13 @@ def run(exp, config, *, until=None, stage=None, force=False, group=None, handler
             previous = read_json(exp / 'state' / f'{earlier}.json', {})
             if previous.get('status') != 'completed' or previous.get('config_hash') != stage_hash(config, earlier):
                 raise PipelineError(f'{stage} requires completed, current stage {earlier}')
+            # A batch stage is keyed by more than its configuration (the JIT profile
+            # of its test JVMs among them). A full run revisits such a stage; a
+            # single stage must not build on rows that run would measure again.
+            if config['survival'].get('execution') == 'batch' and handlers is None and earlier in ('control', 'survive'):
+                from .stages.batch import stage_complete
+                if not stage_complete(exp, config, earlier):
+                    raise PipelineError(f'{stage} requires completed, current stage {earlier}: its batch records are not current; run --stage {earlier} first')
     from .panel import LiveProgress
     with run_logging(exp, no_progress=no_progress), LiveProgress(exp, config, disabled=no_panel, display=display):
         return _run(exp, config, selected=selected, force=force, group=group, handlers=handlers, resend_interrupted=resend_interrupted)

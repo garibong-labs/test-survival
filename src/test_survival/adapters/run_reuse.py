@@ -178,10 +178,10 @@ _FROZEN_TREE_EQUIVALENT = {
     'c7e731fb64612c3b7a80744e2d86310551f9ff5ac536c52074d19009d9f3aeb2':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
     # java_maven.py admitting screening records written before PRE_FILE_UNITS,
-    # and forwarding SURVIVAL_JVM_TEST_TIERS to survival batch workers. The
+    # and stating SURVIVAL_JVM_TEST_TIERS in the job of a survival batch. The
     # first adds accepted record keys only; the second does nothing unless that
     # variable is set, and batch records are then keyed by it (stages/batch.py).
-    '4ddde984bf7abb30d5aeb00c3b00648fad227918fbac57b5d456e1bcec3d9549':
+    '3535a703d5fe827e8b48d53d36b7d5e09f57e18e9ff463ce4818f286153fd4cc':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
     # snapshot_compile.py starting its inventory and compile helpers on the first
     # JIT tier, with one compiler thread and the serial collector, unless the
@@ -191,9 +191,10 @@ _FROZEN_TREE_EQUIVALENT = {
     'cd4b44110dc2d7557ce75b82f1e557a4366a0fd48672c80c788110b3d7ef1888':
         'c9f95c28d99e5d097f9aa84e81527ce702c6a31f17664a8c309869d6c819452b',
     # policy_coverage.py able to start a survival batch's test JVMs on the first
-    # JIT tier. It does so only under SURVIVAL_JVM_TEST_TIERS=first, a profile
-    # that batch records are keyed by; without it every launch is as before.
-    '69ca85218f327adf107f361531a1e5bf7390599a0846f8b5521004a078778fe2':
+    # JIT tier. It does so only for a job the host marked with that profile
+    # (SURVIVAL_JVM_TEST_TIERS=first), which batch records are keyed by; any
+    # other job launches as before.
+    '5fee7820bc5649f05d004cd31c3487a9bf24065ba48b59be3d9d493e46e1a89b':
         'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':

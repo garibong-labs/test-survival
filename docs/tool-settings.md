@@ -139,14 +139,19 @@ survival policy run experiments/regen-policies
 
 A test can observe the tiers of its JVM, so this is a measurement profile and not
 a tuning knob: batch rows are keyed by it and record it as `test_jvm_tiers`, and
-the worker's `jvm` entry records the options it launched with.
+the worker's `jvm` entry records the profile and the options it launched with.
+The variable is read where `survival` runs and stated in each batch's job; the
+same name in the runner's own environment (an image, `runner.docker.env_file`,
+Compose) is ignored.
 
 - Unset, empty or `default`: no option is added and rows keep the key they have
   always had. Any other value than `first` is rejected.
 - Changing the value of a started experiment measures it again from the anchor:
   the rows of the other profile are neither resumed nor mixed in, and the control
   stage runs again before survive. Generation, screening and builds are not
-  measured by these JVMs and are kept.
+  measured by these JVMs and are kept. `survival run --stage survive` (or
+  `cover`, `report`) refuses to build on control or survive rows of the other
+  profile: run `--stage control` first, or a full `survival run`.
 - A policy experiment must run under its baseline's profile. Another value is
   refused when the baseline is opened, and policy steps recorded under one
   profile are refused under the other (`Policy inputs changed`).

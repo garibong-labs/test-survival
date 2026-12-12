@@ -159,6 +159,37 @@ def test_jit_profile_is_part_of_every_batch_row_and_never_resumes_the_other(tmp_
     assert batch.Measurements(tmp_path, config, 'control', record=False).digest == published[0]['input_sha256']
 
 
+def test_single_stage_runs_refuse_batch_rows_of_the_other_jit_profile(tmp_path, monkeypatch):
+    """`survival run --stage` checks its earlier stages itself: no full run revisits them."""
+    from test_survival import pipeline
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    config = fixture(tmp_path)
+    jobs = []; setup_worker(monkeypatch, jobs)
+    for stage in STAGES[:STAGES.index('control')]:
+        write_json(tmp_path/f'state/{stage}.json', dict(status='completed', config_hash=stage_hash(config, stage)))
+    run = lambda stage: pipeline.run(tmp_path, config, stage=stage, no_panel=True, no_progress=True)
+    rows = lambda: {i: read_json(tmp_path/f'results/baseline-batches/{i}.json').get('test_jvm_tiers', 'default') for i in (0, 2, 4, 6)}
+    run('control'); run('survive'); run('cover')
+    assert rows() == dict.fromkeys((0, 2, 4, 6), 'default')
+    measured = len(jobs)
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    for stage in ('survive', 'cover', 'report'):
+        with pytest.raises(pipeline.PipelineError, match=f'{stage} requires completed, current stage control: its batch records are not current'):
+            run(stage)
+    assert len(jobs) == measured and rows() == dict.fromkeys((0, 2, 4, 6), 'default')
+    run('control')
+    assert [j['index'] for j in jobs[measured:]] == [0] and rows()[0] == 'first'
+    # The anchor is of this profile now; the commits after it are not yet.
+    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage survive'):
+        run('cover')
+    run('survive'); run('cover')
+    assert sorted(j['index'] for j in jobs[measured:]) == [0, 2, 4, 6] and rows() == dict.fromkeys((0, 2, 4, 6), 'first')
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    with pytest.raises(pipeline.PipelineError, match='survive requires completed, current stage control'):
+        run('survive')
+    assert rows() == dict.fromkeys((0, 2, 4, 6), 'first')
+
+
 def test_policy_measures_under_the_baselines_jit_profile(baseline, monkeypatch):
     exp, config, _ = baseline
     monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)

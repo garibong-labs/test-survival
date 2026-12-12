@@ -114,21 +114,24 @@ def test_heap_override_is_forwarded_and_recorded_without_hash_changes(baseline, 
         assert calls[-1][:2] == (['env', 'SURVIVAL_JVM_JACOCO='+override] if override else ['python3', str(Path(policy_coverage.__file__).with_name('java_worker.py'))])
         assert hashes() == original_hashes
         assert b.execution_config == before
-    # The JIT profile reaches survival batches only, beside the heap override. No
+    # The JIT profile reaches survival batches only, in their job. No
     # stage, build or provenance hash sees it (generation, screening and builds
     # are shared); batch rows and the policy digest, which key what those JVMs
     # measure, do.
     monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
     adapter.worker(dict(action='policy-survive', index=1, sha='sha1', methods=[], work='work/heap'))
-    assert read_json(exp/'work/heap-job.json')['coverage_environment'] == {'SURVIVAL_JVM_JACOCO':'3g', 'SURVIVAL_JVM_TEST_TIERS':'first'}
-    assert calls[-1][:3] == ['env', 'SURVIVAL_JVM_JACOCO=3g', 'SURVIVAL_JVM_TEST_TIERS=first']
+    evidence = read_json(exp/'work/heap-job.json')
+    assert evidence['test_jvm_tiers'] == 'first' and evidence['coverage_environment'] == {'SURVIVAL_JVM_JACOCO':'3g'}
+    assert calls[-1][:2] == ['env', 'SURVIVAL_JVM_JACOCO=3g']
     adapter.worker(dict(action='policy-cover', index=1, sha='sha1', methods=[], work='work/heap'))
-    assert read_json(exp/'work/heap-job.json')['coverage_environment'] == {'SURVIVAL_JVM_JACOCO':'3g'}
+    assert 'test_jvm_tiers' not in read_json(exp/'work/heap-job.json')
     stages, policy, *rest = hashes()
     assert [stages, *rest] == [original_hashes[0], *original_hashes[2:]] and b.execution_config == before
     assert policy != original_hashes[1]
     monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'default')
     assert hashes() == original_hashes
+    adapter.worker(dict(action='policy-survive', index=1, sha='sha1', methods=[], work='work/heap'))
+    assert 'test_jvm_tiers' not in read_json(exp/'work/heap-job.json')
     monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'fast')
     with pytest.raises(ConfigError, match='SURVIVAL_JVM_TEST_TIERS: allowed values: default, first'):
         adapter.worker(dict(action='policy-survive', index=1, sha='sha1', methods=[], work='work/heap'))
@@ -490,12 +493,23 @@ def test_helper_jvm_options_leave_the_runners_own_choices(environment, expected)
     assert helper_jvm(environment) == expected
 
 
-@pytest.mark.parametrize('survival', [True, False])
-def test_first_tier_profile_starts_only_survival_batch_jvms_on_the_first_tier(tmp_path, monkeypatch, survival):
+@pytest.mark.parametrize('job,inherited,first', [
+    (dict(survival=True, test_jvm_tiers='first'), None, True),
+    # The host's choice, stated in the job, is the only one. A value the worker
+    # inherits from its image or an env file is neither keyed nor recorded by the
+    # host, so it starts nothing; nor does it cancel the profile the host chose.
+    (dict(survival=True, test_jvm_tiers='first'), 'default', True),
+    (dict(survival=True), 'first', False),
+    (dict(survival=True), None, False),
+    (dict(test_jvm_tiers='first'), 'first', False),
+    (dict(), 'first', False),
+])
+def test_first_tier_profile_starts_only_survival_batch_jvms_on_the_first_tier(tmp_path, monkeypatch, job, inherited, first):
     from test_survival.adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS
-    for name in (*EXTERNAL_JVM_OPTIONS, 'SURVIVAL_JVM_JACOCO'):
+    for name in (*EXTERNAL_JVM_OPTIONS, 'SURVIVAL_JVM_JACOCO', 'SURVIVAL_JVM_TEST_TIERS'):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    if inherited:
+        monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', inherited)
     monkeypatch.setattr(policy_coverage, 'filtered_roots', lambda exp, methods, *args: methods)
     monkeypatch.setattr(policy_coverage, 'compile_snapshot', lambda *a, **kw: (tmp_path/'classes', {'exit_code':0}))
     monkeypatch.setattr(policy_coverage, 'test_source_files', lambda *a, **kw: set())
@@ -516,12 +530,12 @@ def test_first_tier_profile_starts_only_survival_batch_jvms_on_the_first_tier(tm
                         jacoco_version=lambda _: '0.8.14', execute=execute, write_json=write_json)
     policy_coverage.run(w, dict(index=1, sha='sha', methods=tests, work='work/job', output='result.json',
                                 scope_files=['src/main/java/p/Production.java'], scope_classes=['p.Production'],
-                                **({'survival':True} if survival else {})))
+                                **job))
     jvm = read_json(tmp_path/'result.json')['jvm']
-    if survival:
+    if first:
         # JVM options stand before the agent and the class path: nothing the helper reads changed.
         assert [command[:3] for command in calls] == [['java', '-Xmx1g', '-XX:TieredStopAtLevel=1']]
-        assert jvm['environment'] == {'SURVIVAL_JVM_TEST_TIERS':'first'} and jvm['options'] == ['-XX:TieredStopAtLevel=1']
+        assert jvm == dict(configured='1g', effective='1g', environment={}, tiers='first', options=['-XX:TieredStopAtLevel=1'])
     else:
         assert calls and not any(a.startswith('-XX:') for command in calls for a in command)
         assert jvm == dict(configured='1g', effective='1g', environment={})

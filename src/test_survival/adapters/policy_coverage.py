@@ -204,13 +204,15 @@ def run(w, job):
             agent_options += ',includes='+(includes_pattern(names) or '__no_production__')
         else:
             agent_options += ',includes='+includes_pattern(job['scope_classes'])
-    # The host forwards the profile to survival batches only, and keys their records by it.
-    tiers = os.environ.get('SURVIVAL_JVM_TEST_TIERS') if job.get('survival') else None
+    # The host states the JIT profile of a survival batch in its job and keys the
+    # batch's records by it. SURVIVAL_JVM_TEST_TIERS in this worker's own
+    # environment (an image, an env file) is not the host's choice and is not read.
+    tiers = job.get('test_jvm_tiers', 'default') if job.get('survival') else 'default'
     tier_options = test_jvm() if tiers == 'first' else []
     jvm = dict(configured=w.JVM['jacoco'], effective=heap,
                environment={'SURVIVAL_JVM_JACOCO': override} if override else {})
-    if tiers:
-        jvm['environment']['SURVIVAL_JVM_TEST_TIERS'] = tiers
+    if tiers != 'default':
+        jvm['tiers'] = tiers
         jvm['options'] = tier_options
     w.write_json(work/'coverage-jvm.json', dict(jvm=jvm, agent_options=agent_options))
     methods = rejected; universe = set(); runs = []; files = []; successful = []
