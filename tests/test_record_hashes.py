@@ -62,6 +62,37 @@ def test_first_tier_test_jvms_keep_every_record_key(tmp_path):
     assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != reported
 
 
+def test_default_jit_profile_keeps_every_record_key(tmp_path, monkeypatch):
+    # java_maven.py and stages/batch.py as main had them at 3728cb1. They then
+    # learned SURVIVAL_JVM_TEST_TIERS: unset, they launch and key every batch as
+    # before, so records published by that revision stay valid as they are.
+    from pathlib import Path
+    import test_survival.adapters.java_maven as adapter
+    import test_survival.stages.batch as batch
+    from test_survival.adapters.run_reuse import frozen_tree_fingerprint, scope_compatible_fingerprint
+    from test_survival.config import ConfigError, test_jvm_tiers
+    config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
+    def keys():
+        return (JavaMavenAdapter(tmp_path, config).provenance(), JavaMavenAdapter(tmp_path, config).provenance(production_coverage=True),
+                frozen_tree_fingerprint(hashlib.sha256(Path(batch.__file__).read_bytes()).hexdigest()))
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    scope, production, implementation = keys()
+    assert production['java_maven.py'] == '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d'
+    assert scope['java_maven.py'] == scope_compatible_fingerprint(production['java_maven.py'])
+    assert implementation == 'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39'
+    assert hashlib.sha256(Path(adapter.__file__).read_bytes()).hexdigest() != production['java_maven.py']
+    assert hashlib.sha256(Path(batch.__file__).read_bytes()).hexdigest() != implementation
+    # The profile is no part of the tool's provenance: screening and build
+    # records, which no batch JVM wrote, are shared by both profiles. Batch rows
+    # are told apart by their own key (tests/test_batch_baseline.py).
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    assert keys() == (scope, production, implementation)
+    assert test_jvm_tiers() == 'first' and test_jvm_tiers({}) == test_jvm_tiers({'SURVIVAL_JVM_TEST_TIERS': ''}) == 'default'
+    for value in ('1', 'First', 'c1', 'none'):
+        with pytest.raises(ConfigError, match='SURVIVAL_JVM_TEST_TIERS: allowed values: default, first'):
+            test_jvm_tiers({'SURVIVAL_JVM_TEST_TIERS': value})
+
+
 def test_operational_changes_reuse_build_run_and_method_coverage(tmp_path, monkeypatch):
     config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
     method = {'file': 'T.java', 'class': 'T', 'method': 'test', 'id': 'one'}

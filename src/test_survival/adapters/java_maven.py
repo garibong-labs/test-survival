@@ -12,7 +12,7 @@ import threading
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
-from ..config import as_written, canonical_hash, record_runner_inputs, survival_inputs
+from ..config import as_written, canonical_hash, record_runner_inputs, survival_inputs, test_jvm_tiers
 from ..io import read_json, write_json, write_csv, result_exists
 from ..runner.docker import DockerRunner
 from ..runner.cache import ClasspathCache
@@ -414,11 +414,17 @@ class JavaMavenAdapter:
         # The worker clears its work directory; keep its input outside that directory.
         path = path.parent.with_name(path.parent.name+'-job.json')
         command = ['python3', str(Path(__file__).with_name('java_worker.py')), str(path)]
+        forwarded = {}
         if job['action'] in ('policy-cover', 'policy-survive') and os.environ.get('SURVIVAL_JVM_JACOCO'):
             # Operational launch evidence only: never mutate runner.jvm or any
             # result/hash inputs. env also works inside a reused Docker session.
-            job['coverage_environment'] = {'SURVIVAL_JVM_JACOCO': os.environ['SURVIVAL_JVM_JACOCO']}
-            command = ['env', 'SURVIVAL_JVM_JACOCO='+os.environ['SURVIVAL_JVM_JACOCO'], *command]
+            forwarded['SURVIVAL_JVM_JACOCO'] = os.environ['SURVIVAL_JVM_JACOCO']
+        if job['action'] == 'policy-survive' and test_jvm_tiers() != 'default':
+            # Survival batches only. Their callers key their records by this profile.
+            forwarded['SURVIVAL_JVM_TEST_TIERS'] = test_jvm_tiers()
+        if forwarded:
+            job['coverage_environment'] = forwarded
+            command = ['env', *[name+'='+value for name, value in forwarded.items()], *command]
         if job.get('work'):
             from ..work import retain_previous_work
             retain_previous_work(self.exp, job['work'])

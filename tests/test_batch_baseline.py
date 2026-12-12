@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from test_survival.config import validate, stage_hash, STAGES
+from test_survival.config import ConfigError, validate, stage_hash, STAGES
 from test_survival.io import read_json, read_csv, write_json, write_csv, resolve_path, result_exists
 from test_survival.adapters.java_maven import JavaMavenAdapter
 from test_survival.stages import batch, control, survive, cover
@@ -127,6 +127,60 @@ from test_survival.policy.baseline import Baseline
 from test_survival.policy.execute import Runs, baseline_tests
 from test_survival.policy.pipeline import Steps
 from test_survival.policy.plan import build_plan
+
+
+def test_jit_profile_is_part_of_every_batch_row_and_never_resumes_the_other(tmp_path, monkeypatch):
+    """A test can observe its JVM's JIT tiers: rows of one profile are not the other's rows."""
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    config = fixture(tmp_path)
+    jobs = []; setup_worker(monkeypatch, jobs)
+    control.run(tmp_path, config); survive.run(tmp_path, config)
+    default_jobs = len(jobs)
+    published = {i: read_json(tmp_path/f'results/baseline-batches/{i}.json') for i in (0, 2, 4, 6)}
+    assert all('test_jvm_tiers' not in row for row in published.values())
+    assert batch.stage_complete(tmp_path, config, 'control') and batch.stage_complete(tmp_path, config, 'survive')
+    # Opting in: nothing measured under the default profile counts as measured.
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    assert not batch.stage_complete(tmp_path, config, 'control') and not batch.stage_complete(tmp_path, config, 'survive')
+    assert batch.Measurements(tmp_path, config, 'survive', record=False).cached(0, 't') is None
+    control.run(tmp_path, config); survive.run(tmp_path, config)
+    assert sorted(j['index'] for j in jobs[default_jobs:]) == sorted(j['index'] for j in jobs[:default_jobs]) == [0, 2, 4, 6]
+    first = {i: read_json(tmp_path/f'results/baseline-batches/{i}.json') for i in (0, 2, 4, 6)}
+    assert all(row['test_jvm_tiers'] == 'first' and row['input_sha256'] != published[i]['input_sha256'] for i, row in first.items())
+    assert len({row['input_sha256'] for row in first.values()}) == 1
+    assert batch.stage_complete(tmp_path, config, 'control') and batch.stage_complete(tmp_path, config, 'survive')
+    before = len(jobs)
+    control.run(tmp_path, config); survive.run(tmp_path, config)
+    assert len(jobs) == before
+    # Leaving the profile: the first-tier rows are not default rows either.
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    assert not batch.stage_complete(tmp_path, config, 'control') and not batch.stage_complete(tmp_path, config, 'survive')
+    # A default row keeps the identity it was published with.
+    assert batch.Measurements(tmp_path, config, 'control', record=False).digest == published[0]['input_sha256']
+
+
+def test_policy_measures_under_the_baselines_jit_profile(baseline, monkeypatch):
+    exp, config, _ = baseline
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    b = Baseline(exp, config)
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    with pytest.raises(ConfigError, match='Baseline was measured with SURVIVAL_JVM_TEST_TIERS=default'):
+        Baseline(exp, config)
+    # Policy steps recorded under one profile are refused under the other.
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    default = Steps(b, build_plan(b))
+    default('probe', lambda: None)
+    default('probe', lambda: pytest.fail('a completed step ran again'))
+    write_json(b.path/'results/baseline-batches/0.json', dict(test_jvm_tiers='first'))
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    first = Baseline(exp, config)
+    step = Steps(first, build_plan(first))
+    assert step.digest != default.digest
+    with pytest.raises(ConfigError, match='Policy inputs changed'):
+        step('probe', lambda: pytest.fail('a step of the other profile was resumed'))
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    with pytest.raises(ConfigError, match='Baseline was measured with SURVIVAL_JVM_TEST_TIERS=first'):
+        Baseline(exp, config)
 
 
 def test_policy_imports_batch_lines_without_execution(baseline,monkeypatch):

@@ -7,7 +7,7 @@ import pytest
 
 from test_policy import baseline, test_test
 from test_survival.adapters import policy_coverage
-from test_survival.config import runner_inputs, stage_hash
+from test_survival.config import ConfigError, runner_inputs, stage_hash
 from test_survival.io import read_csv, read_json, write_csv, write_json
 from test_survival.policy.baseline import Baseline
 from test_survival.policy.pipeline import Steps
@@ -27,9 +27,7 @@ def test_includes_pattern(classes, expected):
 @pytest.mark.parametrize('failure', [None, 'exit', 'timeout'])
 @pytest.mark.parametrize('override', [None, '2g', '3g'])
 def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkeypatch, failure, override):
-    from test_survival.adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS
-    for name in EXTERNAL_JVM_OPTIONS:
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
     if override:
         monkeypatch.setenv('SURVIVAL_JVM_JACOCO', override)
     else:
@@ -68,8 +66,8 @@ def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkey
     assert [len(rows) for _, rows, _ in calls] == [8, 8, 2]
     assert [timeout for _, _, timeout in calls] == [80, 80, 20]
     assert all('-Xmx'+(override or '1g') in command for command, _, _ in calls)
-    # JVM options stand before the agent and the class path: nothing the helper reads changed.
-    assert all(command[:3] == ['java', '-Xmx'+(override or '1g'), '-XX:TieredStopAtLevel=1'] for command, _, _ in calls)
+    # The default profile launches as it always did.
+    assert not any(a.startswith('-XX:') for command, _, _ in calls for a in command)
     assert {next(a for a in command if a.startswith('-javaagent:')) for command, _, _ in calls} == {
         f'-javaagent:{tmp_path}/work/libs/org.jacoco.agent-0.8.14-runtime.jar=output=none,dumponexit=false,includes=p.*'}
     assert result['coverage_status'] == ('missing' if failure else 'complete')
@@ -116,6 +114,24 @@ def test_heap_override_is_forwarded_and_recorded_without_hash_changes(baseline, 
         assert calls[-1][:2] == (['env', 'SURVIVAL_JVM_JACOCO='+override] if override else ['python3', str(Path(policy_coverage.__file__).with_name('java_worker.py'))])
         assert hashes() == original_hashes
         assert b.execution_config == before
+    # The JIT profile reaches survival batches only, beside the heap override. No
+    # stage, build or provenance hash sees it (generation, screening and builds
+    # are shared); batch rows and the policy digest, which key what those JVMs
+    # measure, do.
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    adapter.worker(dict(action='policy-survive', index=1, sha='sha1', methods=[], work='work/heap'))
+    assert read_json(exp/'work/heap-job.json')['coverage_environment'] == {'SURVIVAL_JVM_JACOCO':'3g', 'SURVIVAL_JVM_TEST_TIERS':'first'}
+    assert calls[-1][:3] == ['env', 'SURVIVAL_JVM_JACOCO=3g', 'SURVIVAL_JVM_TEST_TIERS=first']
+    adapter.worker(dict(action='policy-cover', index=1, sha='sha1', methods=[], work='work/heap'))
+    assert read_json(exp/'work/heap-job.json')['coverage_environment'] == {'SURVIVAL_JVM_JACOCO':'3g'}
+    stages, policy, *rest = hashes()
+    assert [stages, *rest] == [original_hashes[0], *original_hashes[2:]] and b.execution_config == before
+    assert policy != original_hashes[1]
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'default')
+    assert hashes() == original_hashes
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'fast')
+    with pytest.raises(ConfigError, match='SURVIVAL_JVM_TEST_TIERS: allowed values: default, first'):
+        adapter.worker(dict(action='policy-survive', index=1, sha='sha1', methods=[], work='work/heap'))
 
 
 def test_only_failed_groups_appear_in_missing_csv(baseline, monkeypatch):
@@ -472,6 +488,43 @@ def test_inventory_and_compile_helpers_start_as_short_lived_jvms(tmp_path, monke
 def test_helper_jvm_options_leave_the_runners_own_choices(environment, expected):
     from test_survival.adapters.snapshot_compile import helper_jvm
     assert helper_jvm(environment) == expected
+
+
+@pytest.mark.parametrize('survival', [True, False])
+def test_first_tier_profile_starts_only_survival_batch_jvms_on_the_first_tier(tmp_path, monkeypatch, survival):
+    from test_survival.adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS
+    for name in (*EXTERNAL_JVM_OPTIONS, 'SURVIVAL_JVM_JACOCO'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    monkeypatch.setattr(policy_coverage, 'filtered_roots', lambda exp, methods, *args: methods)
+    monkeypatch.setattr(policy_coverage, 'compile_snapshot', lambda *a, **kw: (tmp_path/'classes', {'exit_code':0}))
+    monkeypatch.setattr(policy_coverage, 'test_source_files', lambda *a, **kw: set())
+    tests = [dict(id=str(i), file=f'pool/{i}/Test.java', source_root=f'pool/{i}', file_hash=str(i),
+                  execution_hash=str(i), **{'class':'Test'}, method='works') for i in range(3)]
+    calls = []
+    def execute(command, cwd, log, timeout):
+        if 'PerTestCoverage' not in command:
+            return dict(exit_code=0)
+        calls.append(command)
+        for row in Path(command[-1]).read_text().splitlines():
+            output = Path(row.split('\t')[0]); output.mkdir(parents=True)
+            (output/'tests.tsv').write_text('0\tTest\tworks\tSUCCESSFUL\t\n')
+            (output/'0.tsv').write_text('src/main/java/p/Production.java\t1\ttrue\n')
+        return dict(exit_code=0, timeout=False, log=str(log.relative_to(tmp_path)))
+    w = SimpleNamespace(EXP=tmp_path, HELPERS=tmp_path, JVM={'jacoco':'1g'},
+                        TIMEOUTS={'compile':30, 'test_class':10}, classpath=lambda _: (tmp_path, ''),
+                        jacoco_version=lambda _: '0.8.14', execute=execute, write_json=write_json)
+    policy_coverage.run(w, dict(index=1, sha='sha', methods=tests, work='work/job', output='result.json',
+                                scope_files=['src/main/java/p/Production.java'], scope_classes=['p.Production'],
+                                **({'survival':True} if survival else {})))
+    jvm = read_json(tmp_path/'result.json')['jvm']
+    if survival:
+        # JVM options stand before the agent and the class path: nothing the helper reads changed.
+        assert [command[:3] for command in calls] == [['java', '-Xmx1g', '-XX:TieredStopAtLevel=1']]
+        assert jvm['environment'] == {'SURVIVAL_JVM_TEST_TIERS':'first'} and jvm['options'] == ['-XX:TieredStopAtLevel=1']
+    else:
+        assert calls and not any(a.startswith('-XX:') for command in calls for a in command)
+        assert jvm == dict(configured='1g', effective='1g', environment={})
 
 
 @pytest.mark.parametrize('environment,expected', [

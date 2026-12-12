@@ -4,7 +4,7 @@ from pathlib import Path
 from shlex import quote
 import subprocess
 
-from ..config import ConfigError, as_written, load, stage_hash, validate
+from ..config import ConfigError, as_written, load, stage_hash, test_jvm_tiers, validate
 from ..io import result_exists, read_csv, read_json
 from .config import merge
 
@@ -43,6 +43,11 @@ class Baseline:
         if (self.config['coverage'].get('universe') == 'production'
                 and read_json(self.path/'results/final-summary.json', {}).get('coverage_scope') != 'production'):
             raise ConfigError('Baseline must have completed its production coverage report')
+        # Segments before a regeneration copy the baseline's rows, so a policy
+        # measures its own under the JIT profile the baseline was measured under.
+        measured = read_json(self.path/'results/baseline-batches/0.json', {}).get('test_jvm_tiers', 'default')
+        if measured != test_jvm_tiers():
+            raise ConfigError(f'Baseline was measured with SURVIVAL_JVM_TEST_TIERS={measured}; run its policies with the same value')
         self.repo = Path(self.config['project']['repo']).expanduser().resolve()
         self.groups = self.options['groups']
         self.frozen = frozen_after_control(self.path, self.config)

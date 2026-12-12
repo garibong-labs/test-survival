@@ -126,16 +126,38 @@ them when those variables name a VM options file or `JDK_JAVA_OPTIONS` holds an 
 the same sources and options and writes the same class files, and records keyed
 before this change stay valid.
 
-The JVMs that run a batch's tests (`PerTestCoverage`, one for every few snapshot
-groups) start with `-XX:TieredStopAtLevel=1`. Each lives for seconds to a couple
-of minutes, and with the default tiers most of its CPU goes to the optimizing
-compiler. The first tier runs the same bytecode and JaCoCo records the same
-probes; the collector and all thread counts stay the JVM's own. A runner that
-configures the JIT through the three variables above, or keeps its options in a
-file, is left alone. Verdicts and covered lines do not depend on the tier, so
-records keyed before this change stay valid.
+`SURVIVAL_JVM_TEST_TIERS=first` starts the JVMs that run a survival batch's tests
+(`PerTestCoverage`, one for every few snapshot groups) with
+`-XX:TieredStopAtLevel=1`. Each of them lives for seconds to a couple of minutes,
+and with the default tiers most of its CPU goes to the optimizing compiler.
 
-The override never enters stage hashes, build fingerprints or the policy digest.
+```sh
+export SURVIVAL_JVM_TEST_TIERS=first
+survival run experiments/commit-survival
+survival policy run experiments/regen-policies
+```
+
+A test can observe the tiers of its JVM, so this is a measurement profile and not
+a tuning knob: batch rows are keyed by it and record it as `test_jvm_tiers`, and
+the worker's `jvm` entry records the options it launched with.
+
+- Unset, empty or `default`: no option is added and rows keep the key they have
+  always had. Any other value than `first` is rejected.
+- Changing the value of a started experiment measures it again from the anchor:
+  the rows of the other profile are neither resumed nor mixed in, and the control
+  stage runs again before survive. Generation, screening and builds are not
+  measured by these JVMs and are kept.
+- A policy experiment must run under its baseline's profile. Another value is
+  refused when the baseline is opened, and policy steps recorded under one
+  profile are refused under the other (`Policy inputs changed`).
+- A runner that configures the JIT through the three variables above, or keeps its
+  options in a file, is left alone: the profile is recorded, the option is not
+  added.
+
+The collector, heap and all thread counts stay as they are. Pool `policy-cover`
+launches, fallback test launchers and screening do not take the profile.
+
+The `SURVIVAL_JVM_JACOCO` override never enters stage hashes, build fingerprints or the policy digest.
 It does not affect compilation, fallback test launchers or legacy baseline coverage. Batch baseline launches use this override and
 record their logs under `work/baseline-batches/<index>/`.
 Policy survival instrumentation is restricted to packages from the saved scope;

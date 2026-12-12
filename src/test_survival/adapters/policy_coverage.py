@@ -204,8 +204,14 @@ def run(w, job):
             agent_options += ',includes='+(includes_pattern(names) or '__no_production__')
         else:
             agent_options += ',includes='+includes_pattern(job['scope_classes'])
+    # The host forwards the profile to survival batches only, and keys their records by it.
+    tiers = os.environ.get('SURVIVAL_JVM_TEST_TIERS') if job.get('survival') else None
+    tier_options = test_jvm() if tiers == 'first' else []
     jvm = dict(configured=w.JVM['jacoco'], effective=heap,
                environment={'SURVIVAL_JVM_JACOCO': override} if override else {})
+    if tiers:
+        jvm['environment']['SURVIVAL_JVM_TEST_TIERS'] = tiers
+        jvm['options'] = tier_options
     w.write_json(work/'coverage-jvm.json', dict(jvm=jvm, agent_options=agent_options))
     methods = rejected; universe = set(); runs = []; files = []; successful = []
     step = CANDIDATE_GROUPS_PER_JVM if job.get('candidate_suite') else MAX_SNAPSHOT_GROUPS
@@ -226,7 +232,7 @@ def run(w, job):
                                    '-javaagent:'+str(initializer_agent)]
         with test_data_runtime.runtime_slot(w.EXP/'work/runtime/slots') as cwd:
             staging = ['-Dsurvival.python='+sys.executable, '-Dsurvival.stage='+test_data_runtime.__file__]
-            run = w.execute(['java', '-Xmx'+heap, *test_jvm(), *staging, *scope_options, '-Dsurvival.memory='+str(memory),
+            run = w.execute(['java', '-Xmx'+heap, *tier_options, *staging, *scope_options, '-Dsurvival.memory='+str(memory),
                              f'-javaagent:{agent}={agent_options}', *initializer_options, '-cp', str(helper)+':'+helper_cp,
                              'PerTestCoverage', str(chunk_manifest)], cwd, chunk/'console.txt',
                             w.TIMEOUTS['test_class']*len(tests))

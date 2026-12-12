@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 
@@ -524,6 +525,23 @@ def canonical_hash(value):
 
 def range_fingerprint(config):
     return canonical_hash(as_written({k: config[k] for k in ('project', 'anchor', 'range')}, include_defaults=True))
+
+
+TEST_JVM_TIERS = ('default', 'first')
+
+
+def test_jvm_tiers(environment=None):
+    """The JIT profile of the JVMs that run survival batches, chosen at launch.
+
+    `SURVIVAL_JVM_TEST_TIERS=first` starts them on the first JIT tier. A test
+    can observe that, so the profile is part of every batch measurement's
+    identity: rows measured under one profile are never reused under another.
+    It is not an experiment setting, and no stage or generation hash sees it.
+    """
+    value = (os.environ if environment is None else environment).get('SURVIVAL_JVM_TEST_TIERS') or 'default'
+    if value not in TEST_JVM_TIERS:
+        raise ConfigError('SURVIVAL_JVM_TEST_TIERS: allowed values: '+', '.join(TEST_JVM_TIERS))
+    return value
 
 
 def runner_inputs(runner):
