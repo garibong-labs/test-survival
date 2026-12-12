@@ -414,6 +414,27 @@ def test_inventory_keeps_every_file_that_declares_a_test_class(tmp_path):
     assert test_source_files(w, tmp_path, tmp_path, tmp_path/'part') == {f.resolve() for f in files[:2]}
 
 
+def test_inventory_and_compile_helpers_start_as_short_lived_jvms(tmp_path):
+    """A batch starts one compile helper per generated file: none sizes itself for every core."""
+    from test_survival.adapters.snapshot_compile import HELPER_JVM, compile_snapshot
+    (tmp_path/'folder').mkdir(); (tmp_path/'folder/Test.java').write_text('class Test {}')
+    commands = []
+    def execute(command, cwd, log, timeout):
+        commands.append(command)
+        if 'SourceInventory' in command:
+            log.write_text('')
+        return dict(exit_code=0, log=str(log))
+    w = SimpleNamespace(HELPERS=tmp_path, JVM=dict(javac='256m'), TIMEOUTS=dict(compile=30), execute=execute)
+    compile_snapshot(w, tmp_path/'folder', [tmp_path/'folder/Test.java'], tmp_path/'part', 'cp', tmp_path,
+                     alone=True, helper_classes=tmp_path)
+    assert [next(a for a in c if a in ('SourceInventory', 'SnapshotCompiler')) for c in commands] == ['SourceInventory', 'SnapshotCompiler']
+    for command in commands:
+        helper = next(i for i, a in enumerate(command) if a in ('SourceInventory', 'SnapshotCompiler'))
+        # JVM options only: nothing after the helper's name, where javac reads its own options, changed.
+        assert command[:helper] == ['java', '-Xmx256m', *HELPER_JVM, '-cp', str(tmp_path)]
+        assert not set(HELPER_JVM) & set(command[helper:])
+
+
 @pytest.mark.parametrize('broken,expected', [(None, [['Helper.java', 'Other.java', 'Test.java']]),
                                              ('Test.java', [['Helper.java', 'Other.java', 'Test.java']]),
                                              ('Helper.java', [['Helper.java', 'Other.java', 'Test.java'], ['Other.java', 'Test.java']])])

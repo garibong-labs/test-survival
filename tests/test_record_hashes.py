@@ -36,6 +36,19 @@ def test_screening_records_survive_the_file_unit_change_and_measurements_do_not(
     assert not survival_provenance_matches(before, adapter.provenance())
 
 
+def test_helper_jvm_options_keep_every_record_key(tmp_path):
+    # snapshot_compile.py as main had it at 4bd93e4. Its helper JVMs then got
+    # startup options of their own: javac compiles the same sources with the
+    # same options, so records keyed by that revision stay valid as they are.
+    from pathlib import Path
+    import test_survival.adapters.snapshot_compile as module
+    config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
+    for production in (False, True):
+        reported = JavaMavenAdapter(tmp_path, config).provenance(production_coverage=production)['snapshot_compile.py']
+        assert reported == 'c9f95c28d99e5d097f9aa84e81527ce702c6a31f17664a8c309869d6c819452b'
+    assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != reported
+
+
 def test_operational_changes_reuse_build_run_and_method_coverage(tmp_path, monkeypatch):
     config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
     method = {'file': 'T.java', 'class': 'T', 'method': 'test', 'id': 'one'}

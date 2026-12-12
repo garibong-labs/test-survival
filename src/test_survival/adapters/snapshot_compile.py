@@ -7,6 +7,12 @@ import shutil
 
 
 STRATEGY = 'remove-error-files-v1'
+# The inventory and compile helpers are short-lived JVMs, and a batch measurement
+# starts one compile helper per generated file. The first JIT tier with one
+# compiler thread and the serial collector write the same class files with less
+# CPU and fewer background threads than the defaults, which size themselves for
+# every core of the host.
+HELPER_JVM = ('-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC')
 
 
 def test_source_files(w, root, folder, part, helper_classes=None):
@@ -14,7 +20,7 @@ def test_source_files(w, root, folder, part, helper_classes=None):
     part.mkdir(parents=True, exist_ok=True)
     inventory = part/'inventory.tsv'
     entry = ['-cp', str(helper_classes), 'SourceInventory'] if helper_classes else [str(w.HELPERS/'SourceInventory.java')]
-    parsed = w.execute(['java', '-Xmx'+w.JVM['javac'], *entry, str(root), 'auto'],
+    parsed = w.execute(['java', '-Xmx'+w.JVM['javac'], *HELPER_JVM, *entry, str(root), 'auto'],
                        folder, inventory, w.TIMEOUTS['compile'])
     # Syntax errors still produce partial inventory. Include every discovered test
     # and let the diagnostic compiler classify broken sources, rather than aborting.
@@ -83,7 +89,7 @@ def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full
         diagnostic_path = part/f'compile-{number}.errors.tsv'
         log = part/f'compile-{number}.txt'
         entry = ['-cp', str(helper_classes), 'SnapshotCompiler'] if helper_classes else [str(w.HELPERS/'SnapshotCompiler.java')]
-        command = ['java', '-Xmx'+w.JVM['javac'], *entry, str(args), str(diagnostic_path),
+        command = ['java', '-Xmx'+w.JVM['javac'], *HELPER_JVM, *entry, str(args), str(diagnostic_path),
                    '-Xmaxerrs', '2147483647', '-cp', cp, '-sourcepath', str(scratch), '-d', str(classes)]
         result = w.execute(command, folder, log, w.TIMEOUTS['compile'])
         errors = {}
