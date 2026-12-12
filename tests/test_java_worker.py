@@ -21,6 +21,51 @@ def test_launcher_names_parameterized_and_error_precedence(tmp_path):
     assert method_state({'class':'p.T','method':'works'},obs,{'timeout':True})[0]=='timeout'
 
 
+def test_unreadable_reports_fail_only_where_the_caller_asks(tmp_path):
+    from xml.etree.ElementTree import ParseError
+    (tmp_path/'TEST-junit-jupiter.xml').write_text('<testsuite><testcase classname="p.T" name="works()"/></testsuite>')
+    (tmp_path/'TEST-junit-vintage.xml').write_text('')
+    with pytest.raises(ParseError):
+        parse_reports(tmp_path)
+    unreadable=[]
+    obs=parse_reports(tmp_path,unreadable)
+    assert unreadable==['TEST-junit-vintage.xml'] and list(obs)==[('p.T','works')]
+    # A readable report of the same run is no verdict: the run as a whole left incomplete evidence.
+    assert method_state({'class':'p.T','method':'works'},obs,{'timeout':False,'unreadable_reports':unreadable})==('error','Launcher report unreadable: TEST-junit-vintage.xml')
+    assert method_state({'class':'p.T','method':'works'},obs,{'timeout':False})==('pass','')
+
+
+@pytest.mark.parametrize('screening', [True, False])
+def test_screening_judges_a_file_whose_run_left_empty_reports(tmp_path, monkeypatch, screening):
+    # A generated test that leaves a SecurityManager installed keeps the launcher
+    # from writing its reports: the files exist and are empty.
+    from xml.etree.ElementTree import ParseError
+    from test_survival.adapters import java_worker as worker
+    for name, value in dict(EXP=tmp_path, SHARED=tmp_path, JVM={'launcher': '1g'}, TIMEOUTS={'test_class': 120},
+                            FLAKY_RERUN=1, ENVIRONMENT_ERRORS={'patterns': []}).items():
+        monkeypatch.setattr(worker, name, value, raising=False)
+    monkeypatch.setattr(worker, 'selectors', lambda rows, *args: {r['id']: [r['class']+'#'+r['method']] for r in rows})
+    def execute(command, cwd, log, timeout):
+        for report in ('TEST-junit-jupiter.xml', 'TEST-junit-platform-suite.xml', 'TEST-junit-vintage.xml'):
+            (log.parent/report).write_text('')
+        log.write_text('Test run finished')
+        return dict(command=command, cwd=str(cwd), exit_code=1, timeout=False, seconds=.1, log=str(log.relative_to(tmp_path)))
+    monkeypatch.setattr(worker, 'execute', execute)
+    part = tmp_path/'work/test'; part.mkdir(parents=True)
+    members = [dict(id=name, file='generated/T.java', **{'class': 'T'}, method=name, kind='plain') for name in ('one', 'two')]
+    record = dict(file='generated/T.java', compile={'exit_code': 0}, runs=[], methods=[])
+    arguments = (members, 'classpath', tmp_path, part, tmp_path, None, record, 1, False, None)
+    if not screening:
+        with pytest.raises(ParseError):
+            worker.launch_file(*arguments)
+        return
+    result = worker.launch_file(*arguments, unreadable_reports_fail_methods=True)
+    reports = ['TEST-junit-jupiter.xml', 'TEST-junit-platform-suite.xml', 'TEST-junit-vintage.xml']
+    assert [run['unreadable_reports'] for run in result['runs']] == [reports]
+    assert [(m['method'], m['state'], m['message']) for m in result['methods']] == [
+        (name, 'error', 'Launcher report unreadable: '+', '.join(reports)) for name in ('one', 'two')]
+
+
 @pytest.mark.parametrize('classifier', ['', 'runtime'])
 @pytest.mark.parametrize('corrupt_cache', [False, True])
 def test_runner_setup_uses_qualified_plugin_and_retains_attempt_logs(tmp_path, monkeypatch, classifier, corrupt_cache, runner_jars_only):

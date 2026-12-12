@@ -102,10 +102,20 @@ def classpath(index):
     return folder,':'.join([str(folder/'target/classes'),*testjars,*project_jars(cache.read_text())])
 
 
-def parse_reports(folder):
+def parse_reports(folder,unreadable=None):
     observations=collections.defaultdict(list)
     for path in sorted(folder.glob('TEST-*.xml')):
-        for case in ET.parse(path).getroot().iter('testcase'):
+        try:
+            root=ET.parse(path).getroot()
+        except ET.ParseError:
+            # A test can keep the launcher from writing its reports, for example by
+            # leaving a SecurityManager installed. Only the screening of one
+            # generated file names such reports instead of failing; elsewhere an
+            # unreadable report stays a worker failure.
+            if unreadable is None:raise
+            unreadable.append(path.name)
+            continue
+        for case in root.iter('testcase'):
             output='\n'.join(n.text or '' for n in case.findall('system-out'))
             match=re.search(r'\[(?:method|test-template|test-factory):([^\]]+)\]',output)
             label=match.group(1) if match else case.get('name','')
@@ -123,6 +133,8 @@ def parse_reports(folder):
 
 def method_state(row,observations,run):
     if run['timeout']:return 'timeout','Class run exceeded 120 seconds'
+    # No method of the run can be judged from the reports that were written.
+    if run.get('unreadable_reports'):return 'error','Launcher report unreadable: '+', '.join(run['unreadable_reports'])
     found=observations.get((row['class'],row['method']),[])
     if not found:return 'absent','Method not reported by launcher'
     for state in ['error','fail','absent']:
@@ -170,7 +182,7 @@ def jacoco_version(classes):
     return '0.8.12'
 
 
-def run_file(index,group,filename,members,part,coverage_file=None,repetitions=1,retry=True,precompiled=None,environment_retry=None,compiler=None,alone=False):
+def run_file(index,group,filename,members,part,coverage_file=None,repetitions=1,retry=True,precompiled=None,environment_retry=None,compiler=None,alone=False,unreadable_reports_fail_methods=False):
     folder,cp=classpath(index)
     part.mkdir(parents=True,exist_ok=True)
     classes=part/'classes';classes.mkdir(exist_ok=True)
@@ -197,10 +209,10 @@ def run_file(index,group,filename,members,part,coverage_file=None,repetitions=1,
     with runtime_slot(EXP/'work/runtime/slots') as runtime_cwd:
         reset_runtime(resources, runtime_cwd)
         runtime = ':'.join([str(classes), cp, str(runtime_cwd/'src/test/resources'), str(runtime_cwd/'src/test/suite')])
-        return launch_file(members, runtime, runtime_cwd, part, folder, coverage_file, record, repetitions, retry, environment_retry)
+        return launch_file(members, runtime, runtime_cwd, part, folder, coverage_file, record, repetitions, retry, environment_retry, unreadable_reports_fail_methods)
 
 
-def launch_file(members, runtime, runtime_cwd, part, folder, coverage_file, record, repetitions, retry, environment_retry):
+def launch_file(members, runtime, runtime_cwd, part, folder, coverage_file, record, repetitions, retry, environment_retry, unreadable_reports_fail_methods=False):
     selection=selectors(members,runtime,part,runtime_cwd)
     base=['java','-Xmx'+JVM['launcher'],'-XX:+UseSerialGC']
     if coverage_file:base+=[f'-javaagent:{SHARED}/work/libs/org.jacoco.agent-{jacoco_version(folder/"target/classes")}-runtime.jar=destfile={coverage_file},append=true']
@@ -214,7 +226,12 @@ def launch_file(members, runtime, runtime_cwd, part, folder, coverage_file, reco
             return dict(command=[],cwd=str(runtime_cwd),timeout=False,exit_code=2,seconds=0,log='',selection='no compiled selector'),{}
         run=execute([*base,*args,'--reports-dir',str(reports)],runtime_cwd,reports/'console.txt',TIMEOUTS['test_class'])
         record['runs'].append(run)
-        return run,parse_reports(reports)
+        if not unreadable_reports_fail_methods:
+            return run,parse_reports(reports)
+        unreadable=[]
+        observations=parse_reports(reports,unreadable)
+        if unreadable:run['unreadable_reports']=unreadable
+        return run,observations
     runs=[launch(members,'run'+str(i)) for i in range(1,repetitions+1)]
     for row in members:
         states=[method_state(row,obs,run) for run,obs in runs]
@@ -357,7 +374,7 @@ def screen_file(job):
             if parts[0]=='M' and parts[3]:
                 _,cls,method,kind,eligible,signature,display,lineno,body_hash=parts
                 members.append(dict(file=job['file'],**{'class':cls},method=method,kind=kind,id='|'.join([job['file'],cls,method]),body_hash=body_hash,round=job['round'],technique=job['technique']))
-        result=run_file(0,job['group'],job['file'],members,work/'test',repetitions=job['repeats'],retry=False)
+        result=run_file(0,job['group'],job['file'],members,work/'test',repetitions=job['repeats'],retry=False,unreadable_reports_fail_methods=True)
     else:
         result=dict(file=job['file'],methods=[],compile=None,runs=[])
     result['parse']=parse

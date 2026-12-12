@@ -199,6 +199,12 @@ _FROZEN_TREE_EQUIVALENT = {
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':
         '6d79a1f3858e6c19dcab5c853a31b0f26a191d7bb465536e1b5b53d114555167',
+    # java_worker.py judging every method of a screened generated file an error
+    # when its run left an unreadable launcher report, where the worker failed
+    # before. A run with readable reports is judged and recorded as before, and
+    # an unreadable report outside screening still fails the worker.
+    'a0dac4d48fcb75d91947d000eb60938242224aec567c7ba1f0a67e608c1d16e6':
+        '96433cbd857e790347e819fc482296a44002652bebb313f0a07f73a68d658fdc',
     # policy_coverage.py
     'd0ea96ea361a4aee3106accf894b4f3fad4c946da89dc48efb63d2380f12ab02':
         '106ae3ffefc7036e663e346fde23bf0f0a9186615dc6658bba988ac07ffe94c7',
