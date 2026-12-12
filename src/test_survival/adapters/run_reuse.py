@@ -187,8 +187,14 @@ _FROZEN_TREE_EQUIVALENT = {
     # runner's environment configures either. Only the helper JVM's own startup
     # options changed: javac gets the same sources and options and writes the
     # same class files and diagnostics.
-    'adf0e862065699592b0bb6026d34b31ac7a8a6bb024d2f28a2ba96c598861148':
+    'cd4b44110dc2d7557ce75b82f1e557a4366a0fd48672c80c788110b3d7ef1888':
         'c9f95c28d99e5d097f9aa84e81527ce702c6a31f17664a8c309869d6c819452b',
+    # policy_coverage.py starting each batch test JVM on the first JIT tier unless
+    # the runner's environment configures the JIT. The JVM runs the same classes
+    # under the same agent, collector and heap: only how hot bytecode is compiled
+    # changed, which neither a verdict nor a covered line depends on.
+    '85221307b6491889a359a7107ce8c6cc7165eeb77c38eac34af47edc6ea83408':
+        'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':
         '6d79a1f3858e6c19dcab5c853a31b0f26a191d7bb465536e1b5b53d114555167',

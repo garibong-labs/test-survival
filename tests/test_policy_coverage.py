@@ -27,6 +27,9 @@ def test_includes_pattern(classes, expected):
 @pytest.mark.parametrize('failure', [None, 'exit', 'timeout'])
 @pytest.mark.parametrize('override', [None, '2g', '3g'])
 def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkeypatch, failure, override):
+    from test_survival.adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS
+    for name in EXTERNAL_JVM_OPTIONS:
+        monkeypatch.delenv(name, raising=False)
     if override:
         monkeypatch.setenv('SURVIVAL_JVM_JACOCO', override)
     else:
@@ -65,6 +68,8 @@ def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkey
     assert [len(rows) for _, rows, _ in calls] == [8, 8, 2]
     assert [timeout for _, _, timeout in calls] == [80, 80, 20]
     assert all('-Xmx'+(override or '1g') in command for command, _, _ in calls)
+    # JVM options stand before the agent and the class path: nothing the helper reads changed.
+    assert all(command[:3] == ['java', '-Xmx'+(override or '1g'), '-XX:TieredStopAtLevel=1'] for command, _, _ in calls)
     assert {next(a for a in command if a.startswith('-javaagent:')) for command, _, _ in calls} == {
         f'-javaagent:{tmp_path}/work/libs/org.jacoco.agent-0.8.14-runtime.jar=output=none,dumponexit=false,includes=p.*'}
     assert result['coverage_status'] == ('missing' if failure else 'complete')
@@ -467,6 +472,28 @@ def test_inventory_and_compile_helpers_start_as_short_lived_jvms(tmp_path, monke
 def test_helper_jvm_options_leave_the_runners_own_choices(environment, expected):
     from test_survival.adapters.snapshot_compile import helper_jvm
     assert helper_jvm(environment) == expected
+
+
+@pytest.mark.parametrize('environment,expected', [
+    ({}, ['-XX:TieredStopAtLevel=1']),
+    # The collector and the thread counts of a test JVM are never the tool's choice.
+    ({'JAVA_TOOL_OPTIONS': '-XX:+UseG1GC -XX:ParallelGCThreads=4', '_JAVA_OPTIONS': '-Dfile.encoding=UTF-8'}, ['-XX:TieredStopAtLevel=1']),
+    ({'JDK_JAVA_OPTIONS': '--add-opens java.base/java.lang=ALL-UNNAMED'}, ['-XX:TieredStopAtLevel=1']),
+    # A runner that configures the JIT keeps its tiers.
+    ({'_JAVA_OPTIONS': '-XX:TieredStopAtLevel=4'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-XX:-TieredCompilation'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-XX:-"Tiered"Compilation'}, []),
+    ({'JDK_JAVA_OPTIONS': '-XX:CICompilerCount=3'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-Xint'}, []),
+    ({'_JAVA_OPTIONS': '-Xcomp'}, []),
+    # Options kept in a file are not visible here.
+    ({'JDK_JAVA_OPTIONS': '"@/runner dir/java.args"'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-XX:VMOptionsFile=/runner/vm.options'}, []),
+    ({'_JAVA_OPTIONS': '-XX:Flags=/runner/.hotspotrc'}, []),
+])
+def test_test_jvm_option_leaves_the_runners_own_jit_settings(environment, expected):
+    from test_survival.adapters.snapshot_compile import test_jvm
+    assert test_jvm(environment) == expected
 
 
 @pytest.mark.parametrize('broken,expected', [(None, [['Helper.java', 'Other.java', 'Test.java']]),

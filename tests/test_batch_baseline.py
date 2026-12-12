@@ -684,7 +684,7 @@ def test_snapshot_compiler_drains_late_diagnostics(java_environment):
 
 @pytest.mark.java_integration
 def test_snapshot_helpers_start_beside_the_runners_jvm_options(java_environment, tmp_path):
-    """A runner may give every JVM a collector or JIT settings of its own; the helpers start either way."""
+    """A runner may give every JVM a collector or JIT settings of its own; the helpers and test JVMs start either way."""
     from pathlib import Path
 
     image, _ = java_environment
@@ -693,9 +693,9 @@ def test_snapshot_helpers_start_beside_the_runners_jvm_options(java_environment,
 import os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, '/package')
-from adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS, helper_jvm
+from adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS, helper_jvm, test_jvm
 subprocess.run(['javac', '-d', '/tmp/helpers', '/helpers/SnapshotCompiler.java', '/helpers/SourceInventory.java'], check=True)
-source = Path('/tmp/src/T.java'); source.parent.mkdir(); source.write_text('class T { int one() { return 1; } }\n')
+source = Path('/tmp/src/T.java'); source.parent.mkdir(); source.write_text('class T { int one() { return 1; } public static void main(String[] a) { System.out.println(new T().one()); } }\n')
 Path('/tmp/args').write_text(str(source)+'\n')
 Path('/tmp/runner.args').write_text('-XX:+UseG1GC\n-XX:TieredStopAtLevel=4\n')
 Path('/tmp/vm.options').write_text('-XX:+UseParallelGC\n')
@@ -716,6 +716,9 @@ for number, case in enumerate(cases):
     listed = subprocess.run(['java', '-Xmx256m', *helper_jvm(), '-cp', '/tmp/helpers', 'SourceInventory', '/tmp/src', 'auto'],
                             capture_output=True)
     assert compiled.returncode == 0 and listed.returncode == 0, (case, helper_jvm(), listed.stderr)
+    # A batch's test JVMs take their own option; here one runs the class just compiled.
+    ran = subprocess.run(['java', '-Xmx256m', *test_jvm(), '-cp', str(out), 'T'], capture_output=True)
+    assert ran.returncode == 0 and ran.stdout == b'1\n', (case, test_jvm(), ran.stderr)
     classes.append(((out/'T.class').read_bytes(), listed.stdout))
 assert all(entry == classes[0] for entry in classes)
 print('started', len(classes))

@@ -8,7 +8,7 @@ from threading import Lock
 import shutil
 from zipfile import ZipFile
 
-from .snapshot_compile import compile_snapshot, filtered_roots, test_source_files
+from .snapshot_compile import compile_snapshot, filtered_roots, test_jvm, test_source_files
 from .dependencies import RECORD_VERSION
 from . import test_data_runtime
 import sys
@@ -226,7 +226,7 @@ def run(w, job):
                                    '-javaagent:'+str(initializer_agent)]
         with test_data_runtime.runtime_slot(w.EXP/'work/runtime/slots') as cwd:
             staging = ['-Dsurvival.python='+sys.executable, '-Dsurvival.stage='+test_data_runtime.__file__]
-            run = w.execute(['java', '-Xmx'+heap, *staging, *scope_options, '-Dsurvival.memory='+str(memory),
+            run = w.execute(['java', '-Xmx'+heap, *test_jvm(), *staging, *scope_options, '-Dsurvival.memory='+str(memory),
                              f'-javaagent:{agent}={agent_options}', *initializer_options, '-cp', str(helper)+':'+helper_cp,
                              'PerTestCoverage', str(chunk_manifest)], cwd, chunk/'console.txt',
                             w.TIMEOUTS['test_class']*len(tests))

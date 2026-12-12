@@ -126,6 +126,15 @@ them when those variables name a VM options file or `JDK_JAVA_OPTIONS` holds an 
 the same sources and options and writes the same class files, and records keyed
 before this change stay valid.
 
+The JVMs that run a batch's tests (`PerTestCoverage`, one for every few snapshot
+groups) start with `-XX:TieredStopAtLevel=1`. Each lives for seconds to a couple
+of minutes, and with the default tiers most of its CPU goes to the optimizing
+compiler. The first tier runs the same bytecode and JaCoCo records the same
+probes; the collector and all thread counts stay the JVM's own. A runner that
+configures the JIT through the three variables above, or keeps its options in a
+file, is left alone. Verdicts and covered lines do not depend on the tier, so
+records keyed before this change stay valid.
+
 The override never enters stage hashes, build fingerprints or the policy digest.
 It does not affect compilation, fallback test launchers or legacy baseline coverage. Batch baseline launches use this override and
 record their logs under `work/baseline-batches/<index>/`.

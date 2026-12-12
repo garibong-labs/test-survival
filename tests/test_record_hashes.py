@@ -49,6 +49,19 @@ def test_helper_jvm_options_keep_every_record_key(tmp_path):
     assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != reported
 
 
+def test_first_tier_test_jvms_keep_every_record_key(tmp_path):
+    # policy_coverage.py as main had it at 3728cb1. Its test JVMs then started
+    # on the first JIT tier: they run the same classes under the same agent, so
+    # verdicts and covered lines, and the records keyed by them, stay valid.
+    from pathlib import Path
+    import test_survival.adapters.policy_coverage as module
+    config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
+    for production in (False, True):
+        reported = JavaMavenAdapter(tmp_path, config).provenance(production_coverage=production)['policy_coverage.py']
+        assert reported == 'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0'
+    assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != reported
+
+
 def test_operational_changes_reuse_build_run_and_method_coverage(tmp_path, monkeypatch):
     config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
     method = {'file': 'T.java', 'class': 'T', 'method': 'test', 'id': 'one'}
