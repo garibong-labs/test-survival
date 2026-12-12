@@ -20,6 +20,7 @@ FIXTURES = {
     'test_mockito_internal_and_batch_classpaths[assertj]',
     'test_mockito_internal_and_batch_classpaths[project-mockito]',
     'test_snapshot_compiler_drains_late_diagnostics',
+    'test_snapshot_helpers_start_beside_the_runners_jvm_options',
     'test_candidate_coverage_preserves_isolated_setup_and_initializer_lines',
     'test_real_iterative_compilation_and_dependency_graph',
     'test_broad_runtime_hits_parallel_chunks_and_memory',

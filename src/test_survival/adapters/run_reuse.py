@@ -183,10 +183,11 @@ _FROZEN_TREE_EQUIVALENT = {
     '21302757a9bddb9d5180dc77d446ac82f7386283f1d113fbbe9212e5179a1e20':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
     # snapshot_compile.py starting its inventory and compile helpers on the first
-    # JIT tier, with one compiler thread and the serial collector. Only the helper JVM's own startup
+    # JIT tier, with one compiler thread and the serial collector, unless the
+    # runner's environment configures either. Only the helper JVM's own startup
     # options changed: javac gets the same sources and options and writes the
     # same class files and diagnostics.
-    '161e24b3a8e2ef7659ae0dc77344b00171c6508c5f3ea07917ea2034f0cfcc9a':
+    '56ec9da8f0072c5ec6f03fd77db04858621c7c392fad2739e91ff000e042c1f2':
         'c9f95c28d99e5d097f9aa84e81527ce702c6a31f17664a8c309869d6c819452b',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':

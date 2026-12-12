@@ -680,3 +680,43 @@ def test_snapshot_compiler_drains_late_diagnostics(java_environment):
     ], capture_output=True, check=True)
     assert result.stderr == b'first\nwarning\nlast\n'
     assert result.stdout == b'\tZmlyc3Q=\n\tbGFzdA==\n'
+
+
+@pytest.mark.java_integration
+def test_snapshot_helpers_start_beside_the_runners_jvm_options(java_environment, tmp_path):
+    """A runner may give every JVM a collector or JIT settings of its own; the helpers start either way."""
+    from pathlib import Path
+
+    image, _ = java_environment
+    root = Path(__file__).resolve().parents[1]
+    script = r"""
+import os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, '/package')
+from adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS, helper_jvm
+subprocess.run(['javac', '-d', '/tmp/helpers', '/helpers/SnapshotCompiler.java', '/helpers/SourceInventory.java'], check=True)
+source = Path('/tmp/src/T.java'); source.parent.mkdir(); source.write_text('class T { int one() { return 1; } }\n')
+Path('/tmp/args').write_text(str(source)+'\n')
+cases = [{}, {'JAVA_TOOL_OPTIONS': '-XX:+UseG1GC'}, {'_JAVA_OPTIONS': '-XX:+UseParallelGC'},
+         {'JDK_JAVA_OPTIONS': '-XX:+UseG1GC -XX:TieredStopAtLevel=4'}, {'_JAVA_OPTIONS': '-XX:-TieredCompilation'}]
+classes = []
+for number, case in enumerate(cases):
+    for name in EXTERNAL_JVM_OPTIONS:
+        os.environ.pop(name, None)
+    os.environ.update(case)
+    out = Path(f'/tmp/out/{number}')
+    compiled = subprocess.run(['java', '-Xmx256m', *helper_jvm(), '-cp', '/tmp/helpers', 'SnapshotCompiler', '/tmp/args',
+                               f'/tmp/errors-{number}.tsv', '-cp', '/tmp', '-sourcepath', '/tmp/src', '-d', str(out)])
+    listed = subprocess.run(['java', '-Xmx256m', *helper_jvm(), '-cp', '/tmp/helpers', 'SourceInventory', '/tmp/src', 'auto'],
+                            capture_output=True)
+    assert compiled.returncode == 0 and listed.returncode == 0, (case, helper_jvm(), listed.stderr)
+    classes.append(((out/'T.class').read_bytes(), listed.stdout))
+assert all(entry == classes[0] for entry in classes)
+print('started', len(classes))
+"""
+    result = subprocess.run(['docker', 'run', '--rm', '--network', 'none',
+                             '-v', f'{root}/src/test_survival:/package:ro',
+                             '-v', f'{root}/src/test_survival/adapters/java:/helpers:ro',
+                             image, 'python3', '-c', script], capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == 'started 5'

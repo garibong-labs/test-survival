@@ -3,16 +3,34 @@ import base64
 from collections import defaultdict
 import os
 from pathlib import Path
+import re
 import shutil
 
 
 STRATEGY = 'remove-error-files-v1'
-# The inventory and compile helpers are short-lived JVMs, and a batch measurement
-# starts one compile helper per generated file. The first JIT tier with one
-# compiler thread and the serial collector write the same class files with less
-# CPU and fewer background threads than the defaults, which size themselves for
-# every core of the host.
-HELPER_JVM = ('-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC')
+# Variables through which a runner image, Compose file or env file hands every JVM its options.
+EXTERNAL_JVM_OPTIONS = ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')
+
+
+def helper_jvm(environment=None):
+    """Start-up options for the inventory and compile helpers.
+
+    They are short-lived JVMs, and a batch measurement starts one compile
+    helper per generated file. The first JIT tier with one compiler thread and
+    the serial collector write the same class files with less CPU and fewer
+    background threads than the defaults, which size themselves for every core
+    of the host. A runner that selects a collector or configures the JIT itself
+    keeps its choice: a second collector stops a JVM before main, and a
+    compiler count has to fit the tiers the runner asked for.
+    """
+    environment = os.environ if environment is None else environment
+    external = ' '.join(environment.get(name) or '' for name in EXTERNAL_JVM_OPTIONS)
+    options = []
+    if not re.search(r'-XX:[+-]?(TieredCompilation|TieredStopAtLevel|CICompilerCount)\b|-Xint\b|-Xcomp\b', external):
+        options += ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']
+    if not re.search(r'-XX:[+-]Use\w*GC\b', external):
+        options.append('-XX:+UseSerialGC')
+    return options
 
 
 def test_source_files(w, root, folder, part, helper_classes=None):
@@ -20,7 +38,7 @@ def test_source_files(w, root, folder, part, helper_classes=None):
     part.mkdir(parents=True, exist_ok=True)
     inventory = part/'inventory.tsv'
     entry = ['-cp', str(helper_classes), 'SourceInventory'] if helper_classes else [str(w.HELPERS/'SourceInventory.java')]
-    parsed = w.execute(['java', '-Xmx'+w.JVM['javac'], *HELPER_JVM, *entry, str(root), 'auto'],
+    parsed = w.execute(['java', '-Xmx'+w.JVM['javac'], *helper_jvm(), *entry, str(root), 'auto'],
                        folder, inventory, w.TIMEOUTS['compile'])
     # Syntax errors still produce partial inventory. Include every discovered test
     # and let the diagnostic compiler classify broken sources, rather than aborting.
@@ -89,7 +107,7 @@ def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full
         diagnostic_path = part/f'compile-{number}.errors.tsv'
         log = part/f'compile-{number}.txt'
         entry = ['-cp', str(helper_classes), 'SnapshotCompiler'] if helper_classes else [str(w.HELPERS/'SnapshotCompiler.java')]
-        command = ['java', '-Xmx'+w.JVM['javac'], *HELPER_JVM, *entry, str(args), str(diagnostic_path),
+        command = ['java', '-Xmx'+w.JVM['javac'], *helper_jvm(), *entry, str(args), str(diagnostic_path),
                    '-Xmaxerrs', '2147483647', '-cp', cp, '-sourcepath', str(scratch), '-d', str(classes)]
         result = w.execute(command, folder, log, w.TIMEOUTS['compile'])
         errors = {}

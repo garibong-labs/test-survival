@@ -118,7 +118,9 @@ The source-inventory and compile helpers of a batch are short-lived JVMs, and a
 batch starts one compile helper for every generated file it compiles alone. They
 run with `-XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -XX:+UseSerialGC`, so a helper does not start
 compiler and collector threads for every core of the host. `runner.jvm.javac`
-still sets their heap. The options belong to the helper JVM only: javac receives
+still sets their heap. A runner that selects a collector or configures the JIT
+through `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or `JDK_JAVA_OPTIONS` keeps its own
+choice: the helpers then leave out their collector or JIT options. The options belong to the helper JVM only: javac receives
 the same sources and options and writes the same class files, and records keyed
 before this change stay valid.
 
