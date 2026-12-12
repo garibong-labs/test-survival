@@ -114,6 +114,18 @@ effective heap and environment override. Each chunk's command, manifest and log
 are recorded in the batch result's `runs` list, with logs under
 `work/policy-survive/<index>/chunks/<chunk>/console.txt`.
 
+The source-inventory and compile helpers of a batch are short-lived JVMs, and a
+batch starts one compile helper for every generated file it compiles alone. They
+run with `-XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -XX:+UseSerialGC`, so a helper does not start
+compiler and collector threads for every core of the host. `runner.jvm.javac`
+still sets their heap. A runner that selects a collector or configures the JIT
+through `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or `JDK_JAVA_OPTIONS` keeps its own
+choice: the helpers then leave out their collector or JIT options, and all of
+them when those variables name a VM options file or `JDK_JAVA_OPTIONS` holds an `@`
+(a launcher argument file). The options belong to the helper JVM only: javac receives
+the same sources and options and writes the same class files, and records keyed
+before this change stay valid.
+
 The override never enters stage hashes, build fingerprints or the policy digest.
 It does not affect compilation, fallback test launchers or legacy baseline coverage. Batch baseline launches use this override and
 record their logs under `work/baseline-batches/<index>/`.

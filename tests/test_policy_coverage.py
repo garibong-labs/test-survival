@@ -414,6 +414,61 @@ def test_inventory_keeps_every_file_that_declares_a_test_class(tmp_path):
     assert test_source_files(w, tmp_path, tmp_path, tmp_path/'part') == {f.resolve() for f in files[:2]}
 
 
+def test_inventory_and_compile_helpers_start_as_short_lived_jvms(tmp_path, monkeypatch):
+    """A batch starts one compile helper per generated file: none sizes itself for every core."""
+    from test_survival.adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS, compile_snapshot
+    for name in EXTERNAL_JVM_OPTIONS:
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path/'folder').mkdir(); (tmp_path/'folder/Test.java').write_text('class Test {}')
+    commands = []
+    def execute(command, cwd, log, timeout):
+        commands.append(command)
+        if 'SourceInventory' in command:
+            log.write_text('')
+        return dict(exit_code=0, log=str(log))
+    w = SimpleNamespace(HELPERS=tmp_path, JVM=dict(javac='256m'), TIMEOUTS=dict(compile=30), execute=execute)
+    compile_snapshot(w, tmp_path/'folder', [tmp_path/'folder/Test.java'], tmp_path/'part', 'cp', tmp_path,
+                     alone=True, helper_classes=tmp_path)
+    assert [next(a for a in c if a in ('SourceInventory', 'SnapshotCompiler')) for c in commands] == ['SourceInventory', 'SnapshotCompiler']
+    options = ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']
+    for command in commands:
+        helper = next(i for i, a in enumerate(command) if a in ('SourceInventory', 'SnapshotCompiler'))
+        # JVM options only: nothing after the helper's name, where javac reads its own options, changed.
+        assert command[:helper] == ['java', '-Xmx256m', *options, '-cp', str(tmp_path)]
+        assert not set(options) & set(command[helper:])
+
+
+@pytest.mark.parametrize('environment,expected', [
+    ({}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']),
+    ({'JAVA_TOOL_OPTIONS': '', '_JAVA_OPTIONS': '-Dfile.encoding=UTF-8 -XX:+UseCompressedOops -XX:+UseGCOverheadLimit'},
+     ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']),
+    # A second collector stops the JVM before main ("Multiple garbage collectors selected").
+    ({'JAVA_TOOL_OPTIONS': '-XX:+UseG1GC'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']),
+    ({'_JAVA_OPTIONS': '-Xss2m -XX:+UseParallelGC'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']),
+    ({'JDK_JAVA_OPTIONS': '-XX:-UseSerialGC -XX:+UseZGC'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']),
+    # One compiler thread does not fit the tiers a runner asks for itself.
+    ({'_JAVA_OPTIONS': '-XX:TieredStopAtLevel=4'}, ['-XX:+UseSerialGC']),
+    ({'JAVA_TOOL_OPTIONS': '-XX:-TieredCompilation'}, ['-XX:+UseSerialGC']),
+    ({'JDK_JAVA_OPTIONS': '-XX:CICompilerCount=3'}, ['-XX:+UseSerialGC']),
+    ({'JAVA_TOOL_OPTIONS': '-Xint', '_JAVA_OPTIONS': '-XX:+UseShenandoahGC'}, []),
+    # Options kept in a file are not visible here: the runner's options stand alone.
+    ({'JDK_JAVA_OPTIONS': '@/runner/java.args'}, []),
+    ({'JDK_JAVA_OPTIONS': '-Dfile.encoding=UTF-8 @/runner/java.args'}, []),
+    ({'JDK_JAVA_OPTIONS': '"@/runner dir/java.args"'}, []),
+    ({'JDK_JAVA_OPTIONS': "--add-opens java.base/java.lang=ALL-UNNAMED '@/runner dir/java.args'"}, []),
+    ({'JDK_JAVA_OPTIONS': '-Dcontact=team@example.org'}, []),
+    ({'JDK_JAVA_OPTIONS': '--add-opens java.base/java.lang=ALL-UNNAMED'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']),
+    ({'JAVA_TOOL_OPTIONS': '-XX:+Use"G1"GC'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']),
+    ({'_JAVA_OPTIONS': '"-XX:VMOptionsFile=/runner dir/vm.options"'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-XX:VMOptionsFile=/runner/vm.options'}, []),
+    ({'_JAVA_OPTIONS': '-XX:Flags=/runner/.hotspotrc'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-Dcontact=team@example.org'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']),
+])
+def test_helper_jvm_options_leave_the_runners_own_choices(environment, expected):
+    from test_survival.adapters.snapshot_compile import helper_jvm
+    assert helper_jvm(environment) == expected
+
+
 @pytest.mark.parametrize('broken,expected', [(None, [['Helper.java', 'Other.java', 'Test.java']]),
                                              ('Test.java', [['Helper.java', 'Other.java', 'Test.java']]),
                                              ('Helper.java', [['Helper.java', 'Other.java', 'Test.java'], ['Other.java', 'Test.java']])])
