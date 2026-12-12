@@ -1,5 +1,6 @@
 """Compile frozen snapshots, removing only sources with javac error diagnostics."""
 import base64
+from collections import defaultdict
 import os
 from pathlib import Path
 import shutil
@@ -17,16 +18,18 @@ def test_source_files(w, root, folder, part, helper_classes=None):
                        folder, inventory, w.TIMEOUTS['compile'])
     # Syntax errors still produce partial inventory. Include every discovered test
     # and let the diagnostic compiler classify broken sources, rather than aborting.
-    classes = {}; tests = set()
+    # Two generated files of one folder can declare the same class name. Each
+    # of them is a test file: neither may pass for a helper of the other.
+    classes = defaultdict(set); tests = set()
     for line in inventory.read_text().splitlines():
         fields = line.split('\t')
         if fields[0] == 'C' and len(fields) == 6:
-            classes[fields[1]] = Path(fields[5]).resolve()
+            classes[fields[1]].add(Path(fields[5]).resolve())
         elif fields[0] == 'M' and len(fields) > 3 and fields[3]:
             tests.add(fields[1])
     if parsed.get('timeout') or parsed['exit_code'] and not classes:
         raise RuntimeError('Cannot inventory snapshot: '+str(inventory))
-    return {classes[c] for c in tests if c in classes}
+    return {path for c in tests for path in classes.get(c, ())}
 
 
 def link_or_copy(source, target):
@@ -37,7 +40,7 @@ def link_or_copy(source, target):
         shutil.copy2(source, target)
 
 
-def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full_suite=False, whole=None, selected_only=False, alone=False, tests=None, helper_classes=None):
+def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full_suite=False, whole=None, selected_only=False, alone=False, tests=None, sources=None, helper_classes=None):
     """One retry sequence per root. Failed outputs are never supplied to a JVM.
 
     selected_only retains non-test helpers, and javac may discover referenced
@@ -48,17 +51,19 @@ def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full
     without the other test files, as screening compiled it, into classes of its
     own. A declaration in another test file of the folder (a stand-in for a
     production class, a duplicate helper) then cannot change this file's
-    compilation or the classes its tests load. tests is the folder's
-    test-file inventory, when the caller has listed it already.
+    compilation or the classes its tests load. The folder itself is the
+    sourcepath, read only: a scratch copy is made only when a retry has to
+    remove a source. tests and sources are the folder's test-file inventory
+    and source listing, when the caller has them already.
     """
     if whole is not None:
         return whole
     root = root.resolve()
     part.mkdir(parents=True, exist_ok=True)
-    scratch = part/'sources'
-    # Every file compiled alone has a scratch tree of its own: link, do not copy.
-    shutil.copytree(root, scratch, copy_function=link_or_copy if alone else shutil.copy2)
-    all_sources = sorted(root.rglob('*.java'))
+    scratch = root if alone else part/'sources'
+    if not alone:
+        shutil.copytree(root, scratch)
+    all_sources = sorted(root.rglob('*.java')) if sources is None else sources
     chosen = set(all_sources)
     if alone or selected_only:
         if tests is None:
@@ -97,8 +102,16 @@ def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full
             raise RuntimeError('Snapshot compilation failed without removable source errors; see '+str(log))
         for source, messages in errors.items():
             removed[str(source.relative_to(root))] = messages
-            (scratch/source.relative_to(root)).unlink()
             chosen.discard(source)
+        if alone and not picked <= chosen:
+            # The file itself failed. Its helpers alone are not its compilation.
+            chosen = set()
+            break
+        if scratch == root:
+            scratch = part/'sources'
+            shutil.copytree(root, scratch, copy_function=link_or_copy)
+        for source in errors:
+            (scratch/source.relative_to(root)).unlink()
     if not chosen:
         classes.mkdir(exist_ok=True)
     last = attempts[-1] if attempts else dict(exit_code=0, log='', seconds=0)

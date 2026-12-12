@@ -298,7 +298,10 @@ def test_root_phase_bounds_order_and_dependency_errors(tmp_path):
         result = read_json(tmp_path/job['output'])
         assert peak == {'compile':workers, 'listing':workers}
         assert listed == dict.fromkeys(range(1, 12), 1)
-        assert [Path(row['compiled_source_root']).parent.name for row in result['compile']] == list(map(str, range(12)))*2
+        assert [Path(row['log']).parent.name for row in result['compile']] == list(map(str, range(12)))*2
+        # A file compiled alone reads its folder in place: no scratch copy without a retry.
+        assert all(row['compiled_source_root'] == row['source_root'] for row in result['compile'])
+        assert not list((tmp_path/'work/coverage/snapshots').glob('*/sources'))
         assert [row['sources'] for row in result['compile']] == [[f'Test{i}.java'] for i in reversed(range(12))]*2
         for method in result['methods']:
             record = method['dependency_record']
@@ -397,3 +400,50 @@ def test_generated_files_compile_alone_and_the_developer_tree_together(tmp_path)
     assert sorted(listed) == ['0', '1', 'production']
     assert {t['class']: t['state'] for t in read_json(tmp_path/'result.json')['methods']} == dict.fromkeys(
         ('DevFirst', 'DevSecond', 'GeneratedFirst', 'GeneratedSecond'), 'pass')
+
+
+def test_inventory_keeps_every_file_that_declares_a_test_class(tmp_path):
+    """Two generated files of one folder may declare the same class name."""
+    from test_survival.adapters.snapshot_compile import test_source_files
+    files = [tmp_path/name for name in ('One.java', 'Two.java', 'Helper.java')]
+    def execute(command, cwd, log, timeout):
+        log.write_text(''.join(f'C\t{cls}\tclass\ttrue\t{cls}\t{path}\n' for cls, path in zip(('p.Twin', 'p.Twin', 'p.Helper'), files))
+                       +'M\tp.Twin\tworks\tplain\n')
+        return dict(exit_code=0)
+    w = SimpleNamespace(HELPERS=tmp_path, JVM=dict(javac='256m'), TIMEOUTS=dict(compile=30), execute=execute)
+    assert test_source_files(w, tmp_path, tmp_path, tmp_path/'part') == {f.resolve() for f in files[:2]}
+
+
+@pytest.mark.parametrize('broken,expected', [(None, [['Helper.java', 'Other.java', 'Test.java']]),
+                                             ('Test.java', [['Helper.java', 'Other.java', 'Test.java']]),
+                                             ('Helper.java', [['Helper.java', 'Other.java', 'Test.java'], ['Other.java', 'Test.java']])])
+def test_file_compiled_alone_copies_its_folder_only_to_retry(tmp_path, broken, expected):
+    import base64
+    from test_survival.adapters.snapshot_compile import compile_snapshot
+    root = tmp_path/'folder'; root.mkdir()
+    for name in ('Test.java', 'Neighbour.java', 'Helper.java', 'Other.java'):
+        (root/name).write_text('class X {}')
+    attempts = []
+    def execute(command, cwd, log, timeout):
+        n = command.index('SnapshotCompiler')
+        listed = [Path(line) for line in Path(command[n+1]).read_text().splitlines()]
+        sourcepath = Path(command[command.index('-sourcepath')+1])
+        attempts.append((sorted(p.name for p in listed), sourcepath, sorted(p.name for p in sourcepath.glob('*.java'))))
+        failed = [p for p in listed if p.name == broken]
+        Path(command[n+2]).write_text('\n'.join('\t'.join(base64.b64encode(v.encode()).decode() for v in (str(p), 'fixture error')) for p in failed))
+        return dict(exit_code=int(bool(failed)), log=str(log))
+    w = SimpleNamespace(HELPERS=tmp_path, JVM=dict(javac='256m'), TIMEOUTS=dict(compile=30), execute=execute)
+    part = tmp_path/'part'
+    classes, result = compile_snapshot(w, root, [root/'Test.java'], part, '', tmp_path, alone=True,
+                                       tests={(root/'Test.java').resolve(), (root/'Neighbour.java').resolve()}, helper_classes=tmp_path)
+    assert [names for names, _, _ in attempts] == expected
+    assert attempts[0][1] == root.resolve()  # the first attempt reads the folder itself
+    assert sorted(p.name for p in root.glob('*.java')) == ['Helper.java', 'Neighbour.java', 'Other.java', 'Test.java']
+    assert (part/'sources').exists() == (broken == 'Helper.java')
+    if broken == 'Helper.java':
+        # The retry cannot rediscover the removed helper, and the folder keeps it.
+        assert attempts[1][1] == part/'sources' and attempts[1][2] == ['Neighbour.java', 'Other.java', 'Test.java']
+    assert result['exit_code'] == (1 if broken == 'Test.java' else 0)
+    assert set(result['removed']) == ({broken} if broken else set())
+    assert result['source_count'] == {None: 3, 'Test.java': 0, 'Helper.java': 2}[broken]
+    assert classes.is_dir() and not result['snapshot_full_suite']

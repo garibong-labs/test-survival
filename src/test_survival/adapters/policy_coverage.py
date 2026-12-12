@@ -53,10 +53,13 @@ def compile_roots(w, selected, work, cp, folder, tool_helper, selected_only, run
     # own errors. run_tasks consumes results (and errors) in unit order.
     first_failure = len(selected)
     lock = Lock()
-    # The files of one folder share its inventory of test files.
+    # The files of one folder share its source listing and its inventory of test files.
     shared = list(dict.fromkeys(root for root, alone in selected if alone is not None))
-    inventories = dict(zip(shared, run_tasks(
-        lambda item: test_source_files(w, item[1], folder, work/'inventories'/str(item[0]), tool_helper), enumerate(shared))))
+    def inventory(item):
+        number, root = item
+        return (test_source_files(w, root, folder, work/'inventories'/str(number), tool_helper),
+                sorted(root.resolve().rglob('*.java')))
+    inventories = dict(zip(shared, run_tasks(inventory, enumerate(shared))))
 
     def compile_one(item):
         nonlocal first_failure
@@ -66,9 +69,10 @@ def compile_roots(w, selected, work, cp, folder, tool_helper, selected_only, run
             if number > first_failure:
                 return
         try:
+            tests, sources = inventories.get(root, (None, None))
             classes, compiled = compile_snapshot(w, root, selected[unit], work/'snapshots'/str(number), cp, folder,
                                                  full_suite=True, selected_only=selected_only, alone=alone is not None,
-                                                 tests=inventories.get(root), helper_classes=tool_helper)
+                                                 tests=tests, sources=sources, helper_classes=tool_helper)
             if compiled['exit_code'] and any(str(file.relative_to(root)) not in compiled.get('removed', {})
                                              for file in selected[unit]):
                 raise RuntimeError('Snapshot failed without diagnostics for selected sources')

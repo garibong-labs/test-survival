@@ -327,6 +327,9 @@ def test_batch_keeps_generated_files_and_system_properties_apart(tmp_path, java_
         '  assertNull(System.getProperty("java.version")); } }')
     (generated/'AfterTest.java').write_text(header+'public class AfterTest { @Test void works() {\n'
         '  assertNotNull(System.getProperty("java.version")); assertEquals(1, Production.a()); } }')
+    # Two candidates of one folder declare the same class name: each is its own compilation.
+    for number in ('One', 'Two'):
+        (generated/f'Twin{number}.java').write_text(header+'class TwinTest { @Test void works() { assertEquals(1, Production.a()); } }')
     (tmp_path/'snapshot/resources').mkdir(parents=True); (tmp_path/'snapshot/resources/data.txt').write_text('data')
     script = r"""
 from pathlib import Path
@@ -345,6 +348,8 @@ Path('/out/target').mkdir();Path('/out/target/classes').symlink_to('/out/product
 methods=[dict(id=name,file_hash=name,execution_hash=name,file='generated/'+name+'.java',source_root='generated',
               resource_root='snapshot',**{'class':'fixture.'+name},method='works')
          for name in ('StandInTest','RealTest','ClearTest','AfterTest')]
+methods+=[dict(id=name,file_hash=name,execution_hash=name,file='generated/'+name+'.java',source_root='generated',
+               resource_root='snapshot',**{'class':'fixture.TwinTest'},method='works') for name in ('TwinOne','TwinTwo')]
 policy_coverage.run(worker,dict(index=0,sha='fixture',methods=methods,survival=True,
     scope_files=['src/main/java/fixture/Production.java'],scope_classes=['fixture.Production'],work='apart',output='apart-result.json'))
 """
@@ -354,13 +359,15 @@ policy_coverage.run(worker,dict(index=0,sha='fixture',methods=methods,survival=T
                              '-v',str(tmp_path)+':/out',image,'python3','-c',script,json.dumps(jars)],capture_output=True,text=True,timeout=180)
     assert result.returncode == 0, result.stdout+result.stderr
     record = json.loads((tmp_path/'apart-result.json').read_text())
-    assert {t['id']: t['state'] for t in record['methods']} == dict.fromkeys(('StandInTest','RealTest','ClearTest','AfterTest'), 'pass'), record
-    # One JVM ran all four groups, and none of them lost its line evidence.
+    names = ('StandInTest','RealTest','ClearTest','AfterTest','TwinOne','TwinTwo')
+    assert {t['id']: t['state'] for t in record['methods']} == dict.fromkeys(names, 'pass'), record
+    # One JVM ran all six groups, and none of them lost its line evidence.
     assert record['coverage_status'] == 'complete' and len(record['runs']) == 1 and not record['files'], record
     lines = {t['id']: t['lines'] for t in record['methods']}
-    assert lines['RealTest'] == lines['AfterTest'] == [['src/main/java/fixture/Production.java', 1]], lines
+    assert lines['RealTest'] == lines['AfterTest'] == lines['TwinOne'] == lines['TwinTwo'] == [['src/main/java/fixture/Production.java', 1]], lines
     assert lines['StandInTest'] == [], lines
-    assert sorted(row['sources'] for row in record['compile']) == [[name+'.java'] for name in ('AfterTest','ClearTest','RealTest','StandInTest')]
+    assert sorted(row['sources'] for row in record['compile']) == [[name+'.java'] for name in sorted(names)]
+    assert not (tmp_path/'apart/snapshots/0/sources').exists()
 
 
 @pytest.mark.java_integration
