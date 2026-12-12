@@ -219,7 +219,8 @@ Offline dependency goals for different files can run together. Online retries
 take turns across containers sharing a Maven local repository.
 
 Affected mode measures indices in order. At each index, the worker compiles
-each distinct source root, runs the test JVM chunks, then lists dependency
+each distinct developer source root and each generated test file, runs the test
+JVM chunks, then lists dependency
 sources for the measured tests. Each phase runs up to `runner.workers.survive`
 tasks at once. Each chunk has isolated filesystem resources.
 `all` retains commit-level concurrency. Use the same worker setting for timing

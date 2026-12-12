@@ -8,7 +8,7 @@ from threading import Lock
 import shutil
 from zipfile import ZipFile
 
-from .snapshot_compile import compile_snapshot, filtered_roots
+from .snapshot_compile import compile_snapshot, filtered_roots, test_source_files
 from .dependencies import RECORD_VERSION
 from . import test_data_runtime
 import sys
@@ -37,24 +37,44 @@ def includes_pattern(classes):
     return ':'.join(sorted(patterns))
 
 
+def developer_tree(test):
+    """The developers' suite is one source tree and is compiled as one: its
+    root is the java folder of the test tree it reads its data from. A generated
+    file is a candidate of its own and shares a folder only by the generator's
+    layout."""
+    root = test.get('source_root')
+    return root is not None and Path(root) == Path(test.get('resource_root', 'dev/src-test-t'))/'java'
+
+
 def compile_roots(w, selected, work, cp, folder, tool_helper, selected_only, run_tasks):
-    # A later root can fail while an earlier root is still compiling. Skip
-    # unstarted work after the failure, but let earlier roots report their
-    # own errors. run_tasks consumes results (and errors) in root order.
+    # A unit is a root, or one file of a root that is compiled alone.
+    # A later unit can fail while an earlier unit is still compiling. Skip
+    # unstarted work after the failure, but let earlier units report their
+    # own errors. run_tasks consumes results (and errors) in unit order.
     first_failure = len(selected)
     lock = Lock()
+    # The files of one folder share its source listing and its inventory of test files.
+    shared = list(dict.fromkeys(root for root, alone in selected if alone is not None))
+    def inventory(item):
+        number, root = item
+        return (test_source_files(w, root, folder, work/'inventories'/str(number), tool_helper),
+                sorted(root.resolve().rglob('*.java')))
+    inventories = dict(zip(shared, run_tasks(inventory, enumerate(shared))))
 
     def compile_one(item):
         nonlocal first_failure
-        number, root = item
+        number, unit = item
+        root, alone = unit
         with lock:
             if number > first_failure:
                 return
         try:
-            classes, compiled = compile_snapshot(w, root, selected[root], work/'snapshots'/str(number), cp, folder,
-                                                 full_suite=True, selected_only=selected_only, helper_classes=tool_helper)
+            tests, sources = inventories.get(root, (None, None))
+            classes, compiled = compile_snapshot(w, root, selected[unit], work/'snapshots'/str(number), cp, folder,
+                                                 full_suite=True, selected_only=selected_only, alone=alone is not None,
+                                                 tests=tests, sources=sources, helper_classes=tool_helper)
             if compiled['exit_code'] and any(str(file.relative_to(root)) not in compiled.get('removed', {})
-                                             for file in selected[root]):
+                                             for file in selected[unit]):
                 raise RuntimeError('Snapshot failed without diagnostics for selected sources')
             return classes, compiled
         except Exception:
@@ -108,17 +128,24 @@ def run(w, job):
 
     groups = defaultdict(list)
     selected = defaultdict(list)
-    for ordinal, t in enumerate(job['methods']):
+    # Screening compiled every generated file by itself. Compiling the test
+    # files of a folder together lets one file's declarations (a stand-in for
+    # a production class) fail or redirect the tests of the others. Suite modes
+    # and the developers' tree keep one compilation per root.
+    together = bool(job.get('candidate_suite') or job.get('full_suite'))
+    for ordinal, (t, source) in enumerate(zip(job['methods'], original)):
         root = t.get('source_root', str(Path(t['file']).parent))
-        selected[w.EXP/root].append(w.EXP/t['file'])
+        unit = (w.EXP/root, None if together or developer_tree(source) else t['file'])
+        selected[unit].append(w.EXP/t['file'])
         group = ordinal // CANDIDATE_TESTS_PER_GROUP if job.get('candidate_suite') else 'suite' if job.get('full_suite') else t.get('execution_hash', t['file_hash'])
-        groups[root, group, t.get('resource_root', 'dev/src-test-t')].append(t)
+        groups[unit, group, t.get('resource_root', 'dev/src-test-t')].append(t)
     snapshots = compile_roots(w, selected, work, cp, folder, tool_helper, job.get('selection') == 'affected', run_tasks)
+    alone = {file for _, file in selected if file is not None}
     manifest = []; outputs = []; compile_runs = []; rejected = []
-    for number, tests in enumerate(groups.values()):
+    for number, ((unit, _, _), tests) in enumerate(groups.items()):
         part = work/str(number); part.mkdir()
-        root = w.EXP/tests[0].get('source_root', str(Path(tests[0]['file']).parent))
-        classes, compiled = snapshots[root]
+        root = unit[0]
+        classes, compiled = snapshots[unit]
         compile_runs.append(compiled)
         retained = []
         for t in tests:
@@ -210,7 +237,7 @@ def run(w, job):
         if run['exit_code'] or run.get('timeout'):
             if not job.get('survival'):
                 raise RuntimeError('Per-test coverage JVM failed; see '+str(chunk/'console.txt'))
-            failed = fallback(w, {**job, 'methods':tests}, original, chunk)
+            failed = fallback(w, {**job, 'methods':tests}, original, chunk, alone)
             methods.extend(failed['methods']); files.extend(failed['files'])
         else:
             successful.extend(chunk_outputs)
@@ -277,7 +304,7 @@ def run(w, job):
                                          universe=sorted(universe), runs=runs, jvm=jvm, files=files, compile=compile_runs))
 
 
-def fallback(w, job, original, work):
+def fallback(w, job, original, work, alone=()):
     """A failed chunk loses coverage, never the index's survival evidence."""
     files = []
     by_file = defaultdict(list)
@@ -285,7 +312,7 @@ def fallback(w, job, original, work):
         by_file[t['file']].append(t)
     for n, (filename, tests) in enumerate(by_file.items()):
         files.append(w.run_file(job['index'], 'policy-fallback', filename, tests, work/'fallback'/str(n),
-                                retry=False, environment_retry=False))
+                                retry=False, environment_retry=False, alone=filename in alone))
     methods = []
     originals = {(t.get('execution_hash', t['file_hash']), t['class'], t['method']):t for t in original}
     for file in files:

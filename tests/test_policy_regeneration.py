@@ -45,6 +45,8 @@ def test_batch_worker_and_per_file_fallbacks(tmp_path, scenario):
             n = next(i for i,a in enumerate(command) if a == 'SnapshotCompiler' or a.endswith('SnapshotCompiler.java'))
             sources = [Path(line) for line in Path(command[n+1]).read_text().splitlines()]
             assert all('???' not in p.read_text() for p in sources)
+            # A generated file compiles with the folder's helper, without the other test file.
+            assert sorted(p.stem for p in sources) in (['Good', 'Helper'], ['Bad', 'Helper'], ['Helper'])
             failed = scenario == 'compile-failure' and any(p.name == 'Bad.java' for p in sources)
             log.write_text('Bad compile' if failed else '')
             errors = [(str(p), 'Bad compile') for p in sources if failed and p.name == 'Bad.java']
@@ -75,7 +77,7 @@ def test_batch_worker_and_per_file_fallbacks(tmp_path, scenario):
     def run_file(index, group, filename, methods, part, **kw):
         fallback_calls.append((filename,kw))
         assert not (tmp_path/methods[0]['source_root']/'Rejected.java').exists()
-        assert kw == dict(retry=False,environment_retry=False)
+        assert kw == dict(retry=False,environment_retry=False,alone=True)
         return dict(methods=[dict(t,state='error',message='fixture') for t in methods])
     w=SimpleNamespace(EXP=tmp_path, HELPERS=tmp_path, JVM={'javac':'512m','jacoco':'1g'},
                       TIMEOUTS={'compile':30,'test_class':10}, classpath=lambda _: (tmp_path,''),
@@ -85,7 +87,7 @@ def test_batch_worker_and_per_file_fallbacks(tmp_path, scenario):
     policy_coverage.run(w,job)
     result=read_json(tmp_path/'result.json')
     assert len([c for c in calls if 'PerTestCoverage' in c]) == 1
-    assert len([c for c in calls if c[0] == 'java' and ('SnapshotCompiler' in c or any(a.endswith('SnapshotCompiler.java') for a in c))]) == (2 if scenario == 'compile-failure' else 1)
+    assert len([c for c in calls if c[0] == 'java' and ('SnapshotCompiler' in c or any(a.endswith('SnapshotCompiler.java') for a in c))]) == 2  # one per file: a file that fails is not retried without itself
     assert len([c for c in calls if c[0] == 'javac']) == 1
     assert not any((tmp_path/'work/job/helper'/(name+'.class')).exists()
                    for name in ('SourceInventory','DependencySources','SnapshotCompiler'))

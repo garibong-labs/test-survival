@@ -310,6 +310,67 @@ policy_coverage.run(worker,dict(index=0,sha='fixture',methods=methods,survival=T
 
 
 @pytest.mark.java_integration
+def test_batch_keeps_generated_files_and_system_properties_apart(tmp_path, java_environment):
+    """One folder of generated files, one JVM chunk: a file's stand-in for a
+    production class and a test that clears the system properties stay local."""
+    image, libs = java_environment
+    root = Path(__file__).parents[1]
+    (tmp_path/'Production.java').write_text('package fixture; public class Production { public static int a() { return 1; } }')
+    generated = tmp_path/'generated'; generated.mkdir()
+    header = 'package fixture;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\n'
+    # Screening compiled each file alone: this file passed against its own class.
+    (generated/'StandInTest.java').write_text(header+'class Production { static int a() { return 2; } }\n'
+        'public class StandInTest { @Test void works() { assertEquals(2, Production.a()); } }')
+    (generated/'RealTest.java').write_text(header+'public class RealTest { @Test void works() { assertEquals(1, Production.a()); } }')
+    (generated/'ClearTest.java').write_text(header+'public class ClearTest { @Test void works() {\n'
+        '  for (String name : System.getProperties().stringPropertyNames()) System.clearProperty(name);\n'
+        '  assertNull(System.getProperty("java.version")); } }')
+    (generated/'AfterTest.java').write_text(header+'public class AfterTest { @Test void works() {\n'
+        '  assertNotNull(System.getProperty("java.version")); assertEquals(1, Production.a()); } }')
+    # Two candidates of one folder declare the same class name: each is its own compilation.
+    for number in ('One', 'Two'):
+        (generated/f'Twin{number}.java').write_text(header+'class TwinTest { @Test void works() { assertEquals(1, Production.a()); } }')
+    (tmp_path/'snapshot/resources').mkdir(parents=True); (tmp_path/'snapshot/resources/data.txt').write_text('data')
+    script = r"""
+from pathlib import Path
+import json,subprocess,sys
+jars=json.loads(sys.argv[1]); cp=':'.join('/libs/'+p for p in jars)
+Path('/out/production').mkdir()
+subprocess.run(['javac','-d','/out/production','/out/Production.java'],check=True)
+sys.path.insert(0,'/survival-package')
+from adapters import java_worker as worker, policy_coverage
+worker.EXP=Path('/out');worker.SHARED=worker.EXP;worker.HELPERS=Path('/helpers')
+worker.JVM={'jacoco':'512m','javac':'256m','launcher':'512m'};worker.TIMEOUTS={'compile':60,'test_class':60}
+Path('/out/work').mkdir();Path('/out/work/libs').symlink_to('/libs')
+worker.classpath=lambda index:(Path('/out'),'/out/production:'+cp)
+worker.jacoco_version=lambda classes:'0.8.14'
+Path('/out/target').mkdir();Path('/out/target/classes').symlink_to('/out/production')
+methods=[dict(id=name,file_hash=name,execution_hash=name,file='generated/'+name+'.java',source_root='generated',
+              resource_root='snapshot',**{'class':'fixture.'+name},method='works')
+         for name in ('StandInTest','RealTest','ClearTest','AfterTest')]
+methods+=[dict(id=name,file_hash=name,execution_hash=name,file='generated/'+name+'.java',source_root='generated',
+               resource_root='snapshot',**{'class':'fixture.TwinTest'},method='works') for name in ('TwinOne','TwinTwo')]
+policy_coverage.run(worker,dict(index=0,sha='fixture',methods=methods,survival=True,
+    scope_files=['src/main/java/fixture/Production.java'],scope_classes=['fixture.Production'],work='apart',output='apart-result.json'))
+"""
+    jars = runner_test_jars(json.loads((root/'src/test_survival/adapters/java/classpath-artifacts.json').read_text()))
+    result = subprocess.run(['docker','run','--rm','--network','none','-v',str(root/'src/test_survival/adapters/java')+':/helpers:ro',
+                             '-v',str(Path(libs).resolve())+':/libs:ro','-v',str(root/'src/test_survival')+':/survival-package:ro',
+                             '-v',str(tmp_path)+':/out',image,'python3','-c',script,json.dumps(jars)],capture_output=True,text=True,timeout=180)
+    assert result.returncode == 0, result.stdout+result.stderr
+    record = json.loads((tmp_path/'apart-result.json').read_text())
+    names = ('StandInTest','RealTest','ClearTest','AfterTest','TwinOne','TwinTwo')
+    assert {t['id']: t['state'] for t in record['methods']} == dict.fromkeys(names, 'pass'), record
+    # One JVM ran all six groups, and none of them lost its line evidence.
+    assert record['coverage_status'] == 'complete' and len(record['runs']) == 1 and not record['files'], record
+    lines = {t['id']: t['lines'] for t in record['methods']}
+    assert lines['RealTest'] == lines['AfterTest'] == lines['TwinOne'] == lines['TwinTwo'] == [['src/main/java/fixture/Production.java', 1]], lines
+    assert lines['StandInTest'] == [], lines
+    assert sorted(row['sources'] for row in record['compile']) == [[name+'.java'] for name in sorted(names)]
+    assert not (tmp_path/'apart/snapshots/0/sources').exists()
+
+
+@pytest.mark.java_integration
 def test_policy_per_test_coverage_one_jvm_with_vintage_and_source_versions(tmp_path, java_environment):
     """Real listener/agent: parameterized cases, resets, and conflicting test versions."""
     image, libs = java_environment
@@ -382,8 +443,10 @@ assert len(result['methods'])==2 and all(t['state']=='pass' for t in result['met
 assert {t['execution_hash'] for t in result['methods']}=={'one','two'}
 assert result['compile'][0]['snapshot_full_suite']
 assert not result['compile'][1]['snapshot_full_suite']
-assert 'BrokenTest.java' in result['compile'][1]['removed']
-assert 'Provider.java' in result['compile'][1]['attempts'][-1]['sources']
+# A generated file compiles with its folder's helpers and without the folder's
+# other test files: BrokenTest is not compiled, so nothing needs removing.
+assert not result['compile'][1]['removed']
+assert result['compile'][1]['attempts'][-1]['sources']==['Provider.java','VersionTest.java']
 for number,line in [(0,3),(1,4)]:
  assert ['src/main/java/fixture/Production.java',line] in result['methods'][number]['lines']
 worker.REPO=Path('/out');worker.DEVELOPER=False;worker.TEST_FRAMEWORK='auto';worker.FLAKY_RERUN=0

@@ -38,6 +38,17 @@ PRE_REACTOR = {
     'selection_context.py': 'ad251e59aeb38b02918bba70c05e46ae9b40ef32fad04c84f9456de996b76774',
 }
 HISTORICAL = (PRE_BOUNDED_COVERAGE, PRE_MULTI_RELEASE, PRE_EXPLICIT_EXIT, PRE_REACTOR)
+# Main 011f86e, before batch measurements compiled every generated file alone and
+# restored the launch-time system properties before each group. Screening always
+# compiled one file per javac and one file per JVM, so its records stay valid.
+# Batch measurements changed: no measurement key admits this era.
+PRE_FILE_UNITS = {
+    'PerTestCoverage.java': '848bb6d2402f2656a55537ed274e6fd5a733440b0e59a73023d200a60df1bd4f',
+    'policy_coverage.py': 'fa05a373e8f93798d2884f924b883dcf667ddcca6a1274c7606e483f29d7004d',
+    'snapshot_compile.py': '2622346816dd283a384944a76b5a4f4aadcff7f7480253de0fa32a552aa5ebf3',
+    'dependencies.py': '36b044c0989f75ebea73f00cc87767322211cd6d5a70f5cd0f4670087122f4da',
+    'java_worker.py': '6d79a1f3858e6c19dcab5c853a31b0f26a191d7bb465536e1b5b53d114555167',
+}
 # Main fa45856, before every non-java folder of the frozen src/test tree went into
 # test runtimes. A tree whose only data folders are resources and suite stages and
 # switches exactly the same files, so its records stay valid. A tree with other data
@@ -165,6 +176,11 @@ _FROZEN_TREE_EQUIVALENT = {
     # method at every evaluated commit. Compilation, execution and coverage of
     # a requested method are unchanged, so screening evidence stays reusable.
     'c7e731fb64612c3b7a80744e2d86310551f9ff5ac536c52074d19009d9f3aeb2':
+        '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
+    # java_maven.py admitting screening records written before PRE_FILE_UNITS.
+    # It adds accepted record keys only: nothing is compiled, run or measured
+    # differently by this file.
+    '21302757a9bddb9d5180dc77d446ac82f7386283f1d113fbbe9212e5179a1e20':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':

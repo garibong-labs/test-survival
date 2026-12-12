@@ -1,5 +1,7 @@
 """Compile frozen snapshots, removing only sources with javac error diagnostics."""
 import base64
+from collections import defaultdict
+import os
 from pathlib import Path
 import shutil
 
@@ -9,40 +11,69 @@ STRATEGY = 'remove-error-files-v1'
 
 def test_source_files(w, root, folder, part, helper_classes=None):
     """Inventory test declarations without resolving their production references."""
+    part.mkdir(parents=True, exist_ok=True)
     inventory = part/'inventory.tsv'
     entry = ['-cp', str(helper_classes), 'SourceInventory'] if helper_classes else [str(w.HELPERS/'SourceInventory.java')]
     parsed = w.execute(['java', '-Xmx'+w.JVM['javac'], *entry, str(root), 'auto'],
                        folder, inventory, w.TIMEOUTS['compile'])
     # Syntax errors still produce partial inventory. Include every discovered test
     # and let the diagnostic compiler classify broken sources, rather than aborting.
-    classes = {}; tests = set()
+    # Two generated files of one folder can declare the same class name. Each
+    # of them is a test file: neither may pass for a helper of the other.
+    classes = defaultdict(set); tests = set()
     for line in inventory.read_text().splitlines():
         fields = line.split('\t')
         if fields[0] == 'C' and len(fields) == 6:
-            classes[fields[1]] = Path(fields[5]).resolve()
+            classes[fields[1]].add(Path(fields[5]).resolve())
         elif fields[0] == 'M' and len(fields) > 3 and fields[3]:
             tests.add(fields[1])
     if parsed.get('timeout') or parsed['exit_code'] and not classes:
         raise RuntimeError('Cannot inventory snapshot: '+str(inventory))
-    return {classes[c] for c in tests if c in classes}
+    return {path for c in tests for path in classes.get(c, ())}
 
 
-def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full_suite=False, whole=None, selected_only=False, helper_classes=None):
+def link_or_copy(source, target):
+    """A scratch entry of its own without a second copy of the bytes."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+
+
+def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full_suite=False, whole=None, selected_only=False, alone=False, tests=None, sources=None, helper_classes=None):
     """One retry sequence per root. Failed outputs are never supplied to a JVM.
 
     selected_only retains non-test helpers, and javac may discover referenced
     test sources from the scratch sourcepath. All removals are scratch-only.
+
+    alone is selected_only for one generated file of a folder that holds other
+    generated files: the file compiles with the folder's non-test helpers and
+    without the other test files, as screening compiled it, into classes of its
+    own. A declaration in another test file of the folder (a stand-in for a
+    production class, a duplicate helper) then cannot change this file's
+    compilation or the classes its tests load. The folder itself is the
+    sourcepath, read only: a scratch copy is made only when a retry has to
+    remove a source. tests and sources are the folder's test-file inventory
+    and source listing, when the caller has them already.
     """
     if whole is not None:
         return whole
     root = root.resolve()
     part.mkdir(parents=True, exist_ok=True)
-    scratch = part/'sources'
-    shutil.copytree(root, scratch)
-    all_sources = sorted(root.rglob('*.java'))
+    scratch = root if alone else part/'sources'
+    if not alone:
+        shutil.copytree(root, scratch)
+    all_sources = sorted(root.rglob('*.java')) if sources is None else sources
     chosen = set(all_sources)
-    if selected_only:
-        chosen = (chosen - test_source_files(w, root, folder, part, helper_classes)) | {p.resolve() for p in selected}
+    if alone or selected_only:
+        if tests is None:
+            tests = test_source_files(w, root, folder, part, helper_classes)
+        picked = {p.resolve() for p in selected}
+        # A file that is not there is a failure of its own compilation, not a
+        # folder of helpers that compiled.
+        chosen = set() if alone and not picked <= chosen else (chosen - tests) | picked
+    # A file compiled alone is the full suite of a folder that holds no other test file.
+    whole_root = chosen == set(all_sources) if alone else not selected_only
     removed = {}; attempts = []; classes = part/'classes-0'
     while chosen:
         number = len(attempts)
@@ -71,13 +102,21 @@ def compile_snapshot(w, root, selected, part, cp, folder, *, compiler=None, full
             raise RuntimeError('Snapshot compilation failed without removable source errors; see '+str(log))
         for source, messages in errors.items():
             removed[str(source.relative_to(root))] = messages
-            (scratch/source.relative_to(root)).unlink()
             chosen.discard(source)
+        if alone and not picked <= chosen:
+            # The file itself failed. Its helpers alone are not its compilation.
+            chosen = set()
+            break
+        if scratch == root:
+            scratch = part/'sources'
+            shutil.copytree(root, scratch, copy_function=link_or_copy)
+        for source in errors:
+            (scratch/source.relative_to(root)).unlink()
     if not chosen:
         classes.mkdir(exist_ok=True)
     last = attempts[-1] if attempts else dict(exit_code=0, log='', seconds=0)
     return classes, {**last, 'exit_code':0 if chosen else 1, 'strategy':STRATEGY,
-                     'snapshot_full_suite':not removed and not selected_only,
+                     'snapshot_full_suite':not removed and whole_root,
                      'source_count':len(chosen), 'removed':removed, 'attempts':attempts,
                      'source_root':str(root), 'compiled_source_root':str(scratch)}
 

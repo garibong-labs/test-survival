@@ -33,6 +33,7 @@ def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkey
         monkeypatch.delenv('SURVIVAL_JVM_JACOCO', raising=False)
     monkeypatch.setattr(policy_coverage, 'filtered_roots', lambda exp, methods, *args: methods)
     monkeypatch.setattr(policy_coverage, 'compile_snapshot', lambda *a, **kw: (tmp_path/'classes', {'exit_code':0}))
+    monkeypatch.setattr(policy_coverage, 'test_source_files', lambda *a, **kw: set())
     tests = [dict(id=str(i), file=f'pool/{i}/Test.java', source_root=f'pool/{i}', file_hash=str(i),
                   execution_hash=str(i), **{'class':'Test'}, method='works', lines=[['stale.java', 999]]) for i in range(18)]
     calls = []; fallback = []
@@ -53,7 +54,7 @@ def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkey
                     timeout=bool(failed and failure == 'timeout'), log=str(log.relative_to(tmp_path)))
     def run_file(index, group, filename, members, part, **kwargs):
         fallback.extend(t['id'] for t in members)
-        assert kwargs == dict(retry=False, environment_retry=False)
+        assert kwargs == dict(retry=False, environment_retry=False, alone=True)
         return dict(methods=[dict(t, state='pass') for t in members])
     w = SimpleNamespace(EXP=tmp_path, HELPERS=tmp_path, JVM={'jacoco':'1g'},
                         TIMEOUTS={'compile':30, 'test_class':10}, classpath=lambda _: (tmp_path, ''),
@@ -297,7 +298,10 @@ def test_root_phase_bounds_order_and_dependency_errors(tmp_path):
         result = read_json(tmp_path/job['output'])
         assert peak == {'compile':workers, 'listing':workers}
         assert listed == dict.fromkeys(range(1, 12), 1)
-        assert [Path(row['compiled_source_root']).parent.name for row in result['compile']] == list(map(str, range(12)))*2
+        assert [Path(row['log']).parent.name for row in result['compile']] == list(map(str, range(12)))*2
+        # A file compiled alone reads its folder in place: no scratch copy without a retry.
+        assert all(row['compiled_source_root'] == row['source_root'] for row in result['compile'])
+        assert not list((tmp_path/'work/coverage/snapshots').glob('*/sources'))
         assert [row['sources'] for row in result['compile']] == [[f'Test{i}.java'] for i in reversed(range(12))]*2
         for method in result['methods']:
             record = method['dependency_record']
@@ -341,3 +345,105 @@ def test_undiagnosed_compile_failure_precedes_later_root_exception(tmp_path, wor
 
     with pytest.raises(RuntimeError, match='Snapshot failed without diagnostics for selected sources'):
         policy_coverage.run(root_worker(tmp_path, fail, None), {**job, 'chunk_workers':workers})
+
+
+def test_generated_files_compile_alone_and_the_developer_tree_together(tmp_path):
+    """Two generated files of one folder are two compilations with classes of
+    their own; the developers' tree stays one. Each root's sources are listed once."""
+    methods = []
+    for folder, extra in (('dev/src-test-t/java', dict(source_root='dev/src-test-t/java', resource_root='dev/src-test-t')),
+                          ('generated/pool', {})):
+        (tmp_path/folder).mkdir(parents=True)
+        for name in ('First', 'Second'):
+            cls = folder.split('/')[0].capitalize()+name
+            (tmp_path/folder/f'{cls}.java').write_text(f'class {cls} {{}}')
+            (tmp_path/folder/'Helper.java').write_text('class Helper {}')
+            methods.append(dict(id=cls, file=f'{folder}/{cls}.java', file_hash=cls, execution_hash=cls,
+                                **{'class':cls}, method='works', **extra))
+    compiled = []; listed = []; classpaths = {}
+    def execute(command, cwd, log, timeout):
+        if 'SourceInventory' in command:
+            sources = sorted(Path(command[command.index('SourceInventory')+1]).glob('*.java'))
+            log.write_text(''.join(f'C\t{p.stem}\tclass\ttrue\t{p.stem}\t{p}\n'+('' if p.stem == 'Helper' else f'M\t{p.stem}\tworks\tplain\n')
+                                   for p in sources))
+        elif 'SnapshotCompiler' in command:
+            n = command.index('SnapshotCompiler')
+            scratch = Path(command[command.index('-sourcepath')+1])
+            compiled.append((sorted(Path(line).name for line in Path(command[n+1]).read_text().splitlines()),
+                             sorted(p.name for p in scratch.glob('*.java')), command[command.index('-d')+1]))
+        elif 'DependencySources' in command:
+            listed.append(Path(command[-1]).name if log.name != 'production-sources.tsv' else 'production')
+            log.write_text('')
+        elif 'PerTestCoverage' in command:
+            for row in Path(command[-1]).read_text().splitlines():
+                output, _, selection, runtime, *_ = row.split('\t')
+                output = Path(output); output.mkdir(parents=True)
+                cls, name = Path(selection).read_text().strip().split('\t')
+                classpaths[cls] = runtime.split(':')[0]
+                (output/'tests.tsv').write_text(f'0\t{cls}\t{name}\tSUCCESSFUL\t\n')
+                (output/'0.tsv').write_text('src/main/java/P.java\t1\ttrue\n')
+                (output/'0.classes').write_text('')
+        return dict(exit_code=0, log=str(log.relative_to(tmp_path)))
+    worker = SimpleNamespace(EXP=tmp_path, HELPERS=tmp_path, JVM=dict(jacoco='1g', javac='256m'),
+                             TIMEOUTS=dict(compile=30, test_class=1), classpath=lambda _: (tmp_path, ''),
+                             jacoco_version=lambda _: '0.8.14', execute=execute, write_json=write_json)
+    policy_coverage.run(worker, dict(index=1, sha='fixture', methods=methods, survival=True, selection='affected',
+                                     work='work/coverage', output='result.json', scope_files=['src/main/java/P.java']))
+    developers = ['DevFirst.java', 'DevSecond.java', 'Helper.java']
+    folder = ['GeneratedFirst.java', 'GeneratedSecond.java', 'Helper.java']
+    # A generated file compiles with the folder's helper and without the other test file.
+    assert sorted(compiled) == sorted([(developers, developers, classpaths['DevFirst']),
+                                       (['GeneratedFirst.java', 'Helper.java'], folder, classpaths['GeneratedFirst']),
+                                       (['GeneratedSecond.java', 'Helper.java'], folder, classpaths['GeneratedSecond'])])
+    assert classpaths['DevFirst'] == classpaths['DevSecond']
+    assert len({classpaths[name] for name in ('DevFirst', 'GeneratedFirst', 'GeneratedSecond')}) == 3
+    assert sorted(listed) == ['0', '1', 'production']
+    assert {t['class']: t['state'] for t in read_json(tmp_path/'result.json')['methods']} == dict.fromkeys(
+        ('DevFirst', 'DevSecond', 'GeneratedFirst', 'GeneratedSecond'), 'pass')
+
+
+def test_inventory_keeps_every_file_that_declares_a_test_class(tmp_path):
+    """Two generated files of one folder may declare the same class name."""
+    from test_survival.adapters.snapshot_compile import test_source_files
+    files = [tmp_path/name for name in ('One.java', 'Two.java', 'Helper.java')]
+    def execute(command, cwd, log, timeout):
+        log.write_text(''.join(f'C\t{cls}\tclass\ttrue\t{cls}\t{path}\n' for cls, path in zip(('p.Twin', 'p.Twin', 'p.Helper'), files))
+                       +'M\tp.Twin\tworks\tplain\n')
+        return dict(exit_code=0)
+    w = SimpleNamespace(HELPERS=tmp_path, JVM=dict(javac='256m'), TIMEOUTS=dict(compile=30), execute=execute)
+    assert test_source_files(w, tmp_path, tmp_path, tmp_path/'part') == {f.resolve() for f in files[:2]}
+
+
+@pytest.mark.parametrize('broken,expected', [(None, [['Helper.java', 'Other.java', 'Test.java']]),
+                                             ('Test.java', [['Helper.java', 'Other.java', 'Test.java']]),
+                                             ('Helper.java', [['Helper.java', 'Other.java', 'Test.java'], ['Other.java', 'Test.java']])])
+def test_file_compiled_alone_copies_its_folder_only_to_retry(tmp_path, broken, expected):
+    import base64
+    from test_survival.adapters.snapshot_compile import compile_snapshot
+    root = tmp_path/'folder'; root.mkdir()
+    for name in ('Test.java', 'Neighbour.java', 'Helper.java', 'Other.java'):
+        (root/name).write_text('class X {}')
+    attempts = []
+    def execute(command, cwd, log, timeout):
+        n = command.index('SnapshotCompiler')
+        listed = [Path(line) for line in Path(command[n+1]).read_text().splitlines()]
+        sourcepath = Path(command[command.index('-sourcepath')+1])
+        attempts.append((sorted(p.name for p in listed), sourcepath, sorted(p.name for p in sourcepath.glob('*.java'))))
+        failed = [p for p in listed if p.name == broken]
+        Path(command[n+2]).write_text('\n'.join('\t'.join(base64.b64encode(v.encode()).decode() for v in (str(p), 'fixture error')) for p in failed))
+        return dict(exit_code=int(bool(failed)), log=str(log))
+    w = SimpleNamespace(HELPERS=tmp_path, JVM=dict(javac='256m'), TIMEOUTS=dict(compile=30), execute=execute)
+    part = tmp_path/'part'
+    classes, result = compile_snapshot(w, root, [root/'Test.java'], part, '', tmp_path, alone=True,
+                                       tests={(root/'Test.java').resolve(), (root/'Neighbour.java').resolve()}, helper_classes=tmp_path)
+    assert [names for names, _, _ in attempts] == expected
+    assert attempts[0][1] == root.resolve()  # the first attempt reads the folder itself
+    assert sorted(p.name for p in root.glob('*.java')) == ['Helper.java', 'Neighbour.java', 'Other.java', 'Test.java']
+    assert (part/'sources').exists() == (broken == 'Helper.java')
+    if broken == 'Helper.java':
+        # The retry cannot rediscover the removed helper, and the folder keeps it.
+        assert attempts[1][1] == part/'sources' and attempts[1][2] == ['Neighbour.java', 'Other.java', 'Test.java']
+    assert result['exit_code'] == (1 if broken == 'Test.java' else 0)
+    assert set(result['removed']) == ({broken} if broken else set())
+    assert result['source_count'] == {None: 3, 'Test.java': 0, 'Helper.java': 2}[broken]
+    assert classes.is_dir() and not result['snapshot_full_suite']

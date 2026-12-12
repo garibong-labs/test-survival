@@ -123,8 +123,14 @@ usable rows. Legacy baseline records and pool screening without reusable
 per-index lines still require measurement for regenerated compositions.
 The frozen snapshot a fill policy executes is subject to the same screening
 exclusions as a pool (scratch subtrees, rejected candidates), read from the
-baseline experiment's records. The worker compiles each source root (snapshot) once,
-with its own sourcepath and class output directory. Different regeneration points
+baseline experiment's records. The worker compiles each developer source root (snapshot) once,
+with its own sourcepath and class output directory. A generated test file compiles
+with the non-test helpers of its folder and without the folder's other test files,
+with the folder as the sourcepath and a class output directory of its own:
+generators put unrelated candidates in one folder (KTester puts a whole pool in one),
+screening compiled each candidate by itself, and a candidate that declares its own
+stand-in for a production class must not fail or redirect the tests of its neighbours.
+Different regeneration points
 can therefore contain different versions of the same class without duplicate-class
 errors or access to another snapshot's helpers. If compilation fails, every file
 with a javac error is removed from a scratch copy and the remaining files compile
@@ -142,7 +148,10 @@ per pool. Scratch copies leave pool sources and stored execution hashes intact.
 
 Compiled methods execute in bounded JVM chunks through `PerTestCoverage`, with isolated
 class loaders for distinct snapshots. Each snapshot supplies its classpath and
-filesystem resources. The helper dumps and resets JaCoCo after each test;
+filesystem resources. Before each group the helper puts back every system property
+the JVM was launched with, at its launch value: a test that clears or changes them
+(a test of a system-property reader does) cannot change a later group or stop the JVM.
+Properties a test added stay. The helper dumps and resets JaCoCo after each test;
 parameterized invocations are unioned by `class#method`. By default, policy survival persists coordinates from the anchor scope. A
 production coverage baseline supplies the commit-specific production universe
 for pools, survival and policy coverage.
