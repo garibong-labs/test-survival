@@ -62,6 +62,20 @@ def test_first_tier_test_jvms_keep_every_record_key(tmp_path):
     assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != reported
 
 
+def test_unreadable_screening_reports_keep_every_record_key(tmp_path):
+    # java_worker.py as main had it at bd24252. Screening then began to record
+    # the methods of a file whose run left an unreadable launcher report as
+    # errors instead of failing the worker: no record that revision wrote is
+    # written differently, so records keyed by it stay valid as they are.
+    from pathlib import Path
+    import test_survival.adapters.java_worker as module
+    config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
+    for production in (False, True):
+        reported = JavaMavenAdapter(tmp_path, config).provenance(production_coverage=production)['java_worker.py']
+        assert reported == '96433cbd857e790347e819fc482296a44002652bebb313f0a07f73a68d658fdc'
+    assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != reported
+
+
 def test_default_jit_profile_keeps_every_record_key(tmp_path, monkeypatch):
     # java_maven.py and stages/batch.py as main had them at 3728cb1. They then
     # learned SURVIVAL_JVM_TEST_TIERS: unset, they launch and key every batch as
