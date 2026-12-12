@@ -235,15 +235,13 @@ PARAMS = {
     'testpilot': {'temperature': Field(float, 0, minimum=0), 'max_tokens': integer(16384),
                   'completions': integer(1), 'workers': integer(2),
                   'max_snippets': integer(3, 0), 'snippet_lines': integer(20)},
-    'ktester': {'fix_tries': integer(5, 0), 'temperature': Field(float, 0.5, minimum=0), 'workers': integer(8),
-                'unresolved_methods': enum('error', 'error', 'exclude')},
+    'ktester': {'fix_tries': integer(5, 0), 'temperature': Field(float, 0.5, minimum=0), 'workers': integer(8)},
     'ouedraogo': {'temperature': Field(float, 0.7, minimum=0), 'max_tokens': integer(16384),
                   'prompts': Field(list, ['ZSL', 'FSL', 'CoT', 'ToT', 'GToT']), 'workers': integer(2)},
 }
-# Parameters kept out of the validated config unless written, so adding them
-# does not change stage hashes of existing experiments: execution-only ones,
-# and ones whose default is the behavior before they existed.
-OPTIONAL_PARAMS = {'ouedraogo': ('workers',), 'testpilot': ('workers',), 'ktester': ('unresolved_methods',)}
+# Execution-only parameters kept out of the validated config unless written,
+# so adding them does not change stage hashes of existing experiments.
+OPTIONAL_PARAMS = {'ouedraogo': ('workers',), 'testpilot': ('workers',)}
 
 
 def _validate(data, schema, prefix=''):

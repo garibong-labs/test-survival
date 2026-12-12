@@ -145,13 +145,6 @@ class FocalMethod(NamedTuple):
     lookup: str
 
 
-class Unresolved(NamedTuple):
-    cls: str
-    signature: str
-    reason: str
-    detail: str
-
-
 def lookup_spelling(extractor, ct, method, original):
     name = str(method.getSimpleName())
     simple = ', '.join(str(p.getType().getSimpleName()) for p in method.getParameters())
@@ -209,35 +202,26 @@ def match_class_methods(cls, eligible, extractor, index_methods, errors):
                     selected[pos] = entries[0][0]
                     continue
             spoon_names = [name + '(' + ', '.join(types) + ')' for types in qualified.values()]
-            errors.append(Unresolved(cls, signature, 'no-unique-overload',
-                                     f'{cls}: inventory={signature}, Spoon={spoon_names}, index={candidates}'))
+            errors.append(f'{cls}: inventory={signature}, Spoon={spoon_names}, index={candidates}')
 
     matches = []
     for pos, original in sorted(selected.items()):
         lookup = lookup_spelling(extractor, ct, ordered[pos], original)
         if lookup is None:
-            errors.append(Unresolved(cls, original, 'author-lookup-unresolved',
-                                     f'{cls}.{original}: DatasetPrepare lookup did not resolve the expected Spoon method'))
+            errors.append(f'{cls}.{original}: DatasetPrepare lookup did not resolve the expected Spoon method')
         else:
             matches.append(FocalMethod(cls, original, lookup))
     return matches
 
 
-def match_methods(classes, eligible, extractor, indexed, unresolved=None):
-    """Match every scoped method to one author-tool method.
-
-    A method that cannot be matched stops the dataset step, unless the caller
-    passes a list to receive such methods (params.unresolved_methods: exclude).
-    """
+def match_methods(classes, eligible, extractor, indexed):
     matches = []
     errors = []
     for cls in classes:
         matches.extend(match_class_methods(cls, eligible.get(cls, []), extractor,
                                            indexed.get(cls, {}).get('methods', {}), errors))
-    if errors and unresolved is None:
-        raise ValueError('Cannot match KTester overloads one to one:\n' + '\n'.join(e.detail for e in errors))
     if errors:
-        unresolved.extend(errors)
+        raise ValueError('Cannot match KTester overloads one to one:\n' + '\n'.join(errors))
     return matches
 
 
@@ -284,13 +268,8 @@ def dataset():
     start_jvm()
     extractor=jpype.JClass('extractor.SpoonExtractor')([str(PROJECT/'src/main/java')],[str(PROJECT/'libs')])
     indexed=json.loads((INDEX/'json'/(PROJECT_NAME+'.json')).read_text())['source']
-    # Without the setting, one unresolved method stops the step before any model call.
-    unresolved = [] if JOB['params'].get('unresolved_methods') == 'exclude' else None
-    matches = match_methods([c['class'] for c in scope['classes']], eligible, extractor, indexed, unresolved)
-    excluded = [{'class': u.cls, 'method-name': u.signature, 'reason': u.reason} for u in unresolved or []]
-    assert len(matches) + len(excluded) == scope['m'], (len(matches), len(excluded), scope['m'])
-    if excluded and not matches:
-        raise ValueError('KTester resolved none of the scoped methods:\n' + '\n'.join(u.detail for u in unresolved))
+    matches = match_methods([c['class'] for c in scope['classes']], eligible, extractor, indexed)
+    assert len(matches) == scope['m'], (len(matches), scope['m'])
     methods = [m.cls + '.' + m.original for m in matches]
     lookups = {m.cls + '.' + m.lookup: i for i, m in enumerate(matches)}
     meta = [dict(project_name=PROJECT_NAME, put_path='projects/'+PROJECT_NAME, method_name_to_idx=lookups)]
@@ -313,10 +292,6 @@ def dataset():
         shutil.copy2(DS/name,EXP/'population'/name)
     csvout(EXP/'population/ktester-population.csv',entries,['id','class','method-name','test-class','test-path'])
     csvout(EXP/'population/ktester-lookup-spellings.csv', substitutions, ['class','original','lookup'])
-    if unresolved is not None:
-        # Written even when empty, as the record that the setting excluded nothing.
-        csvout(EXP/'population/ktester-unresolved-methods.csv', excluded, ['class','method-name','reason'])
-        checked = dict(checked, scoped=scope['m'], excluded=len(excluded))
     write_json(RESULTS/'ktester-population-validation.json',checked)
     print(json.dumps(checked),flush=True)
 

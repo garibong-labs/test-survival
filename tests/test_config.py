@@ -335,26 +335,6 @@ def test_home_paths_expand_without_changing_written_hashes(tmp_path, monkeypatch
         assert as_written(mounts) == {}
 
 
-def test_ktester_unresolved_methods_is_optional_and_changes_only_its_group(minimal):
-    groups = [{'name': 'k', 'tool_path': '/KTester'}, {'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]
-    config = validate({**minimal, 'generators': deepcopy(groups)})
-    assert 'unresolved_methods' not in config['generators'][0]['params']
-    assert as_written(config)['generators'] == groups
-    groups[0]['params'] = {'unresolved_methods': 'exclude'}
-    changed = validate({**minimal, 'generators': deepcopy(groups)})
-    assert changed['generators'][0]['params']['unresolved_methods'] == 'exclude'
-    assert [stage_hash(config, s) != stage_hash(changed, s) for s in STAGES] == [False]*2+[True]*6
-    assert stage_hash(config, 'generate', 'k') != stage_hash(changed, 'generate', 'k')
-    assert stage_hash(config, 'generate', 'o') == stage_hash(changed, 'generate', 'o')
-    groups[0]['params'] = {'unresolved_methods': 'skip'}
-    with pytest.raises(ConfigError, match=r'generators\[0\].params.unresolved_methods'):
-        validate({**minimal, 'generators': groups})
-    groups[0]['params'] = {}
-    groups[1]['params'] = {'unresolved_methods': 'exclude'}
-    with pytest.raises(ConfigError, match=r'generators\[1\].params.unresolved_methods'):
-        validate({**minimal, 'generators': groups})
-
-
 @pytest.mark.parametrize('volume', ['/tmp/m2', 'volume:/root/.m2', '../m2', 'bad name', 'm', ''])
 def test_maven_volume_requires_a_name(minimal, volume):
     minimal['runner'] = {'docker': {'m2_volume': volume}}
