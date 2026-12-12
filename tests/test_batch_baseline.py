@@ -697,8 +697,11 @@ from adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS, helper_jvm
 subprocess.run(['javac', '-d', '/tmp/helpers', '/helpers/SnapshotCompiler.java', '/helpers/SourceInventory.java'], check=True)
 source = Path('/tmp/src/T.java'); source.parent.mkdir(); source.write_text('class T { int one() { return 1; } }\n')
 Path('/tmp/args').write_text(str(source)+'\n')
+Path('/tmp/runner.args').write_text('-XX:+UseG1GC\n-XX:TieredStopAtLevel=4\n')
+Path('/tmp/vm.options').write_text('-XX:+UseParallelGC\n')
 cases = [{}, {'JAVA_TOOL_OPTIONS': '-XX:+UseG1GC'}, {'_JAVA_OPTIONS': '-XX:+UseParallelGC'},
-         {'JDK_JAVA_OPTIONS': '-XX:+UseG1GC -XX:TieredStopAtLevel=4'}, {'_JAVA_OPTIONS': '-XX:-TieredCompilation'}]
+         {'JDK_JAVA_OPTIONS': '-XX:+UseG1GC -XX:TieredStopAtLevel=4'}, {'_JAVA_OPTIONS': '-XX:-TieredCompilation'},
+         {'JDK_JAVA_OPTIONS': '@/tmp/runner.args'}, {'JAVA_TOOL_OPTIONS': '-XX:VMOptionsFile=/tmp/vm.options'}]
 classes = []
 for number, case in enumerate(cases):
     for name in EXTERNAL_JVM_OPTIONS:
@@ -719,4 +722,4 @@ print('started', len(classes))
                              '-v', f'{root}/src/test_survival/adapters/java:/helpers:ro',
                              image, 'python3', '-c', script], capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-1] == 'started 5'
+    assert result.stdout.splitlines()[-1] == 'started 7'

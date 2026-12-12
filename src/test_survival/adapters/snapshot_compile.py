@@ -21,10 +21,14 @@ def helper_jvm(environment=None):
     background threads than the defaults, which size themselves for every core
     of the host. A runner that selects a collector or configures the JIT itself
     keeps its choice: a second collector stops a JVM before main, and a
-    compiler count has to fit the tiers the runner asked for.
+    compiler count has to fit the tiers the runner asked for. Options the
+    runner keeps in a file (a launcher argument file, a VM options file) are
+    not read here, so the helpers then start with the runner's options alone.
     """
     environment = os.environ if environment is None else environment
     external = ' '.join(environment.get(name) or '' for name in EXTERNAL_JVM_OPTIONS)
+    if re.search(r'(^|\s)@|-XX:(VMOptionsFile|Flags)=', external):
+        return []
     options = []
     if not re.search(r'-XX:[+-]?(TieredCompilation|TieredStopAtLevel|CICompilerCount)\b|-Xint\b|-Xcomp\b', external):
         options += ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']

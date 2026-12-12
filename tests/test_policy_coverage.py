@@ -451,6 +451,12 @@ def test_inventory_and_compile_helpers_start_as_short_lived_jvms(tmp_path, monke
     ({'JAVA_TOOL_OPTIONS': '-XX:-TieredCompilation'}, ['-XX:+UseSerialGC']),
     ({'JDK_JAVA_OPTIONS': '-XX:CICompilerCount=3'}, ['-XX:+UseSerialGC']),
     ({'JAVA_TOOL_OPTIONS': '-Xint', '_JAVA_OPTIONS': '-XX:+UseShenandoahGC'}, []),
+    # Options kept in a file are not visible here: the runner's options stand alone.
+    ({'JDK_JAVA_OPTIONS': '@/runner/java.args'}, []),
+    ({'JDK_JAVA_OPTIONS': '-Dfile.encoding=UTF-8 @/runner/java.args'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-XX:VMOptionsFile=/runner/vm.options'}, []),
+    ({'_JAVA_OPTIONS': '-XX:Flags=/runner/.hotspotrc'}, []),
+    ({'JAVA_TOOL_OPTIONS': '-Dcontact=team@example.org'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']),
 ])
 def test_helper_jvm_options_leave_the_runners_own_choices(environment, expected):
     from test_survival.adapters.snapshot_compile import helper_jvm

@@ -187,7 +187,7 @@ _FROZEN_TREE_EQUIVALENT = {
     # runner's environment configures either. Only the helper JVM's own startup
     # options changed: javac gets the same sources and options and writes the
     # same class files and diagnostics.
-    '56ec9da8f0072c5ec6f03fd77db04858621c7c392fad2739e91ff000e042c1f2':
+    'c8c556fe1321fce33c3391d299516f172031e48059ef25d70538debc7f1bd84d':
         'c9f95c28d99e5d097f9aa84e81527ce702c6a31f17664a8c309869d6c819452b',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':

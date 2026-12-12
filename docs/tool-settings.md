@@ -120,7 +120,8 @@ run with `-XX:TieredStopAtLevel=1 -XX:CICompilerCount=1 -XX:+UseSerialGC`, so a 
 compiler and collector threads for every core of the host. `runner.jvm.javac`
 still sets their heap. A runner that selects a collector or configures the JIT
 through `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` or `JDK_JAVA_OPTIONS` keeps its own
-choice: the helpers then leave out their collector or JIT options. The options belong to the helper JVM only: javac receives
+choice: the helpers then leave out their collector or JIT options, and all of
+them when those variables name an argument file or a VM options file. The options belong to the helper JVM only: javac receives
 the same sources and options and writes the same class files, and records keyed
 before this change stay valid.
 
