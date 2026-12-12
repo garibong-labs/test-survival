@@ -699,9 +699,12 @@ source = Path('/tmp/src/T.java'); source.parent.mkdir(); source.write_text('clas
 Path('/tmp/args').write_text(str(source)+'\n')
 Path('/tmp/runner.args').write_text('-XX:+UseG1GC\n-XX:TieredStopAtLevel=4\n')
 Path('/tmp/vm.options').write_text('-XX:+UseParallelGC\n')
+Path('/tmp/runner dir').mkdir(exist_ok=True)
+Path('/tmp/runner dir/runner.args').write_text('-XX:+UseG1GC\n')
 cases = [{}, {'JAVA_TOOL_OPTIONS': '-XX:+UseG1GC'}, {'_JAVA_OPTIONS': '-XX:+UseParallelGC'},
          {'JDK_JAVA_OPTIONS': '-XX:+UseG1GC -XX:TieredStopAtLevel=4'}, {'_JAVA_OPTIONS': '-XX:-TieredCompilation'},
-         {'JDK_JAVA_OPTIONS': '@/tmp/runner.args'}, {'JAVA_TOOL_OPTIONS': '-XX:VMOptionsFile=/tmp/vm.options'}]
+         {'JDK_JAVA_OPTIONS': '@/tmp/runner.args'}, {'JAVA_TOOL_OPTIONS': '-XX:VMOptionsFile=/tmp/vm.options'},
+         {'JDK_JAVA_OPTIONS': '"@/tmp/runner dir/runner.args"'}, {'JAVA_TOOL_OPTIONS': '-XX:+Use"G1"GC'}]
 classes = []
 for number, case in enumerate(cases):
     for name in EXTERNAL_JVM_OPTIONS:
@@ -722,4 +725,4 @@ print('started', len(classes))
                              '-v', f'{root}/src/test_survival/adapters/java:/helpers:ro',
                              image, 'python3', '-c', script], capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-1] == 'started 7'
+    assert result.stdout.splitlines()[-1] == 'started 9'

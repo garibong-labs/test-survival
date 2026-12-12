@@ -454,6 +454,12 @@ def test_inventory_and_compile_helpers_start_as_short_lived_jvms(tmp_path, monke
     # Options kept in a file are not visible here: the runner's options stand alone.
     ({'JDK_JAVA_OPTIONS': '@/runner/java.args'}, []),
     ({'JDK_JAVA_OPTIONS': '-Dfile.encoding=UTF-8 @/runner/java.args'}, []),
+    ({'JDK_JAVA_OPTIONS': '"@/runner dir/java.args"'}, []),
+    ({'JDK_JAVA_OPTIONS': "--add-opens java.base/java.lang=ALL-UNNAMED '@/runner dir/java.args'"}, []),
+    ({'JDK_JAVA_OPTIONS': '-Dcontact=team@example.org'}, []),
+    ({'JDK_JAVA_OPTIONS': '--add-opens java.base/java.lang=ALL-UNNAMED'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']),
+    ({'JAVA_TOOL_OPTIONS': '-XX:+Use"G1"GC'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']),
+    ({'_JAVA_OPTIONS': '"-XX:VMOptionsFile=/runner dir/vm.options"'}, []),
     ({'JAVA_TOOL_OPTIONS': '-XX:VMOptionsFile=/runner/vm.options'}, []),
     ({'_JAVA_OPTIONS': '-XX:Flags=/runner/.hotspotrc'}, []),
     ({'JAVA_TOOL_OPTIONS': '-Dcontact=team@example.org'}, ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1', '-XX:+UseSerialGC']),

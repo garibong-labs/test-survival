@@ -24,10 +24,13 @@ def helper_jvm(environment=None):
     compiler count has to fit the tiers the runner asked for. Options the
     runner keeps in a file (a launcher argument file, a VM options file) are
     not read here, so the helpers then start with the runner's options alone.
+    The launcher's own quoting and escaping of an argument file's name are not
+    followed either: any `@` in its variable counts as one.
     """
     environment = os.environ if environment is None else environment
-    external = ' '.join(environment.get(name) or '' for name in EXTERNAL_JVM_OPTIONS)
-    if re.search(r'(^|\s)@|-XX:(VMOptionsFile|Flags)=', external):
+    # The launcher and the VM both drop quotes, wherever they stand in an option.
+    external = re.sub(r'["\']', '', ' '.join(environment.get(name) or '' for name in EXTERNAL_JVM_OPTIONS))
+    if '@' in (environment.get('JDK_JAVA_OPTIONS') or '') or re.search(r'-XX:(VMOptionsFile|Flags)=', external):
         return []
     options = []
     if not re.search(r'-XX:[+-]?(TieredCompilation|TieredStopAtLevel|CICompilerCount)\b|-Xint\b|-Xcomp\b', external):
