@@ -12,6 +12,26 @@ STRATEGY = 'remove-error-files-v1'
 EXTERNAL_JVM_OPTIONS = ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')
 
 
+def runner_jvm_options(environment=None):
+    """The runner's own JVM options as one string; None where a file holds them.
+
+    Options the runner keeps in a file (a launcher argument file, a VM options
+    file) are not read here. The launcher's own quoting and escaping of an
+    argument file's name are not followed either: any `@` in its variable
+    counts as one.
+    """
+    environment = os.environ if environment is None else environment
+    # The launcher and the VM both drop quotes, wherever they stand in an option.
+    external = re.sub(r'["\']', '', ' '.join(environment.get(name) or '' for name in EXTERNAL_JVM_OPTIONS))
+    if '@' in (environment.get('JDK_JAVA_OPTIONS') or '') or re.search(r'-XX:(VMOptionsFile|Flags)=', external):
+        return None
+    return external
+
+
+def configures_jit(external):
+    return bool(re.search(r'-XX:[+-]?(TieredCompilation|TieredStopAtLevel|CICompilerCount)\b|-Xint\b|-Xcomp\b', external))
+
+
 def helper_jvm(environment=None):
     """Start-up options for the inventory and compile helpers.
 
@@ -21,23 +41,33 @@ def helper_jvm(environment=None):
     background threads than the defaults, which size themselves for every core
     of the host. A runner that selects a collector or configures the JIT itself
     keeps its choice: a second collector stops a JVM before main, and a
-    compiler count has to fit the tiers the runner asked for. Options the
-    runner keeps in a file (a launcher argument file, a VM options file) are
-    not read here, so the helpers then start with the runner's options alone.
-    The launcher's own quoting and escaping of an argument file's name are not
-    followed either: any `@` in its variable counts as one.
+    compiler count has to fit the tiers the runner asked for. Where a file
+    holds the runner's options, the helpers start with those options alone.
     """
-    environment = os.environ if environment is None else environment
-    # The launcher and the VM both drop quotes, wherever they stand in an option.
-    external = re.sub(r'["\']', '', ' '.join(environment.get(name) or '' for name in EXTERNAL_JVM_OPTIONS))
-    if '@' in (environment.get('JDK_JAVA_OPTIONS') or '') or re.search(r'-XX:(VMOptionsFile|Flags)=', external):
+    external = runner_jvm_options(environment)
+    if external is None:
         return []
     options = []
-    if not re.search(r'-XX:[+-]?(TieredCompilation|TieredStopAtLevel|CICompilerCount)\b|-Xint\b|-Xcomp\b', external):
+    if not configures_jit(external):
         options += ['-XX:TieredStopAtLevel=1', '-XX:CICompilerCount=1']
     if not re.search(r'-XX:[+-]Use\w*GC\b', external):
         options.append('-XX:+UseSerialGC')
     return options
+
+
+def test_jvm(environment=None):
+    """Start-up option for the JVMs that run a batch's tests.
+
+    A batch starts one such JVM for every few snapshot groups, and each lives
+    for seconds to a couple of minutes. With the default tiers most of its CPU
+    goes to the optimizing compiler, whose output a JVM this short-lived barely
+    runs. The first tier executes the same bytecode and the coverage agent
+    records the same probes, so verdicts and covered lines are unchanged. The
+    collector and every thread count stay the JVM's own. A runner that
+    configures the JIT itself, or keeps its options in a file, is left alone.
+    """
+    external = runner_jvm_options(environment)
+    return [] if external is None or configures_jit(external) else ['-XX:TieredStopAtLevel=1']
 
 
 def test_source_files(w, root, folder, part, helper_classes=None):

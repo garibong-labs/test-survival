@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from test_survival.config import validate, stage_hash, STAGES
+from test_survival.config import ConfigError, validate, stage_hash, STAGES
 from test_survival.io import read_json, read_csv, write_json, write_csv, resolve_path, result_exists
 from test_survival.adapters.java_maven import JavaMavenAdapter
 from test_survival.stages import batch, control, survive, cover
@@ -127,6 +127,129 @@ from test_survival.policy.baseline import Baseline
 from test_survival.policy.execute import Runs, baseline_tests
 from test_survival.policy.pipeline import Steps
 from test_survival.policy.plan import build_plan
+
+
+def test_jit_profile_is_part_of_every_batch_row_and_never_resumes_the_other(tmp_path, monkeypatch):
+    """A test can observe its JVM's JIT tiers: rows of one profile are not the other's rows."""
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    config = fixture(tmp_path)
+    jobs = []; setup_worker(monkeypatch, jobs)
+    control.run(tmp_path, config); survive.run(tmp_path, config)
+    default_jobs = len(jobs)
+    published = {i: read_json(tmp_path/f'results/baseline-batches/{i}.json') for i in (0, 2, 4, 6)}
+    assert all('test_jvm_tiers' not in row for row in published.values())
+    assert batch.stage_complete(tmp_path, config, 'control') and batch.stage_complete(tmp_path, config, 'survive')
+    # Opting in: nothing measured under the default profile counts as measured.
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    assert not batch.stage_complete(tmp_path, config, 'control') and not batch.stage_complete(tmp_path, config, 'survive')
+    assert batch.Measurements(tmp_path, config, 'survive', record=False).cached(0, 't') is None
+    control.run(tmp_path, config); survive.run(tmp_path, config)
+    assert sorted(j['index'] for j in jobs[default_jobs:]) == sorted(j['index'] for j in jobs[:default_jobs]) == [0, 2, 4, 6]
+    first = {i: read_json(tmp_path/f'results/baseline-batches/{i}.json') for i in (0, 2, 4, 6)}
+    assert all(row['test_jvm_tiers'] == 'first' and row['input_sha256'] != published[i]['input_sha256'] for i, row in first.items())
+    assert len({row['input_sha256'] for row in first.values()}) == 1
+    assert batch.stage_complete(tmp_path, config, 'control') and batch.stage_complete(tmp_path, config, 'survive')
+    before = len(jobs)
+    control.run(tmp_path, config); survive.run(tmp_path, config)
+    assert len(jobs) == before
+    # Leaving the profile: the first-tier rows are not default rows either.
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    assert not batch.stage_complete(tmp_path, config, 'control') and not batch.stage_complete(tmp_path, config, 'survive')
+    # A default row keeps the identity it was published with.
+    assert batch.Measurements(tmp_path, config, 'control', record=False).digest == published[0]['input_sha256']
+
+
+def test_single_stage_runs_refuse_batch_rows_of_the_other_jit_profile(tmp_path, monkeypatch):
+    """`survival run --stage` checks its earlier stages itself: no full run revisits them."""
+    from test_survival import pipeline
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    config = fixture(tmp_path)
+    jobs = []; setup_worker(monkeypatch, jobs)
+    for stage in STAGES[:STAGES.index('control')]:
+        write_json(tmp_path/f'state/{stage}.json', dict(status='completed', config_hash=stage_hash(config, stage)))
+    run = lambda stage: pipeline.run(tmp_path, config, stage=stage, no_panel=True, no_progress=True)
+    rows = lambda: {i: read_json(tmp_path/f'results/baseline-batches/{i}.json').get('test_jvm_tiers', 'default') for i in (0, 2, 4, 6)}
+    run('control'); run('survive'); run('cover')
+    assert rows() == dict.fromkeys((0, 2, 4, 6), 'default')
+    measured = len(jobs)
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    for stage in ('survive', 'cover', 'report'):
+        with pytest.raises(pipeline.PipelineError, match=f'{stage} requires completed, current stage control: its batch records are not of the current measurement'):
+            run(stage)
+    assert len(jobs) == measured and rows() == dict.fromkeys((0, 2, 4, 6), 'default')
+    run('control')
+    assert [j['index'] for j in jobs[measured:]] == [0] and rows()[0] == 'first'
+    # The anchor is of this profile now; the commits after it are not yet.
+    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage survive'):
+        run('cover')
+    run('survive'); run('cover')
+    assert sorted(j['index'] for j in jobs[measured:]) == [0, 2, 4, 6] and rows() == dict.fromkeys((0, 2, 4, 6), 'first')
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    with pytest.raises(pipeline.PipelineError, match='survive requires completed, current stage control'):
+        run('survive')
+    assert rows() == dict.fromkeys((0, 2, 4, 6), 'first')
+
+
+@pytest.mark.parametrize('tiers', [None, 'first'])
+def test_single_stage_runs_build_on_current_rows_whose_coverage_is_unavailable(tmp_path, monkeypatch, tiers):
+    """A coverage timeout leaves verdicts of the selected measurement: cover and
+    report record the gap. Only rows of another measurement are refused."""
+    from test_survival import pipeline
+    if tiers:
+        monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', tiers)
+    else:
+        monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
+    jobs = []; setup_worker(monkeypatch, jobs, missing=True)
+    for stage in STAGES[:STAGES.index('control')]:
+        write_json(tmp_path/f'state/{stage}.json', dict(status='completed', config_hash=stage_hash(config, stage)))
+    run = lambda stage: pipeline.run(tmp_path, config, stage=stage, no_panel=True, no_progress=True)
+    run('control'); run('survive')
+    # The repair predicate still asks for these rows again; the prerequisite does not.
+    assert not batch.stage_complete(tmp_path, config, 'survive') and batch.stage_evidence_current(tmp_path, config, 'survive')
+    measured = len(jobs)
+    run('cover')
+    assert len(jobs) == measured
+    assert read_json(tmp_path/'results/raw-coverage/2-dev.json')['coverage_status'] == 'missing'
+    assert read_json(tmp_path/'results/coverage-consistency.json')['missing']
+    assert read_json(tmp_path/'state/cover.json')['status'] == 'completed'
+    # Report has the same prerequisites (its own work needs the runner, so only they run here).
+    admitted = []
+    with monkeypatch.context() as patched:
+        patched.setattr(pipeline, '_run', lambda exp, config, *, selected, **_: admitted.append(selected))
+        run('report')
+    assert admitted == [('report',)] and len(jobs) == measured
+    # The same rows are another measurement's under the other profile.
+    if tiers:
+        monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    else:
+        monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage control: its batch records are not of the current measurement'):
+        run('cover')
+
+
+def test_policy_measures_under_the_baselines_jit_profile(baseline, monkeypatch):
+    exp, config, _ = baseline
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    b = Baseline(exp, config)
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    with pytest.raises(ConfigError, match='Baseline was measured with SURVIVAL_JVM_TEST_TIERS=default'):
+        Baseline(exp, config)
+    # Policy steps recorded under one profile are refused under the other.
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    default = Steps(b, build_plan(b))
+    default('probe', lambda: None)
+    default('probe', lambda: pytest.fail('a completed step ran again'))
+    write_json(b.path/'results/baseline-batches/0.json', dict(test_jvm_tiers='first'))
+    monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    first = Baseline(exp, config)
+    step = Steps(first, build_plan(first))
+    assert step.digest != default.digest
+    with pytest.raises(ConfigError, match='Policy inputs changed'):
+        step('probe', lambda: pytest.fail('a step of the other profile was resumed'))
+    monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    with pytest.raises(ConfigError, match='Baseline was measured with SURVIVAL_JVM_TEST_TIERS=first'):
+        Baseline(exp, config)
 
 
 def test_policy_imports_batch_lines_without_execution(baseline,monkeypatch):
@@ -684,7 +807,7 @@ def test_snapshot_compiler_drains_late_diagnostics(java_environment):
 
 @pytest.mark.java_integration
 def test_snapshot_helpers_start_beside_the_runners_jvm_options(java_environment, tmp_path):
-    """A runner may give every JVM a collector or JIT settings of its own; the helpers start either way."""
+    """A runner may give every JVM a collector or JIT settings of its own; the helpers and test JVMs start either way."""
     from pathlib import Path
 
     image, _ = java_environment
@@ -693,9 +816,9 @@ def test_snapshot_helpers_start_beside_the_runners_jvm_options(java_environment,
 import os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, '/package')
-from adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS, helper_jvm
+from adapters.snapshot_compile import EXTERNAL_JVM_OPTIONS, helper_jvm, test_jvm
 subprocess.run(['javac', '-d', '/tmp/helpers', '/helpers/SnapshotCompiler.java', '/helpers/SourceInventory.java'], check=True)
-source = Path('/tmp/src/T.java'); source.parent.mkdir(); source.write_text('class T { int one() { return 1; } }\n')
+source = Path('/tmp/src/T.java'); source.parent.mkdir(); source.write_text('class T { int one() { return 1; } public static void main(String[] a) { System.out.println(new T().one()); } }\n')
 Path('/tmp/args').write_text(str(source)+'\n')
 Path('/tmp/runner.args').write_text('-XX:+UseG1GC\n-XX:TieredStopAtLevel=4\n')
 Path('/tmp/vm.options').write_text('-XX:+UseParallelGC\n')
@@ -716,6 +839,9 @@ for number, case in enumerate(cases):
     listed = subprocess.run(['java', '-Xmx256m', *helper_jvm(), '-cp', '/tmp/helpers', 'SourceInventory', '/tmp/src', 'auto'],
                             capture_output=True)
     assert compiled.returncode == 0 and listed.returncode == 0, (case, helper_jvm(), listed.stderr)
+    # A batch's test JVMs take their own option; here one runs the class just compiled.
+    ran = subprocess.run(['java', '-Xmx256m', *test_jvm(), '-cp', str(out), 'T'], capture_output=True)
+    assert ran.returncode == 0 and ran.stdout == b'1\n', (case, test_jvm(), ran.stderr)
     classes.append(((out/'T.class').read_bytes(), listed.stdout))
 assert all(entry == classes[0] for entry in classes)
 print('started', len(classes))

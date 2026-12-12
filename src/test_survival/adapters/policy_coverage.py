@@ -8,7 +8,7 @@ from threading import Lock
 import shutil
 from zipfile import ZipFile
 
-from .snapshot_compile import compile_snapshot, filtered_roots, test_source_files
+from .snapshot_compile import compile_snapshot, filtered_roots, test_jvm, test_source_files
 from .dependencies import RECORD_VERSION
 from . import test_data_runtime
 import sys
@@ -204,8 +204,16 @@ def run(w, job):
             agent_options += ',includes='+(includes_pattern(names) or '__no_production__')
         else:
             agent_options += ',includes='+includes_pattern(job['scope_classes'])
+    # The host states the JIT profile of a survival batch in its job and keys the
+    # batch's records by it. SURVIVAL_JVM_TEST_TIERS in this worker's own
+    # environment (an image, an env file) is not the host's choice and is not read.
+    tiers = job.get('test_jvm_tiers', 'default') if job.get('survival') else 'default'
+    tier_options = test_jvm() if tiers == 'first' else []
     jvm = dict(configured=w.JVM['jacoco'], effective=heap,
                environment={'SURVIVAL_JVM_JACOCO': override} if override else {})
+    if tiers != 'default':
+        jvm['tiers'] = tiers
+        jvm['options'] = tier_options
     w.write_json(work/'coverage-jvm.json', dict(jvm=jvm, agent_options=agent_options))
     methods = rejected; universe = set(); runs = []; files = []; successful = []
     step = CANDIDATE_GROUPS_PER_JVM if job.get('candidate_suite') else MAX_SNAPSHOT_GROUPS
@@ -226,7 +234,7 @@ def run(w, job):
                                    '-javaagent:'+str(initializer_agent)]
         with test_data_runtime.runtime_slot(w.EXP/'work/runtime/slots') as cwd:
             staging = ['-Dsurvival.python='+sys.executable, '-Dsurvival.stage='+test_data_runtime.__file__]
-            run = w.execute(['java', '-Xmx'+heap, *staging, *scope_options, '-Dsurvival.memory='+str(memory),
+            run = w.execute(['java', '-Xmx'+heap, *tier_options, *staging, *scope_options, '-Dsurvival.memory='+str(memory),
                              f'-javaagent:{agent}={agent_options}', *initializer_options, '-cp', str(helper)+':'+helper_cp,
                              'PerTestCoverage', str(chunk_manifest)], cwd, chunk/'console.txt',
                             w.TIMEOUTS['test_class']*len(tests))

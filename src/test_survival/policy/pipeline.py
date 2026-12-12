@@ -6,7 +6,7 @@ import shutil
 import time
 import traceback
 
-from ..config import ConfigError, canonical_hash, load, result_inputs
+from ..config import ConfigError, canonical_hash, load, result_inputs, test_jvm_tiers
 from ..display import UTC_DISPLAY
 from ..io import logical_glob, resolve_path, atomic_text, now, read_csv, read_json, write_json
 from ..log_progress import run_logging
@@ -23,8 +23,14 @@ class Steps:
     def __init__(self, baseline, plan, progress=None):
         self.b = baseline
         self.progress = progress
-        self.digest = canonical_hash(dict(evidence_version=3, config=result_inputs(baseline.execution_config), policies=digest_options(baseline.options), plan=digest_plan(plan),
-                                          frozen=baseline.frozen, survival=baseline.curves))
+        inputs = dict(evidence_version=3, config=result_inputs(baseline.execution_config), policies=digest_options(baseline.options), plan=digest_plan(plan),
+                      frozen=baseline.frozen, survival=baseline.curves)
+        # Policy rows are measured by the same batch JVMs as the baseline's. Their
+        # JIT profile is part of the evidence, so steps recorded under one profile
+        # are refused under another. The default adds no key: its steps stay valid.
+        if test_jvm_tiers() != 'default':
+            inputs['test_jvm'] = dict(tiers=test_jvm_tiers())
+        self.digest = canonical_hash(inputs)
 
     def baseline_coverage(self):
         digests = {}

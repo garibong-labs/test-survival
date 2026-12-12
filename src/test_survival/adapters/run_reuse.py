@@ -177,18 +177,25 @@ _FROZEN_TREE_EQUIVALENT = {
     # a requested method are unchanged, so screening evidence stays reusable.
     'c7e731fb64612c3b7a80744e2d86310551f9ff5ac536c52074d19009d9f3aeb2':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
-    # java_maven.py admitting screening records written before PRE_FILE_UNITS.
-    # It adds accepted record keys only: nothing is compiled, run or measured
-    # differently by this file.
-    '21302757a9bddb9d5180dc77d446ac82f7386283f1d113fbbe9212e5179a1e20':
+    # java_maven.py admitting screening records written before PRE_FILE_UNITS,
+    # and stating SURVIVAL_JVM_TEST_TIERS in the job of a survival batch. The
+    # first adds accepted record keys only; the second does nothing unless that
+    # variable is set, and batch records are then keyed by it (stages/batch.py).
+    '3535a703d5fe827e8b48d53d36b7d5e09f57e18e9ff463ce4818f286153fd4cc':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',
     # snapshot_compile.py starting its inventory and compile helpers on the first
     # JIT tier, with one compiler thread and the serial collector, unless the
     # runner's environment configures either. Only the helper JVM's own startup
     # options changed: javac gets the same sources and options and writes the
     # same class files and diagnostics.
-    'adf0e862065699592b0bb6026d34b31ac7a8a6bb024d2f28a2ba96c598861148':
+    'cd4b44110dc2d7557ce75b82f1e557a4366a0fd48672c80c788110b3d7ef1888':
         'c9f95c28d99e5d097f9aa84e81527ce702c6a31f17664a8c309869d6c819452b',
+    # policy_coverage.py able to start a survival batch's test JVMs on the first
+    # JIT tier. It does so only for a job the host marked with that profile
+    # (SURVIVAL_JVM_TEST_TIERS=first), which batch records are keyed by; any
+    # other job launches as before.
+    '5fee7820bc5649f05d004cd31c3487a9bf24065ba48b59be3d9d493e46e1a89b':
+        'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':
         '6d79a1f3858e6c19dcab5c853a31b0f26a191d7bb465536e1b5b53d114555167',
@@ -198,6 +205,11 @@ _FROZEN_TREE_EQUIVALENT = {
     # PerTestCoverage.java
     'e20d02cdde5f910939230b2e3a12baa9e2e770e2780c73075a842c56c1f82da4':
         '1c780521de8bce26eb012c2fd20c08c03d42b527de9b4d39ebe64e35681f43f2',
+    # batch.py keying its rows by SURVIVAL_JVM_TEST_TIERS when that profile is
+    # set, and auditing a stage's rows without their coverage for single-stage
+    # runs. The default profile adds nothing to the key and measures as before.
+    '04d7e652ae23e52754697fffc1060776c2eed91d60441721155c069deec734f5':
+        'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':
         '6cbf7d5dcaa136f148e63dedb04f47618ab3ee4354e630e20b20dc36a1876997',
