@@ -13,10 +13,27 @@ from test_survival.io import write_json
     (True, 'b22a9dfa56fad480fbb7b6380b6cd5e50813ba78401ccb8bac99285056814981'),
 ])
 def test_parallel_workers_preserve_base_provenance(tmp_path, production, expected):
-    # Canonical hashes of the complete mappings reported by main at 76b4cc7.
+    # Canonical hashes of the complete mappings reported by main at 76b4cc7,
+    # which main still reported at 011f86e. Batch measurements then began to
+    # compile generated files alone and to restore system properties between
+    # groups: the files that do so differ, and nothing else does.
+    from test_survival.adapters.run_reuse import PRE_FILE_UNITS
     config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
     actual = JavaMavenAdapter(tmp_path, config).provenance(production_coverage=production)
-    assert canonical_hash(actual) == expected
+    assert canonical_hash({**actual, **PRE_FILE_UNITS}) == expected
+    assert all(actual[name] != digest for name, digest in PRE_FILE_UNITS.items())
+
+
+def test_screening_records_survive_the_file_unit_change_and_measurements_do_not(tmp_path):
+    from test_survival.adapters.run_reuse import PRE_FILE_UNITS, survival_provenance_matches
+    config = validate(dict(name='resume', project={'repo': '/unused'}, anchor='t'))
+    adapter = JavaMavenAdapter(tmp_path, config)
+    source = tmp_path/'T.java'; source.write_text('class T {}')
+    before = {**adapter.provenance(), **PRE_FILE_UNITS}
+    keys = adapter.screen_fingerprints(source, 1)
+    assert keys[0] == adapter.screen_fingerprint(source, 1)
+    assert adapter.screen_fingerprint(source, 1, provenance=before) in keys[1:]
+    assert not survival_provenance_matches(before, adapter.provenance())
 
 
 def test_operational_changes_reuse_build_run_and_method_coverage(tmp_path, monkeypatch):

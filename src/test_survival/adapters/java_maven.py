@@ -451,14 +451,17 @@ class JavaMavenAdapter:
                                'runner':self.provenance() if provenance is None else provenance})
 
     def screen_fingerprints(self, source, repeats, *, provenance=None):
-        from .run_reuse import pre_footprint_provenance, test_data_layouts, PRE_BATCH, PRE_REACTOR
+        from .run_reuse import pre_footprint_provenance, test_data_layouts, PRE_BATCH, PRE_FILE_UNITS, PRE_REACTOR
         provenance = self.provenance() if provenance is None else provenance
         keys = []
-        for layout in test_data_layouts(provenance):
-            old = {**layout, **PRE_BATCH}
-            keys += [self.screen_fingerprint(source, repeats, provenance=p) for p in
-                     (layout, pre_footprint_provenance(layout), old, pre_footprint_provenance(old),
-                      {**layout, **PRE_REACTOR})]
+        # The current key first. Then the same eras as written before batch
+        # measurements compiled generated files alone, which screening never used.
+        for current in (provenance, {**provenance, **PRE_FILE_UNITS}):
+            for layout in test_data_layouts(current):
+                old = {**layout, **PRE_BATCH}
+                keys += [self.screen_fingerprint(source, repeats, provenance=p) for p in
+                         (layout, pre_footprint_provenance(layout), old, pre_footprint_provenance(old),
+                          {**layout, **PRE_REACTOR})]
         return tuple(dict.fromkeys(keys))
 
     def screen_file(self, group, round_name, source, repeats, number):

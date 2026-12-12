@@ -170,7 +170,7 @@ def jacoco_version(classes):
     return '0.8.12'
 
 
-def run_file(index,group,filename,members,part,coverage_file=None,repetitions=1,retry=True,precompiled=None,environment_retry=None,compiler=None):
+def run_file(index,group,filename,members,part,coverage_file=None,repetitions=1,retry=True,precompiled=None,environment_retry=None,compiler=None,alone=False):
     folder,cp=classpath(index)
     part.mkdir(parents=True,exist_ok=True)
     classes=part/'classes';classes.mkdir(exist_ok=True)
@@ -183,7 +183,7 @@ def run_file(index,group,filename,members,part,coverage_file=None,repetitions=1,
             from .snapshot_compile import compile_snapshot
         except ImportError:
             from adapters.snapshot_compile import compile_snapshot
-        classes,compile_run=compile_snapshot(sys.modules[__name__],sourcepath,[source],part/'snapshot',cp,folder,compiler=compiler)
+        classes,compile_run=compile_snapshot(sys.modules[__name__],sourcepath,[source],part/'snapshot',cp,folder,compiler=compiler,alone=alone)
     elif compiler is not None:
         compile_run=compiler.compile([source],sourcepath,cp,classes,folder,part/'javac.txt',JVM['javac'],TIMEOUTS['compile'])
     else:

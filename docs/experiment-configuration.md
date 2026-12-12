@@ -216,8 +216,8 @@ survival: {execution: batch}
 
 `survival.execution` defaults to `legacy`; omitted settings keep existing result
 fingerprints. Batch measures control at t and each evaluable index with the
-shared policy worker: frozen source roots compile once on the successful path,
-and tests run in bounded JVM chunks. Survival and per-test **scope** line hits
+shared policy worker: the developer source root compiles once on the successful path,
+each generated test file compiles apart from the other test files of its folder, and tests run in bounded JVM chunks. Survival and per-test **scope** line hits
 come from the same pass. `cover` only aggregates these records; it does not run
 tests. Batch writes scope line CSVs and raw hits, **no group coverage XML**.
 `changed-lines.csv` retains its columns, with `all` and `other` unavailable
@@ -257,9 +257,15 @@ state and scope lines, with their actual execution index recorded in raw results
 Affected commit indices run in order. Within each index, the worker compiles
 source roots, runs test JVM chunks, then lists dependency sources for the
 measured tests. Each phase runs up to `runner.workers.survive` tasks at once.
-Only roots with execution demand compile. Their compile set includes the
+Only roots with execution demand compile. A developer root's compile set includes the
 selected test files plus non-test helpers, with referenced sources
-available to javac; `all` compiles the full eligible root. Both use iterative
+available to javac; `all` compiles the full eligible root. A generated test
+file compiles apart from the other test files of its folder, as screening
+compiled it: its compile set is the file plus the folder's non-test helpers,
+the folder is the sourcepath, and its classes go to an output directory of
+its own. Another test file of the folder (for example one that declares a
+stand-in for a production class) cannot fail its compilation or replace the
+classes its tests load. Both use iterative
 error-file removal. Raw records and final summaries include executed/carried
 counts, and JVM run evidence includes peak RSS and heap-pool peaks. See
 [selection result formats](result-formats.md#affected-selection-records) and

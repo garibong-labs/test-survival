@@ -85,20 +85,34 @@ class Dependencies:
             source = (package+'/' if package else '')+(info['source'] or '')
             if source in declarations: self.files[name] = 'src/main/java/'+source
         self.snapshots = {}
+        self.sources = {}
 
     def prepare(self, pairs, run_tasks=map):
         pending = dict.fromkeys(pair for pair in pairs if pair not in self.snapshots)
+        # Files compiled alone have classes of their own and share their root:
+        # its sources are listed once, not once per file.
+        roots = dict.fromkeys(root for _, root in pending if root not in self.sources)
 
-        def load(item):
-            number, (classes, root) = item
+        def list_sources(item):
+            number, root = item
             try:
-                graph = class_inventory(classes)
-                _, identifiers = source_inventory(self.w, root, self.folder, self.work, 'test-'+str(number), self.helper_classes)
-                return graph, identifiers
+                return source_inventory(self.w, root, self.folder, self.work, 'test-'+str(number), self.helper_classes)[1]
             except (ValueError, OSError, RuntimeError) as exc:
                 return exc.with_traceback(None)
 
-        listings = run_tasks(load, enumerate(pending, start=len(self.snapshots)))
+        self.sources.update(zip(roots, run_tasks(list_sources, enumerate(roots, start=len(self.sources)))))
+
+        def load(pair):
+            classes, root = pair
+            identifiers = self.sources[root]
+            if isinstance(identifiers, Exception):
+                return identifiers
+            try:
+                return class_inventory(classes), identifiers
+            except (ValueError, OSError, RuntimeError) as exc:
+                return exc.with_traceback(None)
+
+        listings = run_tasks(load, pending)
         self.snapshots.update(zip(pending, listings))
 
     def snapshot(self, classes, root):

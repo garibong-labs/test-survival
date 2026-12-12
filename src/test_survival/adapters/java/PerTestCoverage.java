@@ -57,6 +57,14 @@ public final class PerTestCoverage implements TestExecutionListener {
     public static final class Initializers implements ClassFileTransformer {
         private final Set<Path> roots = new HashSet<>();
         private final Set<String> classes = new HashSet<>();
+        private static volatile boolean failed;
+
+        /** The property reaches listeners in other class loaders. The field
+         * survives a test that clears the JVM's system properties. */
+        private static void fail() {
+            failed = true;
+            System.setProperty("survival.initializer.failure", "true");
+        }
 
         public static void premain(String args, Instrumentation instrumentation) throws Exception {
             Initializers transformer = new Initializers();
@@ -79,7 +87,7 @@ public final class PerTestCoverage implements TestExecutionListener {
                 if (domain == null || domain.getCodeSource() == null ||
                     !domain.getCodeSource().getLocation().getProtocol().equals("file") ||
                     !roots.contains(Path.of(domain.getCodeSource().getLocation().toURI()).toRealPath())) {
-                    System.setProperty("survival.initializer.failure", "true");
+                    fail();
                     return null;
                 }
                 ClassReader reader = new ClassReader(bytes);
@@ -108,14 +116,14 @@ public final class PerTestCoverage implements TestExecutionListener {
                 // bytecode intact and conservatively invalidate attribution.
                 if (!Boolean.TRUE.equals(Class.forName("PerTestCoverage", false, loader)
                         .getMethod("hasDependencyListener").invoke(null))) {
-                    System.setProperty("survival.initializer.failure", "true");
+                    fail();
                     return null;
                 }
                 return writer.toByteArray();
             } catch (Throwable ex) {
                 // A transformer failure must not change the tests' behavior or
                 // silently leave their dependency evidence bounded.
-                System.setProperty("survival.initializer.failure", "true");
+                fail();
                 return null;
             }
         }
@@ -337,11 +345,23 @@ public final class PerTestCoverage implements TestExecutionListener {
         if (listener.failure != null) throw new IllegalStateException("Per-test coverage failed", listener.failure);
     }
 
-    private static void resources(Path source) throws Exception {
+    private static void resources(Properties launch, Path source) throws Exception {
         // The Python worker holds the exclusive lease until this JVM exits.
-        var reset = new ProcessBuilder(System.getProperty("survival.python"),
-            System.getProperty("survival.stage"), source.toString()).inheritIO().start();
+        var reset = new ProcessBuilder(launch.getProperty("survival.python"),
+            launch.getProperty("survival.stage"), source.toString()).inheritIO().start();
         if (reset.waitFor() != 0) throw new IOException("Cannot stage test data from " + source);
+    }
+
+    /** A test may clear, change or replace the JVM's system properties (a test
+     * of a system-property reader does). The next group gets back every
+     * property the JVM was launched with, at its launch value. */
+    private static void restoreProperties(Properties launch) {
+        Properties current = System.getProperties();
+        for (String name : launch.stringPropertyNames()) {
+            String value = launch.getProperty(name);
+            if (!value.equals(current.getProperty(name))) System.setProperty(name, value);
+        }
+        if (Initializers.failed) System.setProperty("survival.initializer.failure", "true");
     }
 
     /** Analyze only to enumerate executable scope lines, including empty groups.
@@ -388,18 +408,20 @@ public final class PerTestCoverage implements TestExecutionListener {
         // Each line: output, production classes, selector file, isolated runtime classpath.
         Map<Path, Map<String, byte[]>> bytecode = new HashMap<>();
         Set<String> selectedScope = readScope();
+        Properties launch = (Properties) System.getProperties().clone();
         for (String line : Files.readAllLines(Paths.get(args[0]))) {
             String[] p = line.split("\t", -1);
             Path production = Paths.get(p[1]).toRealPath();
             if (!bytecode.containsKey(production)) bytecode.put(production, loadClasses(production, selectedScope));
-            if (p.length > 4) resources(Paths.get(p[4]));
+            if (p.length > 4) resources(launch, Paths.get(p[4]));
             URL[] urls = Arrays.stream(p[3].split(File.pathSeparator)).map(s -> {
                 try { return Paths.get(s).toUri().toURL(); } catch (Exception e) { throw new IllegalArgumentException(e); }
             }).toArray(URL[]::new);
-            boolean isolate = Boolean.getBoolean("survival.coverage.isolateMethods");
+            boolean isolate = Boolean.parseBoolean(launch.getProperty("survival.coverage.isolateMethods"));
             List<String> selections = isolate ? Files.readAllLines(Paths.get(p[2])) : Collections.singletonList(null);
             int selector = 0;
             for (String selection : selections) {
+                restoreProperties(launch);
                 ClassLoader prior = Thread.currentThread().getContextClassLoader();
                 try (var snapshot = new PerTestCoverageLoader(urls)) {
                     URLClassLoader loader = snapshot.loader();
