@@ -151,7 +151,9 @@ Compose) is ignored.
   stage runs again before survive. Generation, screening and builds are not
   measured by these JVMs and are kept. `survival run --stage survive` (or
   `cover`, `report`) refuses to build on control or survive rows of the other
-  profile: run `--stage control` first, or a full `survival run`.
+  profile: run `--stage control` first, or a full `survival run`. Rows of the
+  selected profile whose coverage could not be collected are accepted, and
+  cover reports them as unavailable.
 - A policy experiment must run under its baseline's profile. Another value is
   refused when the baseline is opened, and policy steps recorded under one
   profile are refused under the other (`Policy inputs changed`).

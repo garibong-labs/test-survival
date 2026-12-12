@@ -206,8 +206,9 @@ _FROZEN_TREE_EQUIVALENT = {
     'e20d02cdde5f910939230b2e3a12baa9e2e770e2780c73075a842c56c1f82da4':
         '1c780521de8bce26eb012c2fd20c08c03d42b527de9b4d39ebe64e35681f43f2',
     # batch.py keying its rows by SURVIVAL_JVM_TEST_TIERS when that profile is
-    # set. The default profile adds nothing to the key and measures as before.
-    '17fb352df42f5fabdc6a32d4c1d40b7f47f5b62231e0818bc03a29a9d9c405e1':
+    # set, and auditing a stage's rows without their coverage for single-stage
+    # runs. The default profile adds nothing to the key and measures as before.
+    '04d7e652ae23e52754697fffc1060776c2eed91d60441721155c069deec734f5':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':

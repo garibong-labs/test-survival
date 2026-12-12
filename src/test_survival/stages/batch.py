@@ -381,8 +381,11 @@ def projection_complete(path, *, method_ids=None, digest=None, skipped_sha=None,
     return memo.get(path, (method_ids, digest, skipped_sha), check)
 
 
-def completed_items(exp, config, stage, *, historical=False, projection_memo=None):
-    """Read-only completeness audit shared by resume, log and panel progress."""
+def completed_items(exp, config, stage, *, historical=False, projection_memo=None, require_lines=True):
+    """Read-only completeness audit shared by resume, log and panel progress.
+
+    `require_lines=False` counts a current row whose coverage is unavailable:
+    its verdicts are evidence of this measurement, which no repair has to precede."""
     from .survive import skipped_commits, raw_folder
     # Status visits every stage, including those whose inputs have not been
     # produced yet. Missing inputs are pending, not an empty completed batch.
@@ -434,7 +437,7 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
         record = m.cached(i,r['sha'],require_lines=False,historical=historical)
         if record is None:
             continue
-        valid = (stage == 'control' and config['survival'].get('control_failures') == 'exclude') or complete_lines(record)
+        valid = (stage == 'control' and config['survival'].get('control_failures') == 'exclude') or not require_lines or complete_lines(record)
         if stage == 'survive' and m.selector:
             for t in record['methods']:
                 k = identity(t)
@@ -455,4 +458,16 @@ def stage_complete(exp, config, stage):
     if stage not in ('control', 'survive'):
         return True
     completed, total = completed_items(exp, config, stage)
+    return total is not None and len(completed) == total
+
+
+def stage_evidence_current(exp, config, stage):
+    """Whether every row of a completed stage belongs to the measurement now selected.
+
+    A later stage run on its own builds on these rows. They must carry the
+    current key (inputs, tool and JIT profile) and membership; coverage a batch
+    could not collect is reported as unavailable by cover and is no obstacle."""
+    if stage not in ('control', 'survive'):
+        return True
+    completed, total = completed_items(exp, config, stage, require_lines=False)
     return total is not None and len(completed) == total

@@ -174,7 +174,7 @@ def test_single_stage_runs_refuse_batch_rows_of_the_other_jit_profile(tmp_path, 
     measured = len(jobs)
     monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
     for stage in ('survive', 'cover', 'report'):
-        with pytest.raises(pipeline.PipelineError, match=f'{stage} requires completed, current stage control: its batch records are not current'):
+        with pytest.raises(pipeline.PipelineError, match=f'{stage} requires completed, current stage control: its batch records are not of the current measurement'):
             run(stage)
     assert len(jobs) == measured and rows() == dict.fromkeys((0, 2, 4, 6), 'default')
     run('control')
@@ -188,6 +188,44 @@ def test_single_stage_runs_refuse_batch_rows_of_the_other_jit_profile(tmp_path, 
     with pytest.raises(pipeline.PipelineError, match='survive requires completed, current stage control'):
         run('survive')
     assert rows() == dict.fromkeys((0, 2, 4, 6), 'first')
+
+
+@pytest.mark.parametrize('tiers', [None, 'first'])
+def test_single_stage_runs_build_on_current_rows_whose_coverage_is_unavailable(tmp_path, monkeypatch, tiers):
+    """A coverage timeout leaves verdicts of the selected measurement: cover and
+    report record the gap. Only rows of another measurement are refused."""
+    from test_survival import pipeline
+    if tiers:
+        monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', tiers)
+    else:
+        monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
+    config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
+    jobs = []; setup_worker(monkeypatch, jobs, missing=True)
+    for stage in STAGES[:STAGES.index('control')]:
+        write_json(tmp_path/f'state/{stage}.json', dict(status='completed', config_hash=stage_hash(config, stage)))
+    run = lambda stage: pipeline.run(tmp_path, config, stage=stage, no_panel=True, no_progress=True)
+    run('control'); run('survive')
+    # The repair predicate still asks for these rows again; the prerequisite does not.
+    assert not batch.stage_complete(tmp_path, config, 'survive') and batch.stage_evidence_current(tmp_path, config, 'survive')
+    measured = len(jobs)
+    run('cover')
+    assert len(jobs) == measured
+    assert read_json(tmp_path/'results/raw-coverage/2-dev.json')['coverage_status'] == 'missing'
+    assert read_json(tmp_path/'results/coverage-consistency.json')['missing']
+    assert read_json(tmp_path/'state/cover.json')['status'] == 'completed'
+    # Report has the same prerequisites (its own work needs the runner, so only they run here).
+    admitted = []
+    with monkeypatch.context() as patched:
+        patched.setattr(pipeline, '_run', lambda exp, config, *, selected, **_: admitted.append(selected))
+        run('report')
+    assert admitted == [('report',)] and len(jobs) == measured
+    # The same rows are another measurement's under the other profile.
+    if tiers:
+        monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
+    else:
+        monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
+    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage control: its batch records are not of the current measurement'):
+        run('cover')
 
 
 def test_policy_measures_under_the_baselines_jit_profile(baseline, monkeypatch):
