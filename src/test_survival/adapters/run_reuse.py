@@ -196,6 +196,13 @@ _FROZEN_TREE_EQUIVALENT = {
     # other job launches as before.
     '5fee7820bc5649f05d004cd31c3487a9bf24065ba48b59be3d9d493e46e1a89b':
         'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0',
+    # policy_coverage.py running each group of a failed survival chunk again in a
+    # JVM of its own, with twice the heap, before it falls back to the test
+    # launcher. A batch without a failed chunk launches and records as before.
+    # A group the previous revision lost has rows without lines, which are
+    # measured again whatever their key, so records keyed by it stay valid.
+    '91d65e2a36bb66c7818fe5d014edafafdbc398d24ada91a5fddf15264a60d288':
+        'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':
         '6d79a1f3858e6c19dcab5c853a31b0f26a191d7bb465536e1b5b53d114555167',

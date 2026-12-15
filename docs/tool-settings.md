@@ -168,8 +168,16 @@ The `SURVIVAL_JVM_JACOCO` override never enters stage hashes, build fingerprints
 It does not affect compilation, fallback test launchers or legacy baseline coverage. Batch baseline launches use this override and
 record their logs under `work/baseline-batches/<index>/`.
 Policy survival instrumentation is restricted to packages from the saved scope;
-each JVM processes at most eight snapshot groups, sequentially. Failed chunks
-fall back independently, preserving successful chunks' coverage.
+each JVM processes at most eight snapshot groups, sequentially. When a survival
+chunk's JVM fails or times out, each of its groups (one generated test file, or
+one developer source root) runs again in a JVM of its own with twice the heap
+(`runner.jvm.jacoco` or `SURVIVAL_JVM_JACOCO`, times two). A group that measures
+alone keeps its verdicts and lines; only a group whose own JVM fails again falls
+back to the test launcher, which records verdicts without lines. Successful
+chunks' coverage is preserved either way. A test file can exhaust the heap or
+the stack only after the files that ran before it in the same JVM: running alone
+recovers its lines, and its group's coverage at that index, at the cost of one
+JVM per group of the failed chunk.
 
 Coverage version 3 recomputes version-2 policy records with missing coverage on
 resume without `--force`. Version-2 complete coverage, completed pools, imported

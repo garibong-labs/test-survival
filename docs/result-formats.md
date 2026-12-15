@@ -100,6 +100,10 @@ and report formats, with these explicit differences:
 - `results/baseline-batches/<index>.json.gz` stores the shared observation grid,
   input and runner identities, coverage schema, scope executable `universe`,
   `compile` attempts, chunk `runs`, fallback `files`, and canonical methods.
+  A failed chunk's entry in `runs` is followed by one entry per group run again
+  alone, with `retry: alone`, `groups: 1` and the `heap` it ran with.
+  `coverage_status` is `missing` only when some group's own JVM also failed;
+  its methods then come from the fallback and carry no `lines`.
   `<index>-measurement.json` retains the worker's latest measurement evidence.
 - Group raw/control records add `execution: batch`, `batch_input_sha256`,
   `measurement_source`, `coverage_version`, `coverage_status`, `coverage_reason`,

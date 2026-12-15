@@ -62,6 +62,20 @@ def test_first_tier_test_jvms_keep_every_record_key(tmp_path):
     assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != reported
 
 
+def test_alone_retries_of_failed_chunks_keep_every_record_key(tmp_path):
+    # policy_coverage.py as main had it at e6a2fb7. A failed survival chunk then
+    # began to run each of its groups again alone before falling back: a batch
+    # without a failed chunk is written as before, and a lineless row of a lost
+    # group is measured again under any key, so records keyed by it stay valid.
+    from pathlib import Path
+    import test_survival.adapters.policy_coverage as module
+    from test_survival.adapters.run_reuse import frozen_tree_fingerprint
+    current = hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+    previous = '5fee7820bc5649f05d004cd31c3487a9bf24065ba48b59be3d9d493e46e1a89b'
+    assert current != previous
+    assert frozen_tree_fingerprint(current) == frozen_tree_fingerprint(previous)
+
+
 def test_unreadable_screening_reports_keep_every_record_key(tmp_path):
     # java_worker.py as main had it at bd24252. Screening then began to record
     # the methods of a file whose run left an unreadable launcher report as

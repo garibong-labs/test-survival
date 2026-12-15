@@ -26,7 +26,8 @@ def test_includes_pattern(classes, expected):
 
 @pytest.mark.parametrize('failure', [None, 'exit', 'timeout'])
 @pytest.mark.parametrize('override', [None, '2g', '3g'])
-def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkeypatch, failure, override):
+@pytest.mark.parametrize('alone_failure', [None, 'exit', 'timeout'])
+def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkeypatch, failure, override, alone_failure):
     monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
     if override:
         monkeypatch.setenv('SURVIVAL_JVM_JACOCO', override)
@@ -43,7 +44,9 @@ def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkey
             return dict(exit_code=0)
         rows = Path(command[-1]).read_text().splitlines()
         calls.append((command, rows, timeout))
-        failed = len(calls) == 2 and failure
+        # The second chunk fails; run alone, the fourth of its files fails again.
+        failed = (len(calls) == 2 and failure) or (len(calls) == 6 and failure and alone_failure)
+        kind = failure if len(calls) == 2 else alone_failure
         # Even a failed JVM can leave partial dumps. They must be discarded.
         for row in rows:
             output, _, _, *_ = row.split('\t')
@@ -51,8 +54,8 @@ def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkey
             (output/'tests.tsv').write_text('0\tTest\tworks\tSUCCESSFUL\t\n1\tTest\tworks\tSUCCESSFUL\t\n')
             (output/'0.tsv').write_text('src/main/java/p/Production.java\t1\ttrue\noutside.java\t7\ttrue\n')
             (output/'1.tsv').write_text('src/main/java/p/Production.java\t2\ttrue\n')
-        return dict(exit_code=1 if failed and failure == 'exit' else 0,
-                    timeout=bool(failed and failure == 'timeout'), log=str(log.relative_to(tmp_path)))
+        return dict(exit_code=1 if failed and kind == 'exit' else 0,
+                    timeout=bool(failed and kind == 'timeout'), log=str(log.relative_to(tmp_path)))
     def run_file(index, group, filename, members, part, **kwargs):
         fallback.extend(t['id'] for t in members)
         assert kwargs == dict(retry=False, environment_retry=False, alone=True)
@@ -63,27 +66,62 @@ def test_chunks_preserve_successful_coverage_and_limit_fallback(tmp_path, monkey
     policy_coverage.run(w, dict(index=107, sha='sha', methods=tests, survival=True, work='work/job', output='result.json',
                                 scope_files=['src/main/java/p/Production.java'], scope_classes=['p.Production']))
     result = read_json(tmp_path/'result.json')
-    assert [len(rows) for _, rows, _ in calls] == [8, 8, 2]
-    assert [timeout for _, _, timeout in calls] == [80, 80, 20]
-    assert all('-Xmx'+(override or '1g') in command for command, _, _ in calls)
+    heap = override or '1g'
+    alone = 8 if failure else 0
+    assert [len(rows) for _, rows, _ in calls] == [8, 8, *[1]*alone, 2]
+    assert [timeout for _, _, timeout in calls] == [80, 80, *[10]*alone, 20]
+    # Each file of the failed chunk runs again alone, with twice the heap.
+    assert ['-Xmx'+heap in command for command, _, _ in calls] == [True, True, *[False]*alone, True]
+    assert all('-Xmx'+policy_coverage.scaled_heap(heap) in command for command, _, _ in calls[2:2+alone])
+    assert [rows[0].split('\t')[0] for _, rows, _ in calls[2:2+alone]] == [str(tmp_path/f'work/job/{i}/dumps') for i in range(8, 8+alone)]
     # The default profile launches as it always did.
     assert not any(a.startswith('-XX:') for command, _, _ in calls for a in command)
     assert {next(a for a in command if a.startswith('-javaagent:')) for command, _, _ in calls} == {
         f'-javaagent:{tmp_path}/work/libs/org.jacoco.agent-0.8.14-runtime.jar=output=none,dumponexit=false,includes=p.*'}
-    assert result['coverage_status'] == ('missing' if failure else 'complete')
-    assert fallback == ([str(i) for i in range(8, 16)] if failure else [])
+    lost = ['11'] if failure and alone_failure else []
+    assert result['coverage_status'] == ('missing' if lost else 'complete')
+    assert result['coverage_reason'] == ('batch JVM failed or timed out' if lost else '')
+    assert fallback == lost
     assert len(result['methods']) == 18
     for t in result['methods']:
         if t['id'] in fallback:
             assert 'lines' not in t
         else:
+            # A file measured again alone keeps only its own dump, not the failed JVM's.
             assert t['lines'] == [['src/main/java/p/Production.java', 1], ['src/main/java/p/Production.java', 2]]
     assert result['universe'] == [['src/main/java/p/Production.java', 1], ['src/main/java/p/Production.java', 2]]
-    assert result['jvm'] == dict(configured='1g', effective=override or '1g',
+    assert result['jvm'] == dict(configured='1g', effective=heap,
                                  environment={'SURVIVAL_JVM_JACOCO':override} if override else {})
     assert read_json(tmp_path/'work/job/coverage-jvm.json')['jvm'] == result['jvm']
     assert w.JVM == {'jacoco':'1g'}
-    assert [r['groups'] for r in result['runs']] == [8, 8, 2]
+    assert [r['groups'] for r in result['runs']] == [8, 8, *[1]*alone, 2]
+    assert [r.get('retry') for r in result['runs']] == [None, None, *['alone']*alone, None]
+    assert [r.get('heap') for r in result['runs']] == [None, None, *[policy_coverage.scaled_heap(heap)]*alone, None]
+
+
+@pytest.mark.parametrize('heap,expected', [('1g', '2g'), ('2g', '4g'), ('3G', '6G'), ('1536m', '3072m'), ('1048576k', '2097152k'),
+                                           ('2147483648', '4294967296'), ('', ''), ('2.5g', '2.5g')])
+def test_scaled_heap(heap, expected):
+    assert policy_coverage.scaled_heap(heap) == expected
+
+
+def test_a_failed_chunk_outside_survival_still_stops_the_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(policy_coverage, 'compile_snapshot', lambda *a, **kw: (tmp_path/'classes', {'exit_code':0}))
+    monkeypatch.setattr(policy_coverage, 'test_source_files', lambda *a, **kw: set())
+    tests = [dict(id=str(i), file=f'pool/{i}/Test.java', source_root=f'pool/{i}', file_hash=str(i),
+                  execution_hash=str(i), **{'class':'Test'}, method='works') for i in range(3)]
+    launches = []
+    def execute(command, cwd, log, timeout):
+        if 'PerTestCoverage' not in command:
+            return dict(exit_code=0)
+        launches.append(command)
+        return dict(exit_code=1, log=str(log.relative_to(tmp_path)))
+    w = SimpleNamespace(EXP=tmp_path, HELPERS=tmp_path, JVM={'jacoco':'1g'},
+                        TIMEOUTS={'compile':30, 'test_class':10}, classpath=lambda _: (tmp_path, ''),
+                        jacoco_version=lambda _: '0.8.14', execute=execute, run_file=None, write_json=write_json)
+    with pytest.raises(RuntimeError, match='Per-test coverage JVM failed'):
+        policy_coverage.run(w, dict(index=1, sha='sha', methods=tests, work='work/job', output='result.json'))
+    assert len(launches) == 1
 
 
 def test_heap_override_is_forwarded_and_recorded_without_hash_changes(baseline, monkeypatch):

@@ -22,6 +22,18 @@ MAX_SNAPSHOT_GROUPS = 8
 # at the end of each JVM discards the leaked threads and loaders together.
 CANDIDATE_TESTS_PER_GROUP = 64
 CANDIDATE_GROUPS_PER_JVM = 1
+# Coverage lost by a failed batch JVM is unavailable, and a group lacking one
+# member's lines has no coverage at that index. Before a survival batch gives up
+# the lines of a failed JVM's groups, it runs each group again in a JVM of its own
+# with this many times the heap: one test file can exhaust the heap or the stack
+# only together with the files that ran before it in the same JVM.
+ALONE_HEAP_FACTOR = 2
+
+
+def scaled_heap(heap, factor=ALONE_HEAP_FACTOR):
+    """An -Xmx size times factor, in the same unit; an unparsable size unchanged."""
+    number = heap.rstrip('kKmMgGtT')
+    return str(int(number)*factor)+heap[len(number):] if number.isdigit() else heap
 
 
 def includes_pattern(classes):
@@ -217,11 +229,13 @@ def run(w, job):
     w.write_json(work/'coverage-jvm.json', dict(jvm=jvm, agent_options=agent_options))
     methods = rejected; universe = set(); runs = []; files = []; successful = []
     step = CANDIDATE_GROUPS_PER_JVM if job.get('candidate_suite') else MAX_SNAPSHOT_GROUPS
-    def launch(start):
-        chunk = work/'chunks'/str(start//step); chunk.mkdir(parents=True)
+    alone_heap = scaled_heap(heap)
+    def launch(start, stop=None, chunk=None, launch_heap=heap):
+        stop = start+step if stop is None else stop
+        chunk = chunk or work/'chunks'/str(start//step); chunk.mkdir(parents=True)
         chunk_manifest = chunk/'batches.tsv'
-        chunk_manifest.write_text('\n'.join(manifest[start:start+step])+'\n')
-        chunk_outputs = outputs[start:start+step]
+        chunk_manifest.write_text('\n'.join(manifest[start:stop])+'\n')
+        chunk_outputs = outputs[start:stop]
         tests = [t for _, members in chunk_outputs for t in members]
         memory = chunk/'memory.tsv'
         initializer_options = []
@@ -234,21 +248,45 @@ def run(w, job):
                                    '-javaagent:'+str(initializer_agent)]
         with test_data_runtime.runtime_slot(w.EXP/'work/runtime/slots') as cwd:
             staging = ['-Dsurvival.python='+sys.executable, '-Dsurvival.stage='+test_data_runtime.__file__]
-            run = w.execute(['java', '-Xmx'+heap, *tier_options, *staging, *scope_options, '-Dsurvival.memory='+str(memory),
+            run = w.execute(['java', '-Xmx'+launch_heap, *tier_options, *staging, *scope_options, '-Dsurvival.memory='+str(memory),
                              f'-javaagent:{agent}={agent_options}', *initializer_options, '-cp', str(helper)+':'+helper_cp,
                              'PerTestCoverage', str(chunk_manifest)], cwd, chunk/'console.txt',
                             w.TIMEOUTS['test_class']*len(tests))
         measured_memory = {key:int(value) for line in memory.read_text().splitlines() for key,value in [line.split('\t')]} if memory.exists() else {}
-        return chunk, chunk_outputs, tests, dict(run, manifest=str(chunk_manifest.relative_to(w.EXP)), groups=len(chunk_outputs), memory=measured_memory)
-    for chunk, chunk_outputs, tests, run in run_tasks(launch, range(0, len(manifest), step)):
-        runs.append(run)
-        if run['exit_code'] or run.get('timeout'):
-            if not job.get('survival'):
-                raise RuntimeError('Per-test coverage JVM failed; see '+str(chunk/'console.txt'))
-            failed = fallback(w, {**job, 'methods':tests}, original, chunk, alone)
-            methods.extend(failed['methods']); files.extend(failed['files'])
-        else:
+        heap_evidence = {} if launch_heap == heap else dict(heap=launch_heap)
+        return chunk, chunk_outputs, tests, dict(run, manifest=str(chunk_manifest.relative_to(w.EXP)), groups=len(chunk_outputs),
+                                                 memory=measured_memory, **heap_evidence)
+    failed_run = lambda run: bool(run['exit_code'] or run.get('timeout'))
+    def measure(start):
+        """A chunk's launch, then each group of a failed survival chunk alone."""
+        attempts = [launch(start)]
+        chunk, chunk_outputs, _, run = attempts[0]
+        if failed_run(run) and job.get('survival'):
+            for offset, (output, _) in enumerate(chunk_outputs):
+                # A failed JVM can leave partial dumps; the retry writes its own.
+                shutil.rmtree(output, ignore_errors=True)
+                attempts.append(launch(start+offset, start+offset+1, chunk/'alone'/str(offset), alone_heap))
+                attempts[-1][3]['retry'] = 'alone'
+        return attempts
+    lost = False
+    for attempts in run_tasks(measure, range(0, len(manifest), step)):
+        chunk, chunk_outputs, tests, run = attempts[0]
+        runs.extend(attempt[3] for attempt in attempts)
+        if not failed_run(run):
             successful.extend(chunk_outputs)
+            continue
+        if not job.get('survival'):
+            raise RuntimeError('Per-test coverage JVM failed; see '+str(chunk/'console.txt'))
+        unmeasured = []
+        for _, group_outputs, group_tests, retry in attempts[1:]:
+            if failed_run(retry):
+                unmeasured.extend(group_tests)
+            else:
+                successful.extend(group_outputs)
+        if unmeasured:
+            lost = True
+            failed = fallback(w, {**job, 'methods':unmeasured}, original, chunk, alone)
+            methods.extend(failed['methods']); files.extend(failed['files'])
     scope = set(job.get('scope_files', []))
     records = []
     for output, tests in successful:
@@ -304,7 +342,8 @@ def run(w, job):
     if job.get('survival') and job.get('selection') == 'affected':
         for t in methods:
             t.setdefault('dependency_record', dict(version=RECORD_VERSION, selection='affected', files=[], unbounded=True, reason='no instrumented execution'))
-    missing = any(r['exit_code'] or r.get('timeout') for r in runs)
+    # A failed chunk whose groups all measured alone lost nothing.
+    missing = lost
     w.write_json(w.EXP/job['output'], dict(**({'coverage_universe':'production'} if production else {}),
                                          coverage_status='missing' if missing else 'complete',
                                          coverage_reason='batch JVM failed or timed out' if missing else '',
