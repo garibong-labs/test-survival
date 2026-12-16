@@ -617,6 +617,64 @@ def test_batch_control_progress_requires_reusable_measurement(tmp_path, monkeypa
 
 
 
+@pytest.mark.parametrize('failures', ['stop', 'exclude'])
+def test_control_remeasures_a_retained_passing_row_without_lines(tmp_path, monkeypatch, failures):
+    # A batch JVM fallback can leave a passing anchor row without lines. Control
+    # keeps a passing row in the denominator whatever `control_failures` says, so
+    # neither setting may reuse that measurement or count the stage complete.
+    config = fixture(tmp_path); config['survival']['control_failures'] = failures
+    jobs = []; setup_worker(monkeypatch, jobs)
+    control.run(tmp_path, config)
+    path = tmp_path/'results/baseline-batches/0.json'
+    raw = read_json(path); lost = raw['methods'][0]; lost.pop('lines')
+    assert lost['state'] == 'pass'
+    write_json(path, raw, compress=True)
+    assert not batch.stage_complete(tmp_path, config, 'control')
+    before = len(jobs)
+    control.run(tmp_path, config)
+    assert len(jobs) == before+1
+    assert [(t['class'], t['method']) for t in jobs[-1]['methods']] == [(lost['class'], lost['method'])]
+    assert batch.stage_complete(tmp_path, config, 'control')
+    assert read_json(tmp_path/'results/raw-coverage/0-dev.json')['coverage_status'] == 'complete'
+
+
+@pytest.mark.parametrize('failures', ['stop', 'exclude'])
+def test_control_repair_leaves_excluded_failures_unexecuted(tmp_path, monkeypatch, failures):
+    # A fallback can leave a retained pass and an excluded failure both without
+    # lines. Exclusion keeps the saved failure verdict and repairs only the pass;
+    # `stop` needs the lines of every row and repairs both.
+    config = fixture(tmp_path); config['survival']['control_failures'] = failures
+    jobs = []; setup_worker(monkeypatch, jobs)
+    control.run(tmp_path, config)
+    path = tmp_path/'results/baseline-batches/0.json'
+    raw = read_json(path); passing, failing = raw['methods'][:2]
+    passing.pop('lines'); failing.pop('lines'); failing.update(state='fail', message='saved failure')
+    write_json(path, raw, compress=True)
+    before = len(jobs)
+    if failures == 'stop':
+        with pytest.raises(RuntimeError, match='Frozen methods failed the control at t'):
+            control.run(tmp_path, config)
+        assert {(t['class'], t['method']) for t in jobs[-1]['methods']} == {(r['class'], r['method']) for r in (passing, failing)}
+        return
+    control.run(tmp_path, config)
+    assert len(jobs) == before+1
+    assert [(t['class'], t['method']) for t in jobs[-1]['methods']] == [(passing['class'], passing['method'])]
+    rows = {(t['class'], t['method']):t for t in read_json(path)['methods']}
+    assert 'lines' in rows[passing['class'], passing['method']]
+    kept = rows[failing['class'], failing['method']]
+    assert kept['state'] == 'fail' and kept['message'] == 'saved failure' and 'lines' not in kept
+    assert batch.stage_complete(tmp_path, config, 'control')
+
+
+def test_excluded_control_failures_need_no_lines():
+    rows = [dict(state='pass', lines=[]), dict(state='fail'), dict(state='absent')]
+    assert batch.complete_lines(dict(methods=rows), retained_only=True)
+    assert not batch.complete_lines(dict(methods=rows))
+    assert not batch.complete_lines(dict(methods=[*rows, dict(state='pass')]), retained_only=True)
+    assert batch.control_lines(dict(survival={'control_failures':'exclude'})) == 'retained'
+    assert batch.control_lines(dict(survival={'control_failures':'stop'})) is True
+
+
 def test_status_labels_counts_of_the_removed_cumulative_rule(tmp_path):
     from test_survival.io import write_csv
     from test_survival.pipeline import status

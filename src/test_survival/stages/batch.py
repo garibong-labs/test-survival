@@ -28,8 +28,18 @@ def identity(t):
     return (t['execution_hash'], t['class'], t['method'])
 
 
-def complete_lines(raw):
-    return all(usable_lines(t) for t in raw['methods'])
+def complete_lines(raw, *, retained_only=False):
+    """Every row has usable lines; with retained_only, every row control keeps.
+
+    Control with `control_failures: exclude` drops the methods that did not pass
+    at the anchor, so their lines are never read. A passing row stays in the
+    denominator and needs its lines like any other."""
+    return all(usable_lines(t) for t in raw['methods'] if not retained_only or t['state'] == 'pass')
+
+
+def control_lines(config):
+    """The `require_lines` of the anchor control measurement."""
+    return 'retained' if config['survival'].get('control_failures') == 'exclude' else True
 
 
 def catalog(exp, config, frozen, *, record=True):
@@ -144,7 +154,7 @@ class Measurements:
         universe = set(map(tuple, raw['universe'])) if self.universe == 'production' and self.selector else None
         if any(not self.valid_origin(row, universe=universe, historical=historical) for row in rows.values()):
             return None
-        if require_lines and not complete_lines(raw):
+        if require_lines and not complete_lines(raw, retained_only=require_lines == 'retained'):
             return None
         return raw
 
@@ -158,9 +168,15 @@ class Measurements:
         prior_universe = set(map(tuple, prior.get('universe', []))) if current and self.universe == 'production' and self.selector else None
         kept = {}; requested = []; verdicts = {}
         context = self.selector.context(index, sha) if self.selector and self.unique else None
+        # Control in exclusion mode drops the methods that did not pass at the
+        # anchor: their saved verdicts stand and their lines are never read, so
+        # a repair of the passing rows does not execute them again.
+        excluded = lambda row: (self.phase == 'control' and control_lines(self.config) == 'retained'
+                                and row['state'] != 'pass' and row.get('selection_action') != 'carried')
         for k,t in self.unique.items():
             row = old.get(k)
-            if row and usable_lines(row) and self.valid_origin(row, universe=prior_universe) and not self.stale_carry(row):
+            if (row and (usable_lines(row) or excluded(row)) and self.valid_origin(row, universe=prior_universe)
+                    and not self.stale_carry(row)):
                 kept[k] = row
             elif row and row.get('selection_action') != 'carried':
                 # The method was executed at this index. That verdict outranks a
@@ -263,7 +279,7 @@ def control(exp, config):
     write_json(exp/'results/policy/excluded-sources.json', m.exclusion_summary)
     sha = read_json(exp/'results/anchor.json')['sha']
     with measurement_session(m.adapter, 'control', bool(m.unique or not m.imported)):
-        raw = m.cached(0, sha, require_lines=config['survival'].get('control_failures') != 'exclude') or m.measure(0, sha)
+        raw = m.cached(0, sha, require_lines=control_lines(config)) or m.measure(0, sha)
         m.project(0, sha, raw)
     records = {}
     for g in m.tests:
@@ -437,7 +453,7 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
         record = m.cached(i,r['sha'],require_lines=False,historical=historical)
         if record is None:
             continue
-        valid = (stage == 'control' and config['survival'].get('control_failures') == 'exclude') or not require_lines or complete_lines(record)
+        valid = not require_lines or complete_lines(record, retained_only=stage == 'control' and control_lines(config) == 'retained')
         if stage == 'survive' and m.selector:
             for t in record['methods']:
                 k = identity(t)

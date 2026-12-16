@@ -86,7 +86,8 @@ def test_batch_worker_and_per_file_fallbacks(tmp_path, scenario):
              excluded_files=['pool/sources/Rejected.java'],scope_files=['src/main/java/A.java'],scope_classes=['A'])
     policy_coverage.run(w,job)
     result=read_json(tmp_path/'result.json')
-    assert len([c for c in calls if 'PerTestCoverage' in c]) == 1
+    # A failed chunk runs each of its two files again alone before the fallback.
+    assert len([c for c in calls if 'PerTestCoverage' in c]) == (3 if scenario in ('jvm-failure','timeout') else 1)
     assert len([c for c in calls if c[0] == 'java' and ('SnapshotCompiler' in c or any(a.endswith('SnapshotCompiler.java') for a in c))]) == 2  # one per file: a file that fails is not retried without itself
     assert len([c for c in calls if c[0] == 'javac']) == 1
     assert not any((tmp_path/'work/job/helper'/(name+'.class')).exists()

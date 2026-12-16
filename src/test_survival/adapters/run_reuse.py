@@ -196,6 +196,13 @@ _FROZEN_TREE_EQUIVALENT = {
     # other job launches as before.
     '5fee7820bc5649f05d004cd31c3487a9bf24065ba48b59be3d9d493e46e1a89b':
         'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0',
+    # policy_coverage.py running each group of a failed survival chunk again in a
+    # JVM of its own, with twice the heap, before it falls back to the test
+    # launcher. A batch without a failed chunk launches and records as before.
+    # A group the previous revision lost has rows without lines, which are
+    # measured again whatever their key, so records keyed by it stay valid.
+    '91d65e2a36bb66c7818fe5d014edafafdbc398d24ada91a5fddf15264a60d288':
+        'dc18c7933b29320af06986064bd14169ee533b4587570da30c3673ecd75cacc0',
     # java_worker.py
     '5a517fe657a1fbf2a5015371037315e50edbbf9d5d73d37cb88daf7c4a2376d8':
         '6d79a1f3858e6c19dcab5c853a31b0f26a191d7bb465536e1b5b53d114555167',
@@ -215,6 +222,14 @@ _FROZEN_TREE_EQUIVALENT = {
     # set, and auditing a stage's rows without their coverage for single-stage
     # runs. The default profile adds nothing to the key and measures as before.
     '04d7e652ae23e52754697fffc1060776c2eed91d60441721155c069deec734f5':
+        'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
+    # batch.py requiring usable lines of every passing anchor row also under
+    # `control_failures: exclude`, in the control cache and its audit, and
+    # repairing only those rows: the saved verdicts of the excluded ones stand
+    # unexecuted. It only refuses to reuse such a measurement; every record it
+    # accepts is the one the previous revision accepted, and a measurement it
+    # repairs keeps the verdicts the previous revision recorded.
+    'd78cfeda748983c0ec46ee5eb9434c8839360fe289e2a1fe2d27834fb77428b8':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':
