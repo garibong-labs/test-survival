@@ -223,6 +223,12 @@ _FROZEN_TREE_EQUIVALENT = {
     # runs. The default profile adds nothing to the key and measures as before.
     '04d7e652ae23e52754697fffc1060776c2eed91d60441721155c069deec734f5':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
+    # batch.py requiring usable lines of every passing anchor row also under
+    # `control_failures: exclude`, in the control cache and its audit. It only
+    # refuses to reuse such a measurement, which then repairs those rows; every
+    # record it accepts or writes is the one the previous revision accepted.
+    'a7479dbdf7b305e0e24736d1e05493ce25b0f2fddf8f5e316f9576c13b279af7':
+        'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':
         '6cbf7d5dcaa136f148e63dedb04f47618ab3ee4354e630e20b20dc36a1876997',
