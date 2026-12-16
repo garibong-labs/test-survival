@@ -638,6 +638,34 @@ def test_control_remeasures_a_retained_passing_row_without_lines(tmp_path, monke
     assert read_json(tmp_path/'results/raw-coverage/0-dev.json')['coverage_status'] == 'complete'
 
 
+@pytest.mark.parametrize('failures', ['stop', 'exclude'])
+def test_control_repair_leaves_excluded_failures_unexecuted(tmp_path, monkeypatch, failures):
+    # A fallback can leave a retained pass and an excluded failure both without
+    # lines. Exclusion keeps the saved failure verdict and repairs only the pass;
+    # `stop` needs the lines of every row and repairs both.
+    config = fixture(tmp_path); config['survival']['control_failures'] = failures
+    jobs = []; setup_worker(monkeypatch, jobs)
+    control.run(tmp_path, config)
+    path = tmp_path/'results/baseline-batches/0.json'
+    raw = read_json(path); passing, failing = raw['methods'][:2]
+    passing.pop('lines'); failing.pop('lines'); failing.update(state='fail', message='saved failure')
+    write_json(path, raw, compress=True)
+    before = len(jobs)
+    if failures == 'stop':
+        with pytest.raises(RuntimeError, match='Frozen methods failed the control at t'):
+            control.run(tmp_path, config)
+        assert {(t['class'], t['method']) for t in jobs[-1]['methods']} == {(r['class'], r['method']) for r in (passing, failing)}
+        return
+    control.run(tmp_path, config)
+    assert len(jobs) == before+1
+    assert [(t['class'], t['method']) for t in jobs[-1]['methods']] == [(passing['class'], passing['method'])]
+    rows = {(t['class'], t['method']):t for t in read_json(path)['methods']}
+    assert 'lines' in rows[passing['class'], passing['method']]
+    kept = rows[failing['class'], failing['method']]
+    assert kept['state'] == 'fail' and kept['message'] == 'saved failure' and 'lines' not in kept
+    assert batch.stage_complete(tmp_path, config, 'control')
+
+
 def test_excluded_control_failures_need_no_lines():
     rows = [dict(state='pass', lines=[]), dict(state='fail'), dict(state='absent')]
     assert batch.complete_lines(dict(methods=rows), retained_only=True)

@@ -224,10 +224,12 @@ _FROZEN_TREE_EQUIVALENT = {
     '04d7e652ae23e52754697fffc1060776c2eed91d60441721155c069deec734f5':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py requiring usable lines of every passing anchor row also under
-    # `control_failures: exclude`, in the control cache and its audit. It only
-    # refuses to reuse such a measurement, which then repairs those rows; every
-    # record it accepts or writes is the one the previous revision accepted.
-    'a7479dbdf7b305e0e24736d1e05493ce25b0f2fddf8f5e316f9576c13b279af7':
+    # `control_failures: exclude`, in the control cache and its audit, and
+    # repairing only those rows: the saved verdicts of the excluded ones stand
+    # unexecuted. It only refuses to reuse such a measurement; every record it
+    # accepts is the one the previous revision accepted, and a measurement it
+    # repairs keeps the verdicts the previous revision recorded.
+    'd78cfeda748983c0ec46ee5eb9434c8839360fe289e2a1fe2d27834fb77428b8':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':

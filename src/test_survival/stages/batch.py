@@ -168,9 +168,15 @@ class Measurements:
         prior_universe = set(map(tuple, prior.get('universe', []))) if current and self.universe == 'production' and self.selector else None
         kept = {}; requested = []; verdicts = {}
         context = self.selector.context(index, sha) if self.selector and self.unique else None
+        # Control in exclusion mode drops the methods that did not pass at the
+        # anchor: their saved verdicts stand and their lines are never read, so
+        # a repair of the passing rows does not execute them again.
+        excluded = lambda row: (self.phase == 'control' and control_lines(self.config) == 'retained'
+                                and row['state'] != 'pass' and row.get('selection_action') != 'carried')
         for k,t in self.unique.items():
             row = old.get(k)
-            if row and usable_lines(row) and self.valid_origin(row, universe=prior_universe) and not self.stale_carry(row):
+            if (row and (usable_lines(row) or excluded(row)) and self.valid_origin(row, universe=prior_universe)
+                    and not self.stale_carry(row)):
                 kept[k] = row
             elif row and row.get('selection_action') != 'carried':
                 # The method was executed at this index. That verdict outranks a
