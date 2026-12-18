@@ -4,7 +4,7 @@ from ...io import read_csv, read_json, result_exists, write_csv, write_json
 from ...pipeline import log
 from ...runner.dispatch import dispatch
 from ...stages.survive import aggregate, skipped_commits
-from ..common import adapter as make_adapter, frozen_rows, run_group
+from ..common import adapter as make_adapter, frozen_rows, measurement_key, run_group
 
 
 def run(exp, config):
@@ -22,9 +22,19 @@ def run(exp, config):
                                                                                   phase='A', status='skipped-untouched'), compress=True)
     evaluated = [r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build'] == 'ok']
 
+    shas = {int(r['index']): r['sha'] for r in evaluated}
+    keys = {}
+
+    def key(index, group):
+        if (index, group) not in keys:
+            keys[index, group] = measurement_key(adapter, shas[index], group, frozen[group])
+        return keys[index, group]
+
     def current(index, group):
+        """A saved row is reused only for the same commit, tests and inputs."""
         raw = read_json(exp/f'results/raw/{index}-{group}.json')
-        return raw is not None and raw.get('execution') == 'batch' and [m['id'] for m in raw['methods']] == [t['id'] for t in frozen[group]]
+        return (raw is not None and raw.get('execution') == 'batch' and raw.get('sha') == shas[index]
+                and raw.get('key') == key(index, group) and [m['id'] for m in raw['methods']] == [t['id'] for t in frozen[group]])
 
     def prepare(row, pending):
         index = int(row['index'])
@@ -38,7 +48,8 @@ def run(exp, config):
                 continue
             methods, _ = run_group(adapter, index, group, frozen[group], 'survive', production=production)
             write_json(exp/f'results/raw/{index}-{group}.json', dict(index=index, sha=row['sha'], group=group, phase='A',
-                                                                    execution='batch', status='evaluated', methods=methods), compress=True)
+                                                                    execution='batch', status='evaluated', key=key(index, group),
+                                                                    methods=methods), compress=True)
         return True
 
     def completed(row, result):

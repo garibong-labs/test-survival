@@ -36,7 +36,7 @@ This writes the JavaScript template. The settings that only JavaScript uses are 
 ## How a commit is built and tested
 
 1. The commit is written to `work/js/checkouts/<index>` with `git archive`.
-2. Dependencies are installed into a store keyed by the lockfile hash (`work/js/node-modules/`) and linked into the checkout, so commits with the same lockfile share one install.
+2. Dependencies are installed into a store keyed by the lockfile hash (`work/js/node-modules/`) and linked into the checkout, so commits with the same lockfile share one install. An install that links into the checkout itself (a `file:` or workspace dependency) would break when moved, so it stays in that checkout and is not shared.
 3. The build script runs when present. The result goes to `results/builds/<index>.json`, as for Java.
 4. Tests load the package by its name. Each test folder gets a `node_modules` with the package name pointing at the checkout, so a test always exercises the commit under evaluation.
 
@@ -45,6 +45,10 @@ Developer tests are frozen at `t`: the files under `test_dir` are copied to `dev
 ## Test units and states
 
 A unit is one leaf test: a Mocha `it`, or a node-tap subtest with no subtests of its own. Its id is `<file>::<parent title> > <title>`; repeated titles get `#2`, `#3`. The states are the Java ones: `pass`, `fail`, `error`, `timeout`, and `compile-fail` when the test file cannot be loaded (syntax error, missing module). Each group runs in one Node process per commit; if that process crashes or times out, the files are run one at a time.
+
+Mocha files are loaded the way the Mocha command line loads them: CommonJS with `require`, ES modules (including top-level `await`) with `import`. A failing Mocha hook fails the tests it belongs to: a `beforeEach` or `afterEach` hook fails the test it ran for, a `before` hook fails every test of its suite that did not run, and an `after` hook fails every test of its suite. Tests that Mocha skips after a failing hook are not reported and count as not executed.
+
+A saved survival measurement is reused on a resumed run only when the commit, the frozen test ids, the test file contents, the runner, the harness and the JavaScript settings are all unchanged.
 
 ## Coverage
 

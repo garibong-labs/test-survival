@@ -1,4 +1,6 @@
 """Shared pieces of the JavaScript stages: frozen tests, group runs, verdicts."""
+import hashlib
+import json
 from pathlib import Path, PurePosixPath
 import re
 
@@ -99,6 +101,33 @@ def group_files(exp, config, group, rows):
     if group in dev_groups(config):
         return {f: Path(exp)/'dev/js-tests-t'/f for f in files}
     return {f: Path(exp)/'generated'/group/f for f in files}
+
+
+def measurement_key(adapter, sha, group, rows):
+    """Fingerprint of what a saved measurement of a group at a commit depends on.
+
+    The commit, the frozen unit ids, the content of the group's test files, the
+    runner, the harness and its pinned packages, the JavaScript settings and the
+    per-test timeout. A saved row with another key is measured again.
+    """
+    from .adapter import RUNTIME, RUNTIME_FILES
+    exp, config = adapter.exp, adapter.config
+    digest = hashlib.sha256()
+
+    def part(value):
+        data = value if isinstance(value, bytes) else json.dumps(value, sort_keys=True).encode()
+        digest.update(len(data).to_bytes(8, 'big')+data)
+
+    part(dict(sha=sha, group=group, ids=[r['id'] for r in rows],
+              runner=config['javascript']['dev_runner'] if group in dev_groups(config) else 'mocha',
+              javascript=config['javascript'], timeouts=config['runner']['timeouts'],
+              universe=config['coverage']['universe']))
+    for relative, source in sorted(group_files(exp, config, group, rows).items()):
+        part(relative)
+        part(Path(source).read_bytes() if Path(source).is_file() else b'')
+    for name in RUNTIME_FILES:
+        part((RUNTIME/name).read_bytes())
+    return digest.hexdigest()
 
 
 def run_group(adapter, index, group, rows, label, *, coverage=True, production=None):

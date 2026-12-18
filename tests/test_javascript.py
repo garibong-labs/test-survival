@@ -185,6 +185,30 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     assert (row['all_executable'], row['all_dev_covered'], row['all_dev_covered_passing'], row['all_ouedraogo_covered']) == ('1', '1', '0', '0')
     assert json.loads((exp/'results/builds/1.json').read_text())['build'] == 'skipped-untouched'
 
+    # Saved survival rows are reused only for the same commit, test content and inputs.
+    from test_survival.js.stages import survive
+    calls = []
+    real = survive.run_group
+
+    def counting(adapter, index, group, *args, **kwargs):
+        calls.append((index, group))
+        return real(adapter, index, group, *args, **kwargs)
+
+    monkeypatch.setattr(survive, 'run_group', counting)
+    survive.run(exp, config)
+    assert calls == []
+    generated = next((exp/'generated/ouedraogo').rglob('*.test.js'))
+    generated.write_text(generated.read_text()+'// same ids, new body\n')
+    survive.run(exp, config)
+    assert calls == [(2, 'ouedraogo')]
+    calls.clear()
+    other = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD~1'], text=True).strip()
+    rows = (exp/'results/commits.csv').read_text().splitlines()
+    last = rows[-1].split(',')
+    (exp/'results/commits.csv').write_text('\n'.join(rows[:-1]+[','.join([last[0], other]+last[2:])])+'\n')
+    survive.run(exp, config)
+    assert sorted(calls) == [(2, 'dev'), (2, 'ouedraogo')]
+
 
 @pytest.mark.parametrize('build', [None, 'pnpm'])
 def test_init_writes_javascript_template(tmp_path, build):
@@ -197,3 +221,98 @@ def test_init_writes_javascript_template(tmp_path, build):
     assert config['project']['build'] == (build or 'auto')
     assert {g['name']: g['impl'] for g in config['generators']} == dict(ouedraogo='native', ktester='native', testpilot='author-tool')
     assert main(['init', str(tmp_path/'other'), '--language', 'javascript', '--build', 'maven']) == 2
+
+
+def test_relocatable_install_links(tmp_path):
+    from test_survival.js.adapter import relocatable
+    root = tmp_path/'checkout'
+    modules = root/'node_modules'
+    (modules/'.pnpm/pkg@1/node_modules/pkg').mkdir(parents=True)
+    (modules/'pkg').symlink_to('.pnpm/pkg@1/node_modules/pkg', target_is_directory=True)
+    (root/'vendor/local').mkdir(parents=True)
+    assert relocatable(modules, root)
+    (modules/'outside').symlink_to(tmp_path, target_is_directory=True)
+    assert relocatable(modules, root)
+    (modules/'local').symlink_to('../vendor/local', target_is_directory=True)
+    assert not relocatable(modules, root)
+    (modules/'local').unlink()
+    (modules/'absolute').symlink_to(modules/'pkg', target_is_directory=True)
+    assert not relocatable(modules, root)
+
+
+@pytest.mark.javascript_integration
+def test_install_keeps_checkout_local_dependencies_in_the_checkout(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    repo = tmp_path/'repo'
+    (repo/'vendor/sample').mkdir(parents=True)
+    (repo/'vendor/sample/package.json').write_text(json.dumps({'name': 'sample-local-fixture', 'version': '1.0.0', 'main': 'index.js'}))
+    (repo/'vendor/sample/index.js').write_text('module.exports = 42;\n')
+    (repo/'package.json').write_text(json.dumps({'name': 'host', 'version': '1.0.0',
+                                                  'dependencies': {'sample-local-fixture': 'file:vendor/sample'}}))
+    subprocess.run(['npm', 'install', '--package-lock-only', '--offline', '--no-audit', '--no-fund'], cwd=repo, check=True,
+                   capture_output=True)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    config = validate(javascript(project={'repo': str(repo), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    for index in (1, 2):
+        root = adapter.checkout(index, sha)
+        result = adapter.install(index, root)
+        assert result['exit_code'] == 0 and result.get('shared') is False
+        assert not (root/'node_modules').is_symlink()
+        out = subprocess.run(['node', '-e', 'console.log(require("sample-local-fixture"))'], cwd=root, capture_output=True, text=True)
+        assert out.stdout.strip() == '42', out.stderr
+    assert not (tmp_path/'exp/work/js/node-modules').exists() or not any((tmp_path/'exp/work/js/node-modules').iterdir())
+
+
+MOCHA_HOOKS = """const assert = require('assert');
+describe('each', () => {
+  afterEach(function () { if (this.currentTest.title === 'second') throw new Error('teardown'); });
+  it('first', () => {});
+  it('second', () => {});
+  it('third', () => {});
+});
+describe('before all', () => { before(() => { throw new Error('setup'); }); it('never', () => {}); });
+describe('after all', () => { after(() => { throw new Error('cleanup'); }); it('ran', () => {}); });
+describe('plain', () => { it('ok', () => {}); it('bad', () => assert.strictEqual(1, 2)); });
+"""
+
+MOCHA_ESM = """import assert from 'node:assert';
+const value = await Promise.resolve(3);
+describe('esm', () => { it('top-level await', () => assert.strictEqual(value, 3)); });
+"""
+
+
+@pytest.mark.javascript_integration
+def test_mocha_harness_hook_failures_and_es_modules(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    runtime = JavaScriptAdapter(tmp_path/'exp', config).runtime()
+    tests = tmp_path/'tests'
+    tests.mkdir()
+    (tests/'hooks.test.js').write_text(MOCHA_HOOKS)
+    (tests/'esm.test.mjs').write_text(MOCHA_ESM)
+    out = tmp_path/'out.jsonl'
+    spec = dict(root=str(tests), production=[], runner='mocha', base=str(tests), out=str(out), timeout_ms=5000, coverage=False,
+                files=[str(tests/'hooks.test.js'), str(tests/'esm.test.mjs')], mocha=str(runtime/'node_modules/mocha'))
+    (tmp_path/'spec.json').write_text(json.dumps(spec))
+    subprocess.run(['node', str(runtime/'harness.js'), str(tmp_path/'spec.json')], check=True, timeout=60)
+    events = [json.loads(line) for line in out.read_text().splitlines()]
+    units = {e['id']: (e['state'], e['message'].split(':')[0]) for e in events if e['event'] == 'unit'}
+    assert units == {
+        'hooks.test.js::each > first': ('pass', ''),
+        'hooks.test.js::each > second': ('fail', '"after each" hook failed'),
+        'hooks.test.js::before all > never': ('fail', '"before all" hook failed'),
+        'hooks.test.js::after all > ran': ('fail', '"after all" hook failed'),
+        'hooks.test.js::plain > ok': ('pass', ''),
+        'hooks.test.js::plain > bad': ('fail', 'AssertionError [ERR_ASSERTION]'),
+        'esm.test.mjs::esm > top-level await': ('pass', ''),
+    }
+    assert not [e for e in events if e['event'] == 'load-error']
+    assert events[-1]['event'] == 'done'

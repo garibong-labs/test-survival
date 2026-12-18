@@ -51,33 +51,79 @@ function done() {
   fs.closeSync(out);
 }
 
-function runMocha() {
+// Mocha verdicts are kept until the run ends: "test end" comes before the
+// afterEach hooks, and a failing hook changes the verdict of tests that already
+// ended. Hook failures are attributed as follows:
+// - beforeEach / afterEach: the test the hook ran for fails;
+// - before all: every test of the suite that did not run fails, with no lines;
+// - after all: every test of the suite fails.
+// A suite's remaining tests that Mocha skips after a failing hook are not reported
+// and count as not executed.
+const HOOK = /^"(before|after) (each|all)" hook/;
+
+async function runMocha() {
   const Mocha = require(spec.mocha);
+  const { requireOrImport } = require(path.join(path.dirname(require.resolve(spec.mocha)), 'lib/nodejs/esm-utils'));
   const mocha = new Mocha({ timeout: spec.timeout_ms, reporter: Mocha.reporters.Base, color: false });
   const suite = mocha.suite;
   const prune = (parent, file) => {
     parent.suites = parent.suites.filter((s) => s.file !== file);
     parent.tests = parent.tests.filter((t) => t.file !== file);
   };
+  // Mocha's own asynchronous loading: CommonJS through require, ES modules
+  // (including top-level await) through import.
   for (const file of spec.files) {
     suite.emit('pre-require', global, file, mocha);
     try {
-      suite.emit('require', require(file), file, mocha);
+      suite.emit('require', await requireOrImport(file), file, mocha);
     } catch (error) {
       emit({ event: 'load-error', file: relative(file), message: message(error) });
       prune(suite, file);
     }
     suite.emit('post-require', global, file, mocha);
   }
-  const failures = new Map();
-  const runner = mocha.run(() => { done(); process.exit(0); });
+  const units = new Map();
+  const fileOf = (test) => relative(test.file || (test.parent && test.parent.file) || 'unknown');
+  const fail = (test, text) => {
+    const unit = units.get(test);
+    if (unit) {
+      if (unit.state === 'pass') { unit.state = 'fail'; unit.message = text; }
+    } else {
+      units.set(test, { file: fileOf(test), titles: test.titlePath(), state: 'fail', message: text, lines: [] });
+    }
+  };
+  const flush = () => {
+    for (const unit of units.values()) {
+      emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '),
+             state: unit.state, message: unit.state === 'pass' ? '' : unit.message, lines: unit.lines });
+    }
+    units.clear();
+  };
+  process.on('exit', () => { flush(); done(); });
+  const runner = mocha.run(() => { flush(); done(); process.exit(0); });
   runner.on('test', () => coverage.reset());
-  runner.on('fail', (test, error) => { if (test.type === 'test') failures.set(test, message(error)); });
   runner.on('test end', (test) => {
-    if (test.isPending()) { coverage.take(); return; }
-    const file = relative(test.file || (test.parent && test.parent.file) || 'unknown');
-    const state = test.state === 'passed' && !failures.has(test) ? 'pass' : 'fail';
-    record(file, test.titlePath(), state, failures.get(test));
+    const lines = coverage.take();
+    if (test.isPending()) return;
+    const unit = units.get(test);
+    if (unit) { unit.lines = lines; return; }
+    units.set(test, { file: fileOf(test), titles: test.titlePath(), lines,
+                      state: test.state === 'passed' ? 'pass' : 'fail', message: test.err ? message(test.err) : '' });
+  });
+  runner.on('fail', (test, error) => {
+    const text = message(error);
+    if (test.type === 'test') { fail(test, text); return; }
+    const kind = HOOK.exec(test.title || '');
+    if (!kind) return;
+    const label = `"${kind[1]} ${kind[2]}" hook failed: ${text}`;
+    if (kind[2] === 'each') {
+      const current = test.ctx && test.ctx.currentTest;
+      if (current) fail(current, label);
+    } else if (test.parent) {
+      test.parent.eachTest((member) => {
+        if (kind[1] === 'after' || !units.has(member)) fail(member, label);
+      });
+    }
   });
 }
 
@@ -132,6 +178,6 @@ process.on('uncaughtException', (error) => {
   emit({ event: 'process-error', message: message(error) });
 });
 
-if (spec.runner === 'mocha') runMocha();
+if (spec.runner === 'mocha') runMocha().catch((error) => { emit({ event: 'process-error', message: message(error) }); done(); process.exit(1); });
 else if (spec.runner === 'tap') runTap();
 else throw new Error('unknown runner ' + spec.runner);
