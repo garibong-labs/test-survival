@@ -1,0 +1,279 @@
+"""KTester (Ke et al.) rebuilt for JavaScript.
+
+The author tool works on Java only: its code analysis and its test-class
+editing run on the JVM (Spoon, JavaParser). This module follows the tool's
+five steps for each focal function with the same prompts, rewritten for
+JavaScript, Mocha and Node's assert module:
+
+1. test class framework: the model completes a Mocha file skeleton with hooks;
+2. multi-view test case design: condition, input/output and exception cases,
+   asked in this order, each prompt seeing the cases already designed, merged
+   by group as the author tool merges them;
+3. test method transformation: the model writes test code for all cases;
+4. integration: the generated tests are inserted into the framework's suite;
+5. repair: the file runs at t; load errors get rule repairs, then model repairs
+   with the error output, up to `fix_tries` attempts; after half the attempts a
+   file that still fails to load loses the tests around the error; tests that
+   time out are removed; the version with the highest pass rate is kept.
+
+tree-sitter replaces the author tool's AST analysis (see jsast.py).
+"""
+from concurrent.futures import ThreadPoolExecutor
+from importlib.resources import files
+import json
+from pathlib import Path
+import re
+
+from ...generators.base import RoundResult
+from ...io import atomic_text, read_json, write_json
+from ...model.openrouter import OpenRouter
+from ...pipeline import log
+from ..adapter import JavaScriptAdapter
+from . import jsast
+from .context import check_saved, fingerprint, focal
+from .extraction import code_block, json_block
+
+TEMPLATES = files('test_survival.js.generators').joinpath('templates')
+VIEWS = ('condition', 'io', 'exception')
+MAX_TOKENS = 16384
+PASS, LOAD, RUN = 'pass', 'load-error', 'run-error'
+
+
+def template(name, **values):
+    text = TEMPLATES.joinpath(f'ktester-{name}.txt').read_text()
+    return re.sub(r'\{(\w+)\}', lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), text)
+
+
+class TestCases:
+    """The author tool's FormattedTestcase: cases merged by group, duplicates by input dropped."""
+
+    def __init__(self):
+        self.groups = {}
+
+    def merge(self, data):
+        found = []
+
+        def collect(item):
+            if isinstance(item, dict):
+                if isinstance(item.get('cases'), list) and item['cases']:
+                    found.append(item)
+                else:
+                    for value in item.values():
+                        collect(value)
+            elif isinstance(item, list):
+                for value in item:
+                    collect(value)
+        collect(data)
+        for group in found:
+            name = group.get('group', 'unnamed')
+            existing = self.groups.setdefault(name, [])
+            for case in group['cases']:
+                if not isinstance(case, dict):
+                    continue
+                inputs = case.get('input') if isinstance(case.get('input'), list) else []
+                key = json.dumps(inputs, sort_keys=True, default=str)
+                if all(json.dumps(c.get('input') if isinstance(c.get('input'), list) else [], sort_keys=True, default=str) != key
+                       for c in existing):
+                    existing.append(case)
+
+    def to_list(self):
+        return [dict(group=name, cases=cases) for name, cases in self.groups.items()]
+
+    def __str__(self):
+        return json.dumps(self.to_list(), indent=2, ensure_ascii=False)
+
+
+def dependency_context(root, module):
+    """Signatures of the functions a module imports from sibling files (the author tool's context)."""
+    source = module['source']
+    context = {}
+    for entry in jsast.imports(source):
+        specifier = entry['source'] or ''
+        if not specifier.startswith('.'):
+            continue
+        base = (root/module['file']).parent/specifier
+        target = next((p for p in (base, base.with_suffix('.js'), base/'index.js') if p.is_file()), None)
+        if target is None:
+            continue
+        signatures = jsast.signatures(target.read_text())
+        for local, imported in entry['names'].items():
+            name = local if imported == 'default' else imported
+            signature = signatures.get(name) or (next(iter(signatures.values())) if imported == 'default' and len(signatures) == 1 else None)
+            if signature:
+                context[f'{local} ({target.relative_to(root).as_posix()})'] = signature
+    return context
+
+
+def render_context(context):
+    if not context:
+        return ''
+    return '\n@input{context information}\n'+''.join(f'{key}: \n{value}\n' for key, value in context.items())+'\n'
+
+
+class KTesterJavaScript:
+    def __init__(self, exp, config, generator):
+        self.exp, self.config, self.group = exp, config, generator
+        self.params = generator['params']
+        self.adapter = JavaScriptAdapter(exp, config)
+
+    def request(self, temperature=None):
+        return dict(temperature=self.params['temperature'] if temperature is None else temperature, max_tokens=MAX_TOKENS)
+
+    def generate(self, round_no):
+        label = f'round{round_no}'
+        directory = self.exp/'generated'/self.group['name']/label
+        directory.mkdir(parents=True, exist_ok=True)
+        context = focal(self.exp, self.config)
+        targets = [(module, function) for module in context['modules'] for function in module['functions'] if function['access']]
+        self.client = OpenRouter(self.config['model'], exp=self.exp)
+        with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
+            records = list(pool.map(lambda target: self.process(directory, context, *target), targets))
+        write_json(directory/'generation.json', records)
+        return RoundResult(files=[self.exp/r['file'] for r in records if r['file']], calls=[c for r in records for c in r['calls']])
+
+    def call(self, folder, prompt, calls, temperature=None):
+        record, text = self.client.complete(prompt, self.request(temperature), folder)
+        calls.append(record)
+        atomic_text(folder/'prompt.md', prompt)
+        return text
+
+    def process(self, directory, context, module, function):
+        ident = f'{module["key"]}.{function["name"]}'
+        saved = read_json(directory/'records'/f'{ident}.json')
+        if saved is not None:
+            check_saved(saved, fingerprint(context, module), directory/'records'/f'{ident}.json')
+            return saved
+        runs = directory/'runs'/ident
+        calls = []
+        root = self.adapter.root(0)
+        values = dict(method_name=function['name'], class_name=module['file'], class_code=module['source'].rstrip(),
+                      variable=context['variable'], package=context['package'], test_name=function['access'] or function['name'])
+        dependencies = dependency_context(root, module)
+        rendered_context = render_context(dependencies)
+        # Step 1: test class framework.
+        response = self.call(runs/'init', template('init', context=rendered_context, **values), calls)
+        framework = code_block(response)
+        if not framework or jsast.has_error(framework) or jsast.suite_body(framework) is None:
+            framework = template('init', **values).split('```javascript\n')[-1].split('```')[0]
+        # Step 2: multi-view test case design.
+        cases = TestCases()
+        for view in VIEWS:
+            response = self.call(runs/f'cases-{view}', template(view, cases_json=str(cases), **values), calls)
+            cases.merge(json_block(response))
+        write_json(runs/'cases.json', cases.to_list())
+        # Step 3: test method transformation.
+        response = self.call(runs/'gencode', template('gencode', initial_class=framework.rstrip(), cases_json=str(cases),
+                                                       context=rendered_context, **values), calls)
+        generated = code_block(response) or ''
+        # Step 4: integration.
+        try:
+            code, added = jsast.insert_tests(framework, generated)
+        except Exception:  # noqa: BLE001 - a malformed response leaves the framework
+            code, added = framework, []
+        # Step 5: repair.
+        code, history = self.repair(runs, ident, code, values, dependencies, calls)
+        file = directory/'sources'/module['key']/f'{function["name"]}.test.js'
+        atomic_text(file, code)
+        record = dict(id=ident, module=module['file'], function=function['name'], file=str(file.relative_to(self.exp)),
+                      cases=sum(len(c) for c in cases.groups.values()), integrated_tests=len(added), repair=history,
+                      calls=calls, status='ok' if all(c['status'] == 'ok' for c in calls) else 'model-error',
+                      context=fingerprint(context, module))
+        write_json(directory/'records'/f'{ident}.json', record)
+        log(self.exp, f'generate: {self.group["name"]} {directory.name} {ident}: {len(added)} tests integrated; '
+                      f'repair {len(history)-2} attempts, kept pass rate {history[-1]["passrate"]}', self.config)
+        return record
+
+    # Evaluation at t ------------------------------------------------------
+    def evaluate(self, ident, code, attempt):
+        group = 'ktester-repair-'+re.sub(r'[^A-Za-z0-9_.-]', '_', ident)
+        scratch = self.exp/'work/js/ktester-repair'/group/f'attempt-{attempt}.test.js'
+        atomic_text(scratch, code)
+        base, placed = self.adapter.place_generated(0, group, {scratch.name: scratch})
+        production = self.adapter.production_files(self.adapter.root(0))
+        run = self.adapter.run_tests(0, f'ktester-repair/{group}-{attempt}', 'mocha', base, [placed[scratch.name]], production, coverage=False)
+        if run['load_errors']:
+            return LOAD, next(iter(run['load_errors'].values())), -1.0, []
+        if run['timeouts'] or run['crashes']:
+            return RUN, 'The test file did not finish: '+(next(iter(run['crashes'].values()), '') or 'timeout'), 0.0, []
+        units = list(run['units'].values())
+        if not units:
+            return RUN, 'No test ran.', 0.0, []
+        failing = [u for u in units if u['state'] != 'pass']
+        rate = round((len(units)-len(failing))/len(units), 4)
+        if not failing:
+            return PASS, '', rate, []
+        feedback = '\n\n'.join(f'Test "{u["title"]}" failed:\n{u["message"]}' for u in failing)[:6000]
+        return RUN, feedback, rate, failing
+
+    @staticmethod
+    def rule_repair(code, values):
+        """Rules for load errors: the requires every generated file needs."""
+        lines = []
+        if not re.search(r"require\(\s*['\"](node:)?assert['\"]\s*\)", code):
+            lines.append("const assert = require('assert');")
+        package = values['package']
+        if not re.search(r"require\(\s*['\"]"+re.escape(package)+r"['\"]\s*\)", code) and re.search(r'\b'+re.escape(values['variable'])+r'\b', code):
+            lines.append(f"const {values['variable']} = require('{package}');")
+        return ('\n'.join(lines)+'\n'+code) if lines else code
+
+    @staticmethod
+    def remove_failing(code, titles):
+        spans = [(t['start'], t['end']) for t in jsast.tests(code) if t['title'] in titles]
+        return jsast.remove(code, spans) if spans else code
+
+    @staticmethod
+    def remove_at_line(code, message):
+        match = re.search(r'\.test\.js:(\d+)', message or '')
+        if not match:
+            return code
+        line = int(match.group(1))
+        spans = [(t['start'], t['end']) for t in jsast.tests(code) if t['line'] <= line <= t['end_line']]
+        return jsast.remove(code, spans) if spans else code
+
+    def repair(self, runs, ident, code, values, dependencies, calls):
+        tries = self.params['fix_tries']
+        half = tries // 2
+        attempt = 0
+        flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+        versions = [dict(code=code, flag=flag, passrate=rate)]
+        count = 0
+        while flag != PASS and count < tries:
+            if flag == LOAD:
+                ruled = self.rule_repair(code, values)
+                if ruled != code:
+                    code = ruled
+                    attempt += 1
+                    flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+            if flag != PASS:
+                timed_out = [u['title'].split(' > ')[-1] for u in failing if 'Timeout of' in (u.get('message') or '')]
+                if timed_out:
+                    code = self.remove_failing(code, set(timed_out))
+                    attempt += 1
+                    flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+                    if flag == PASS:
+                        count += 1
+                        versions.append(dict(code=code, flag=flag, passrate=rate))
+                        break
+                kind = 'repair-load' if flag == LOAD else 'repair-run'
+                context = json.dumps(dependencies, indent=2) if flag == LOAD else render_context(dependencies)
+                response = self.call(runs/f'repair-{count}', template(kind, code_to_fix=code.rstrip(), feedback=feedback, context=context),
+                                     calls)
+                repaired = code_block(response)
+                if repaired:
+                    code = repaired
+                attempt += 1
+                flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+                if flag == LOAD and count >= half:
+                    cleaned = self.remove_at_line(code, feedback)
+                    if cleaned != code:
+                        attempt += 1
+                        cflag, cfeedback, crate, cfailing = self.evaluate(ident, cleaned, attempt)
+                        if crate > rate:
+                            code, flag, feedback, rate, failing = cleaned, cflag, cfeedback, crate, cfailing
+            versions.append(dict(code=code, flag=flag, passrate=rate))
+            count += 1
+        best = max(range(len(versions)), key=lambda i: (versions[i]['passrate'], -i))  # first best, as the author tool
+        history = [dict(flag=v['flag'], passrate=v['passrate']) for v in versions]
+        for number, version in enumerate(versions):
+            atomic_text(runs/'versions'/f'{number}.test.js', version['code'])
+        return versions[best]['code'], [*history, dict(chosen=best, flag=versions[best]['flag'], passrate=versions[best]['passrate'])]

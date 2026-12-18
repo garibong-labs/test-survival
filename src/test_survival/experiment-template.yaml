@@ -2,8 +2,8 @@ name: my-experiment                    # required. Used in reports and the dashb
 
 project:
   repo: /absolute/path/to/project                    # host path of the project fork
-  language: java                # java | javascript   (javascript is validated but not implemented yet)
-  build: maven                  # maven | npm | pnpm   (npm/pnpm validated only)
+  language: java                # java | javascript   (survival init --language javascript writes the JavaScript template)
+  build: maven                  # maven for java; npm | pnpm | yarn | auto for javascript
   test_framework: auto          # auto | junit5 | junit4
   module: "."                   # module directory relative to repo
 

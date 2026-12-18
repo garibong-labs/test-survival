@@ -1,0 +1,12 @@
+{
+  "name": "test-survival-js-runtime",
+  "private": true,
+  "description": "Node.js helpers that test-survival runs for JavaScript projects",
+  "license": "MIT",
+  "dependencies": {
+    "acorn": "8.15.0",
+    "acorn-walk": "8.3.4",
+    "mocha": "10.8.2",
+    "source-map-js": "1.2.1"
+  }
+}

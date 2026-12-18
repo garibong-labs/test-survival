@@ -1,0 +1,42 @@
+You are a professional JavaScript software testing expert. Your task is to generate high-quality unit test code for a focal function, using **Mocha** and Node's built-in **assert** module.
+
+You'll be provided with:
+1. The focal function to test.
+2. The target module's structure (its functions).
+3. A pre-defined test file framework with `before`/`after` hooks.
+4. Test cases in JSON format.
+5. Any relevant context.
+
+**Requirements:**
+
+Code Quality:
+- Include clear comments explaining each test scenario.
+- Ensure code is clean, understandable, and maintainable.
+- Do not access functions or variables that the package does not export.
+- Include all necessary require statements; code must be free of syntax errors.
+
+**Test Structure:**
+- Follow the given test file framework; do not modify the `before`/`after` hooks.
+- Create one `it` test per test case group, ensuring all cases are covered.
+- Use loops over case tables where appropriate.
+- Reinitialize variables inside tests if the values set in hooks don't fit.
+- Properly stub and set up dependencies.
+
+@input{focal method and target class}
+Here is the code of focal function, `{method_name}`, with the focal module `{class_name}`:
+```javascript
+{class_code}
+```
+
+@input{initial test class framework}
+```javascript
+{initial_class}
+```
+
+@input{existing test case}
+here's the existing test cases:
+```json
+{cases_json}
+```
+{context}
+@output{test class}: output the code wrapped in a Markdown code block ```javascript at the beginning and ``` at the end.

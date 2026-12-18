@@ -1,0 +1,78 @@
+# JavaScript projects
+
+test-survival runs the same experiment on a JavaScript package as on a Java/Maven module: freeze the developer tests and the generated tests at the anchor `t`, run them at every evaluated commit, and measure survival and changed-line coverage. This page lists what differs from the Java path. Everything not mentioned here (range rules, result files, survival and coverage rules, reports, the dashboard) is the same.
+
+## Requirements
+
+- Node.js 18 or newer and npm on the host, plus pnpm or yarn when the target project's lockfile needs them. JavaScript stages run on the host, not in Docker.
+- The optional Python extra for KTester: `uv tool install '/path/to/test-survival[javascript]'` (tree-sitter and its JavaScript grammar).
+- For TestPilot: a checkout of the author tool [testpilot2](https://github.com/neu-se/testpilot2). The experiment copies and builds it under `work/js/testpilot/`.
+
+The measurement runtime (Mocha 10, acorn, source-map-js) is installed once per experiment into `work/js/runtime/` with `npm ci`.
+
+## Starting an experiment
+
+```sh
+survival init /absolute/path/to/target-fork/experiments/first-run --language javascript
+```
+
+This writes the JavaScript template. The settings that only JavaScript uses are in the `javascript` section:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sources` | `[src]` | Production source folders, relative to `project.module` |
+| `extensions` | `[.js, .mjs, .cjs]` | Production file extensions |
+| `test_dir` | `test` | Developer test folder |
+| `test_pattern` | `**/*.test.js` | Developer test files inside `test_dir` |
+| `dev_runner` | `tap` | `tap` (node-tap 16 API) or `mocha` |
+| `import_rewrite` | `{}` | Module specifier replacements applied to the frozen developer tests |
+| `build_script` | `build` | `package.json` script run after install. Skipped when the script is absent; `null` disables it |
+| `install.ignore_scripts` | `true` | Install without lifecycle scripts |
+
+`project.build` is `npm`, `pnpm`, `yarn`, or `auto`. With `auto`, each commit uses the package manager its lockfile belongs to, so a project that switches from yarn to pnpm inside the range still builds. Installs use the lockfile (`npm ci`, `--frozen-lockfile`).
+
+`survival.execution` must be `batch`.
+
+## How a commit is built and tested
+
+1. The commit is written to `work/js/checkouts/<index>` with `git archive`.
+2. Dependencies are installed into a store keyed by the lockfile hash (`work/js/node-modules/`) and linked into the checkout, so commits with the same lockfile share one install. An install with links that leave `node_modules` (a `file:`, workspace or sibling package) would break when moved, so it stays in that checkout and is not shared.
+3. The build script runs when present. The result goes to `results/builds/<index>.json`, as for Java.
+4. Tests load the package by its name. Each test folder gets a `node_modules` with the package name pointing at the checkout, so a test always exercises the commit under evaluation.
+
+Developer tests are frozen at `t`: the files under `test_dir` are copied to `dev/js-tests-t/`, `import_rewrite` is applied (for example `{"../dist/simple-statistics.js": "simple-statistics"}`), and the copy replaces `test_dir` in every checkout. Generated tests are placed under `.survival-generated/<group>/` and run with Mocha.
+
+## Test units and states
+
+A unit is one leaf test: a Mocha `it`, or a node-tap subtest with no subtests of its own. Its id is `<file>::<parent title> > <title>`; repeated titles get `#2`, `#3`. The states are the Java ones: `pass`, `fail`, `error`, `timeout`, and `compile-fail` when the test file cannot be loaded (syntax error, missing module). Each group runs in one Node process per commit; if that process crashes, times out, or a test calls `process.exit`, the files are run one at a time and the file that ends its run is reported as a crash. Its passing tests are not reported, because teardown that did not run could still fail them.
+
+Mocha files are loaded the way the Mocha command line loads them: CommonJS with `require`, ES modules (including top-level `await`) with `import`. A failing Mocha hook fails the tests it belongs to: a `beforeEach` or `afterEach` hook fails the test it ran for, a `before` hook fails every test of its suite that did not run, and an `after` hook fails every test of its suite. Tests that Mocha skips after a failing hook are not reported and count as not executed.
+
+A saved survival measurement is reused on a resumed run only when the commit, the package folder and build setting, the frozen test ids, the test file contents (for developer tests the whole frozen folder, helpers included), the runner, the harness and the JavaScript settings are all unchanged.
+
+## Coverage
+
+Coverage is V8 precise coverage taken per test inside the test process, so each unit gets its own executed lines, as with JaCoCo in batch mode.
+
+- Executable lines are statement start lines found with acorn. `coverage.universe: scope` counts the scope modules; `production` counts every production file.
+- When tests load source files directly, V8 ranges map straight to those lines. When they load a bundle (for example `dist/` built by rollup), the bundle's source map maps the ranges back to `src/`. A build without source maps gives no coverage.
+
+## Scope
+
+A scope "class" is a production module (file). Its focal methods are its top-level and exported functions. `scope-targeted` developer groups keep test files whose stem matches a scope module's stem (`mean.test.js` for `src/mean.js`).
+
+## Generators
+
+Every generator is told the package name and the scope modules' source at `t`. This context is rebuilt when the anchor, the package folder, the source folders or the scope change, and a generator stops with an error instead of reusing model calls or generated files made from another context (rerun `generate` with `--force`).
+
+All three generators run. The prompts and model settings come from the same `generators` entries as for Java.
+
+| Generator | `impl` | What runs |
+|---|---|---|
+| Ouédraogo | `native` | The five prompt styles (ZSL, FSL, CoT, ToT, GToT), translated from JUnit 4 to Mocha with Node's `assert`. One file per module and prompt. |
+| KTester | `native` | A JavaScript rebuild of the five KTester steps: framework initialization, condition, input-output and exception test-case design, code generation, merge into one file with tree-sitter, then the repair loop (`fix_tries`) that removes failing or hanging tests. The author tool is Java-only. |
+| TestPilot | `author-tool` | testpilot2 itself. It explores the package, its API list is filtered to the scope functions, and it generates Mocha tests through the configured model endpoint. Optional `params.template` (`singletest` or `suite`) and `params.time_limit` (seconds) are passed to it. |
+
+## Not available for JavaScript
+
+These fail validation with the key that names them: regeneration policies, affected-test selection, `skip_untouched: module`, `screen.matching` and `screen.exclude`, developer discovery by build or exclusions, derived or coverage-scoped developer groups, and the prompt, context and postprocess options of the native generators. The PNG figure in the report is skipped; the SVG and the tables are written.

@@ -1,0 +1,468 @@
+"""JavaScript projects: configuration, verdicts, generator helpers and an end-to-end run.
+
+The end-to-end test needs Node.js and npm with registry access (it installs the
+harness's pinned packages) and is marked javascript_integration.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+from test_survival.config import ConfigError, validate
+from test_survival.js.common import classify, rewrite_imports, skip_reason, stem
+
+
+def javascript(**extra):
+    data = {'name': 'js', 'project': {'repo': '/p', 'language': 'javascript', 'build': 'auto'}, 'anchor': 'v1',
+            'survival': {'execution': 'batch'}}
+    data.update(extra)
+    return data
+
+
+def test_javascript_configuration_and_generators():
+    c = validate(javascript(generators=[
+        {'name': 'o', 'method': 'ouedraogo', 'impl': 'native'},
+        {'name': 'k', 'method': 'ktester', 'impl': 'native'},
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'}]))
+    assert c['javascript']['sources'] == ['src'] and c['javascript']['dev_runner'] == 'tap'
+    assert c['generators'][2]['params']['max_snippets'] == 3
+
+
+@pytest.mark.parametrize('patch, message', [
+    ({'survival': {'execution': 'legacy'}}, 'survival.execution'),
+    ({'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'author-tool', 'tool_path': '/k'}]}, 'not implemented for javascript'),
+    ({'generators': [{'name': 't', 'method': 'testpilot', 'impl': 'native'}]}, 'not implemented for javascript'),
+    ({'range': {'skip_untouched': 'module'}}, 'range.skip_untouched'),
+    ({'javascript': {'sources': ['../src']}}, 'relative paths'),
+    ({'dev': {'groups': [{'name': 'dev'}, {'name': 'sub', 'derive_from': 'dev'}]}}, 'derived'),
+])
+def test_javascript_rejects_java_only_settings(patch, message):
+    data = javascript()
+    for key, value in patch.items():
+        data[key] = {**data.get(key, {}), **value} if isinstance(value, dict) else value
+    with pytest.raises(ConfigError, match=message):
+        validate(data)
+
+
+def test_java_generators_unchanged_for_java():
+    with pytest.raises(ConfigError, match='not implemented for java'):
+        validate({'name': 'j', 'project': {'repo': '/p'}, 'anchor': 'v1',
+                  'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'native'}]})
+
+
+def test_rewrite_imports_forms():
+    text = 'const a = require("../dist/x.js");\nimport b from \'../dist/x.js\';\nconst c = require("../dist/x.json");\n'
+    rewritten, count = rewrite_imports(text, {'../dist/x.js': 'x'})
+    assert count == 2
+    assert 'require("x")' in rewritten and "from 'x'" in rewritten and '../dist/x.json' in rewritten
+
+
+def test_skip_reason_watches_sources_and_dependencies():
+    c = validate(javascript(range={'skip_untouched': 'main-sources'}))
+    assert skip_reason(c, ['README.md']) is not None
+    assert skip_reason(c, ['src/a.js']) is None
+    assert skip_reason(c, ['src/a.d.ts', 'docs/x.md']) is not None
+    assert skip_reason(c, ['yarn.lock']) is None
+    assert skip_reason(validate(javascript()), ['README.md']) is None
+
+
+def test_stem():
+    assert stem('test/mean.test.js') == 'mean' and stem('a/b.spec.mjs') == 'b' and stem('src/sum.js') == 'sum'
+
+
+def test_classify_states():
+    expected = [dict(id=f'{f}::{n}', file=f) for f, n in
+                [('a.js', 'x'), ('a.js', 'y'), ('b.js', 'z'), ('c.js', 'w'), ('d.js', 'v')]]
+    run = dict(units={'a.js::x': dict(id='a.js::x', state='pass', lines=[['src/a.js', 1]])},
+               load_errors={'b.js': 'SyntaxError'}, timeouts=['c.js'], crashes={'d.js': 'killed'})
+    states = {m['id']: m['state'] for m in classify(expected, run)}
+    assert states == {'a.js::x': 'pass', 'a.js::y': 'fail', 'b.js::z': 'compile-fail', 'c.js::w': 'timeout', 'd.js::v': 'error'}
+
+
+def test_extraction():
+    from test_survival.js.generators.extraction import extract, json_block
+    assert extract('x\n###Test START##\n```js\nit(1)\n```\n###Test END##')['code'] == 'it(1)\n'
+    assert extract('```javascript\nshort\n```\n```js\nlonger code\n```')['code'] == 'longer code\n'
+    assert extract('nothing')['code'] is None
+    assert json_block('text ```json\n[{"group": "g", "cases": []}]\n```') == [{'group': 'g', 'cases': []}]
+
+
+def test_ktester_case_merge_drops_duplicate_inputs():
+    from test_survival.js.generators.ktester import TestCases
+    cases = TestCases()
+    case = {'input': [{'parameter': 'x', 'value': '1'}], 'expected': '1', 'description': 'd'}
+    cases.merge([{'group': 'g', 'cases': [case]}])
+    cases.merge({'nested': [{'group': 'g', 'cases': [case, {**case, 'input': []}]}]})
+    assert [len(g['cases']) for g in cases.to_list()] == [2]
+
+
+def test_ktester_integration_and_removal():
+    pytest.importorskip('tree_sitter_javascript')
+    from test_survival.js.generators import jsast
+    framework = "const assert = require('assert');\n\ndescribe('f', function () {\n    beforeEach(function () {\n    });\n});\n"
+    generated = "const helper = 1;\ndescribe('g', () => {\n  it('a', () => { assert.ok(helper); });\n  it('b', () => {});\n});\n"
+    code, added = jsast.insert_tests(framework, generated)
+    assert added == ['a', 'b'] and 'const helper = 1;' in code and not jsast.has_error(code)
+    assert [t['title'] for t in jsast.tests(code)] == ['a', 'b']
+    removed = jsast.remove(code, [(t['start'], t['end']) for t in jsast.tests(code) if t['title'] == 'a'])
+    assert [t['title'] for t in jsast.tests(removed)] == ['b']
+    assert jsast.signatures('/** doc */\nexport default function f(x) { return x; }') == {'f': '/** doc */\nexport default function f(x)'}
+
+
+def test_ouedraogo_prompts_name_the_module_and_package():
+    from test_survival.js.generators.ouedraogo import render
+    for technique in ('ZSL', 'FSL', 'CoT', 'ToT', 'GToT'):
+        prompt = render(technique, 'mean', 'SOURCE')
+        assert 'SOURCE' in prompt and 'Mocha' in prompt and 'Java ' not in prompt and '{' not in prompt.replace('{\n', '').split('SOURCE')[1][:3]
+
+
+# End to end -------------------------------------------------------------------
+PACKAGE = {'name': 'tiny-stats', 'version': '1.0.0', 'main': 'index.js', 'scripts': {}}
+SOURCE_V1 = 'function mean(x) {\n  if (x.length === 0) {\n    throw new Error("empty");\n  }\n  return sum(x) / x.length;\n}\nfunction sum(x) {\n  let s = 0;\n  for (const v of x) s += v;\n  return s;\n}\nmodule.exports = { mean, sum };\n'
+SOURCE_V2 = SOURCE_V1.replace('throw new Error("empty");', 'return 0;')
+DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.js");\n\ndescribe("mean", function () {\n  it("averages", function () { assert.strictEqual(stats.mean([1, 3]), 2); });\n  it("rejects empty input", function () { assert.throws(() => stats.mean([])); });\n});\n'
+GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('adds', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
+
+
+@pytest.mark.javascript_integration
+def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    repo = tmp_path/'repo'
+    (repo/'src').mkdir(parents=True)
+    (repo/'test').mkdir()
+
+    def commit(message):
+        subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', message], check=True)
+
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    (repo/'package.json').write_text(json.dumps(PACKAGE))
+    (repo/'src/stats.js').write_text(SOURCE_V1)
+    (repo/'index.js').write_text('module.exports = require("./src/stats.js");\n')
+    (repo/'test/mean.test.js').write_text(DEV_TEST)
+    commit('t')
+    subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
+    (repo/'README.md').write_text('docs\n')
+    commit('docs only')
+    (repo/'src/stats.js').write_text(SOURCE_V2)
+    commit('empty input returns 0')
+
+    exp = tmp_path/'exp'
+    exp.mkdir()
+    data = {'name': 'tiny', 'project': {'repo': str(repo), 'language': 'javascript', 'build': 'npm'}, 'anchor': 'v1',
+            'range': {'branch': 'main', 'skip_untouched': 'main-sources'},
+            'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
+            'scope': {'rule': 'explicit', 'classes': ['src/stats.js']},
+            'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'},
+            'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']}}]}
+    (exp/'experiment.yaml').write_text(json.dumps(data))
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
+    from test_survival import config as cfg, pipeline
+    from test_survival.model import openrouter
+
+    def fake_send(self, directory, body, prompt, key):
+        text = '###Test START##\n'+GENERATED+'###Test END##'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+    config = cfg.load(exp)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    curve = [r for r in (exp/'results/survival.csv').read_text().splitlines()]
+    assert curve[0].startswith('index,sha,date,subject,evaluated,dev_alive')
+    last = dict(zip(curve[0].split(','), curve[-1].split(',')))
+    assert (last['dev_alive'], last['ouedraogo_alive']) == ('1', '1')
+    frozen = json.loads((exp/'results/frozen-denominators.json').read_text())
+    assert [r['id'] for r in frozen['dev']] == ['mean.test.js::mean > averages', 'mean.test.js::mean > rejects empty input']
+    changed = (exp/'results/changed-lines.csv').read_text().splitlines()
+    row = dict(zip(changed[0].split(','), changed[-1].split(',')))
+    # The changed line (return 0) runs only for empty input: the developer test that
+    # now fails executes it; the generated test of sum does not.
+    assert (row['all_executable'], row['all_dev_covered'], row['all_dev_covered_passing'], row['all_ouedraogo_covered']) == ('1', '1', '0', '0')
+    assert json.loads((exp/'results/builds/1.json').read_text())['build'] == 'skipped-untouched'
+
+    # Saved survival rows are reused only for the same commit, test content and inputs.
+    from test_survival.js.stages import survive
+    calls = []
+    real = survive.run_group
+
+    def counting(adapter, index, group, *args, **kwargs):
+        calls.append((index, group))
+        return real(adapter, index, group, *args, **kwargs)
+
+    monkeypatch.setattr(survive, 'run_group', counting)
+    survive.run(exp, config)
+    assert calls == []
+    generated = next((exp/'generated/ouedraogo').rglob('*.test.js'))
+    generated.write_text(generated.read_text()+'// same ids, new body\n')
+    survive.run(exp, config)
+    assert calls == [(2, 'ouedraogo')]
+    calls.clear()
+    other = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD~1'], text=True).strip()
+    rows = (exp/'results/commits.csv').read_text().splitlines()
+    last = rows[-1].split(',')
+    (exp/'results/commits.csv').write_text('\n'.join(rows[:-1]+[','.join([last[0], other]+last[2:])])+'\n')
+    survive.run(exp, config)
+    assert sorted(calls) == [(2, 'dev'), (2, 'ouedraogo')]
+    calls.clear()
+    # A developer helper file owns no unit but is part of what the tests run.
+    (exp/'dev/js-tests-t/helper.js').write_text('module.exports = 1;\n')
+    survive.run(exp, config)
+    assert calls == [(2, 'dev')]
+
+
+@pytest.mark.parametrize('build', [None, 'pnpm'])
+def test_init_writes_javascript_template(tmp_path, build):
+    import yaml
+    from test_survival.cli import main
+    arguments = ['init', str(tmp_path), '--language', 'javascript'] + (['--build', build] if build else [])
+    assert main(arguments) == 0
+    config = validate(yaml.safe_load((tmp_path/'experiment.yaml').read_text()))
+    assert config['project']['language'] == 'javascript'
+    assert config['project']['build'] == (build or 'auto')
+    assert {g['name']: g['impl'] for g in config['generators']} == dict(ouedraogo='native', ktester='native', testpilot='author-tool')
+    assert main(['init', str(tmp_path/'other'), '--language', 'javascript', '--build', 'maven']) == 2
+
+
+def test_relocatable_install_links(tmp_path):
+    from test_survival.js.adapter import relocatable
+    root = tmp_path/'checkout'
+    modules = root/'node_modules'
+    (modules/'.pnpm/pkg@1/node_modules/pkg').mkdir(parents=True)
+    (modules/'pkg').symlink_to('.pnpm/pkg@1/node_modules/pkg', target_is_directory=True)
+    (root/'vendor/local').mkdir(parents=True)
+    assert relocatable(modules, root)
+    (modules/'outside').symlink_to(tmp_path, target_is_directory=True)
+    assert relocatable(modules, root)
+    (modules/'local').symlink_to('../vendor/local', target_is_directory=True)
+    assert not relocatable(modules, root)
+    (modules/'local').unlink()
+    (modules/'absolute').symlink_to(modules/'pkg', target_is_directory=True)
+    assert not relocatable(modules, root)
+
+
+@pytest.mark.javascript_integration
+def test_install_keeps_checkout_local_dependencies_in_the_checkout(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    repo = tmp_path/'repo'
+    (repo/'vendor/sample').mkdir(parents=True)
+    (repo/'vendor/sample/package.json').write_text(json.dumps({'name': 'sample-local-fixture', 'version': '1.0.0', 'main': 'index.js'}))
+    (repo/'vendor/sample/index.js').write_text('module.exports = 42;\n')
+    (repo/'package.json').write_text(json.dumps({'name': 'host', 'version': '1.0.0',
+                                                  'dependencies': {'sample-local-fixture': 'file:vendor/sample'}}))
+    subprocess.run(['npm', 'install', '--package-lock-only', '--offline', '--no-audit', '--no-fund'], cwd=repo, check=True,
+                   capture_output=True)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    config = validate(javascript(project={'repo': str(repo), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    for index in (1, 2):
+        root = adapter.checkout(index, sha)
+        result = adapter.install(index, root)
+        assert result['exit_code'] == 0 and result.get('shared') is False
+        assert not (root/'node_modules').is_symlink()
+        out = subprocess.run(['node', '-e', 'console.log(require("sample-local-fixture"))'], cwd=root, capture_output=True, text=True)
+        assert out.stdout.strip() == '42', out.stderr
+    assert not (tmp_path/'exp/work/js/node-modules').exists() or not any((tmp_path/'exp/work/js/node-modules').iterdir())
+
+
+@pytest.mark.javascript_integration
+def test_install_keeps_sibling_package_links_of_a_nested_module(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    repo = tmp_path/'repo'
+    (repo/'packages/shared').mkdir(parents=True)
+    (repo/'packages/app').mkdir()
+    (repo/'packages/shared/package.json').write_text(json.dumps({'name': 'shared', 'version': '1.0.0', 'main': 'index.js'}))
+    (repo/'packages/shared/index.js').write_text('module.exports = 42;\n')
+    (repo/'packages/app/package.json').write_text(json.dumps({'name': 'app', 'version': '1.0.0',
+                                                               'dependencies': {'shared': 'file:../shared'}}))
+    subprocess.run(['npm', 'install', '--package-lock-only', '--offline', '--no-audit', '--no-fund'], cwd=repo/'packages/app',
+                   check=True, capture_output=True)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    config = validate(javascript(project={'repo': str(repo), 'language': 'javascript', 'build': 'npm', 'module': 'packages/app'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    root = adapter.checkout(1, sha)
+    result = adapter.install(1, root)
+    assert result['exit_code'] == 0 and result.get('shared') is False
+    out = subprocess.run(['node', '-e', 'console.log(require("shared"))'], cwd=root, capture_output=True, text=True)
+    assert out.stdout.strip() == '42', out.stderr
+
+
+@pytest.mark.javascript_integration
+def test_premature_exit_runs_files_alone(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'a.test.js').write_text("describe('a', () => { it('exits', () => { process.exit(7); }); });\n")
+    (base/'b.test.js').write_text("describe('b', () => { it('passes', () => {}); });\n")
+    run = adapter.run_tests(1, 'check', 'mocha', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
+    assert list(run['crashes']) == ['a.test.js']
+    assert {i: u['state'] for i, u in run['units'].items()} == {'b.test.js::b > passes': 'pass'}
+    # A test whose teardown exits early has not passed.
+    (base/'c.test.js').write_text("describe('s', () => { afterEach(() => process.exit(7)); it('x', () => {}); });\n")
+    (base/'d.test.js').write_text("describe('s', () => { after(() => process.exit(7)); it('y', () => {}); });\n")
+    files = [base/'c.test.js', base/'d.test.js', base/'b.test.js']
+    run = adapter.run_tests(1, 'teardown', 'mocha', base, files, [], coverage=False)
+    assert sorted(run['crashes']) == ['c.test.js', 'd.test.js']
+    assert {i: u['state'] for i, u in run['units'].items()} == {'b.test.js::b > passes': 'pass'}
+    rows = [dict(id='c.test.js::s > x', file='c.test.js'), dict(id='d.test.js::s > y', file='d.test.js'),
+            dict(id='b.test.js::b > passes', file='b.test.js')]
+    assert [m['state'] for m in classify(rows, run)] != ['pass', 'pass', 'pass']
+    assert classify(rows, run)[2]['state'] == 'pass'
+
+
+def test_measurement_key_names_the_package_folder(tmp_path):
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.common import measurement_key
+    keys = []
+    for module in ('a', 'b'):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module},
+                                     generators=[{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native'}]))
+        keys.append(measurement_key(JavaScriptAdapter(tmp_path/'exp', config), 'abc', 'ouedraogo', [dict(id='x::y', file='x')]))
+    assert keys[0] != keys[1]
+
+
+def test_focal_context_is_rebuilt_for_another_package(tmp_path, monkeypatch):
+    from test_survival.io import write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    exp = tmp_path/'exp'
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    write_json(exp/'population/scope.json', dict(classes=[dict(file='src/m.js', functions=['f'])]))
+    for module in ('a', 'b'):
+        (tmp_path/'checkout'/module/'src').mkdir(parents=True)
+        (tmp_path/'checkout'/module/'src/m.js').write_text('exports.f = () => 1;\n')
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: tmp_path/'checkout'/self.module)
+    monkeypatch.setattr(JavaScriptAdapter, 'package_name', lambda self, root: 'tiny-'+root.name)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {'f': 'f'})
+    packages = []
+    for module in ('a', 'a', 'b'):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module}))
+        packages.append(context.focal(exp, config)['package'])
+    assert packages == ['tiny-a', 'tiny-a', 'tiny-b']
+    with pytest.raises(RuntimeError, match='another package'):
+        context.check_saved(dict(context='old'), context.fingerprint(context.focal(exp, config)), 'records')
+
+
+MOCHA_HOOKS = """const assert = require('assert');
+describe('each', () => {
+  afterEach(function () { if (this.currentTest.title === 'second') throw new Error('teardown'); });
+  it('first', () => {});
+  it('second', () => {});
+  it('third', () => {});
+});
+describe('before all', () => { before(() => { throw new Error('setup'); }); it('never', () => {}); });
+describe('after all', () => { after(() => { throw new Error('cleanup'); }); it('ran', () => {}); });
+describe('plain', () => { it('ok', () => {}); it('bad', () => assert.strictEqual(1, 2)); });
+"""
+
+MOCHA_ESM = """import assert from 'node:assert';
+const value = await Promise.resolve(3);
+describe('esm', () => { it('top-level await', () => assert.strictEqual(value, 3)); });
+"""
+
+
+@pytest.mark.javascript_integration
+def test_mocha_harness_hook_failures_and_es_modules(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    runtime = JavaScriptAdapter(tmp_path/'exp', config).runtime()
+    tests = tmp_path/'tests'
+    tests.mkdir()
+    (tests/'hooks.test.js').write_text(MOCHA_HOOKS)
+    (tests/'esm.test.mjs').write_text(MOCHA_ESM)
+    out = tmp_path/'out.jsonl'
+    spec = dict(root=str(tests), production=[], runner='mocha', base=str(tests), out=str(out), timeout_ms=5000, coverage=False,
+                files=[str(tests/'hooks.test.js'), str(tests/'esm.test.mjs')], mocha=str(runtime/'node_modules/mocha'))
+    (tmp_path/'spec.json').write_text(json.dumps(spec))
+    subprocess.run(['node', str(runtime/'harness.js'), str(tmp_path/'spec.json')], check=True, timeout=60)
+    events = [json.loads(line) for line in out.read_text().splitlines()]
+    units = {e['id']: (e['state'], e['message'].split(':')[0]) for e in events if e['event'] == 'unit'}
+    assert units == {
+        'hooks.test.js::each > first': ('pass', ''),
+        'hooks.test.js::each > second': ('fail', '"after each" hook failed'),
+        'hooks.test.js::before all > never': ('fail', '"before all" hook failed'),
+        'hooks.test.js::after all > ran': ('fail', '"after all" hook failed'),
+        'hooks.test.js::plain > ok': ('pass', ''),
+        'hooks.test.js::plain > bad': ('fail', 'AssertionError [ERR_ASSERTION]'),
+        'esm.test.mjs::esm > top-level await': ('pass', ''),
+    }
+    assert not [e for e in events if e['event'] == 'load-error']
+    assert events[-1]['event'] == 'done'
+
+
+@pytest.mark.javascript_integration
+def test_shrinking_scope_on_resume_matches_a_clean_run(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    repo = tmp_path/'repo'
+    (repo/'src').mkdir(parents=True)
+    (repo/'test').mkdir()
+    (repo/'package.json').write_text(json.dumps(PACKAGE))
+    (repo/'src/stats.js').write_text(SOURCE_V1)
+    (repo/'src/extra.js').write_text('function twice(x) {\n  return 2 * x;\n}\nmodule.exports = { twice };\n')
+    (repo/'index.js').write_text('module.exports = Object.assign({}, require("./src/stats.js"), require("./src/extra.js"));\n')
+    (repo/'test/mean.test.js').write_text(DEV_TEST)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+
+    def commit(message):
+        subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', message], check=True)
+
+    commit('t')
+    subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
+    (repo/'src/stats.js').write_text(SOURCE_V2)
+    commit('change')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
+    from test_survival import config as cfg, pipeline
+    from test_survival.model import openrouter
+
+    def fake_send(self, directory, body, prompt, key):
+        name = 'twice' if 'twice' in prompt and 'function mean' not in prompt else 'sum'
+        test = GENERATED if name == 'sum' else GENERATED.replace("describe('sum'", "describe('twice'").replace(
+            "tiny_stats.sum([1, 2]), 3", "tiny_stats.twice(2), 4")
+        text = '###Test START##\n'+test+'###Test END##'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+
+    def experiment(folder, classes):
+        folder.mkdir(exist_ok=True)
+        data = {'name': 'tiny', 'project': {'repo': str(repo), 'language': 'javascript', 'build': 'npm'}, 'anchor': 'v1',
+                'range': {'branch': 'main'},
+                'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
+                'scope': {'rule': 'explicit', 'classes': classes},
+                'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'},
+                'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']}}]}
+        (folder/'experiment.yaml').write_text(json.dumps(data))
+        pipeline.run(folder, cfg.load(folder), no_panel=True, no_progress=True)
+        frozen = json.loads((folder/'results/frozen-denominators.json').read_text())
+        return [r['id'] for r in frozen['ouedraogo']], (folder/'results/survival.csv').read_text()
+
+    resumed = tmp_path/'resumed'
+    wide, _ = experiment(resumed, ['src/stats.js', 'src/extra.js'])
+    assert len(wide) == 2
+    narrowed = experiment(resumed, ['src/stats.js'])
+    clean = experiment(tmp_path/'clean', ['src/stats.js'])
+    assert narrowed[0] == clean[0] == ['round1/sources/src.stats/ZSL/stats.test.js::sum > adds']
+    assert [r.split(',')[5:] for r in narrowed[1].splitlines()] == [r.split(',')[5:] for r in clean[1].splitlines()]

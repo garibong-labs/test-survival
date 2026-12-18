@@ -185,8 +185,18 @@ def _stop(exp, *, idle, wait, display):
     return pid
 
 
+JAVASCRIPT_STAGES = ('prepare', 'scope', 'generate', 'screen', 'control', 'survive', 'cover')
+
+
 def default_handler(stage):
     return importlib.import_module(f'test_survival.stages.{stage}').run
+
+
+def language_handler(stage, config):
+    """JavaScript projects have their own measuring stages; report is shared."""
+    if config['project']['language'] == 'javascript' and stage in JAVASCRIPT_STAGES:
+        return importlib.import_module(f'test_survival.js.stages.{stage}').run
+    return default_handler(stage)
 
 
 def run(exp, config, *, until=None, stage=None, force=False, group=None, handlers=None, locked=False, no_panel=False, no_progress=False, display=None, keep_work=False, resend_interrupted=False):
@@ -217,7 +227,7 @@ def run(exp, config, *, until=None, stage=None, force=False, group=None, handler
             # of its test JVMs among them). A full run revisits such a stage; a
             # single stage must not build on rows of another measurement. Rows of
             # this one whose coverage is unavailable stay usable: cover reports the gap.
-            if config['survival'].get('execution') == 'batch' and handlers is None and earlier in ('control', 'survive'):
+            if config['survival'].get('execution') == 'batch' and handlers is None and earlier in ('control', 'survive') and config['project']['language'] == 'java':
                 from .stages.batch import stage_evidence_current
                 if not stage_evidence_current(exp, config, earlier):
                     raise PipelineError(f'{stage} requires completed, current stage {earlier}: its batch records are not of the current measurement; run --stage {earlier} first')
@@ -255,34 +265,37 @@ def run_session(exp, *, resend_interrupted=False):
 
 def _run(exp, config, *, selected, force=False, group=None, handlers=None, resend_interrupted=False):
     completed = []
+    # Java-only bookkeeping (deferred Maven builds, batch evidence keys, KTester
+    # archives, work-folder cleanup) is skipped for JavaScript projects.
+    java = config['project']['language'] == 'java'
     with run_session(exp, resend_interrupted=resend_interrupted):
         verify_existing_tree(exp/'dev/src-test-t')
         for current in selected:
             path = exp / 'state' / f'{current}.json'
             digest = stage_hash(config, current)
             previous = read_json(path, {})
-            if current in ('survive', 'cover', 'report') and handlers is None:
+            if current in ('survive', 'cover', 'report') and handlers is None and java:
                 from .stages.prepare import finish_deferred_builds
                 finish_deferred_builds(exp, config)
             batch_current = True
-            if config['survival'].get('execution') == 'batch' and previous.get('status') == 'completed' and previous.get('config_hash') == digest and handlers is None:
+            if java and config['survival'].get('execution') == 'batch' and previous.get('status') == 'completed' and previous.get('config_hash') == digest and handlers is None:
                 from .stages.batch import stage_complete
                 batch_current = stage_complete(exp, config, current)
                 if current == 'cover':
                     from .stages.cover import projections_current
                     batch_current = projections_current(exp, config)
-            if current == 'control' and handlers is None:
+            if current == 'control' and handlers is None and java:
                 from .denominators import control_policy_current
                 batch_current = batch_current and control_policy_current(exp, config)
             unverified = set()
-            if current == 'generate' and handlers is None:
+            if current == 'generate' and handlers is None and java:
                 from .generators.ktester_tool import verified_archives
                 unverified = {g['name'] for g in config['generators'] if g['method'] == 'ktester'
                               and not verified_archives(exp/'generated'/g['name'], g['rounds']['max'])}
                 batch_current = batch_current and not unverified
             if batch_current and not force and previous.get('status') == 'completed' and previous.get('config_hash') == digest:
                 log(exp, f'{current}: already completed; skipped', config, refresh=True)
-                if handlers is None:
+                if handlers is None and java:
                     from .work import cleanup_stage
                     cleanup_stage(exp, config, current)
                 continue
@@ -303,7 +316,7 @@ def _run(exp, config, *, selected, force=False, group=None, handlers=None, resen
                 if group:
                     state['group'] = group
             write_json(path, state)
-            if current == 'prepare' and handlers is None:
+            if current == 'prepare' and handlers is None and java:
                 range_state = exp/'state/range-builds.json'
                 if 'survive' not in selected:
                     write_json(range_state, dict(status='deferred'))
@@ -312,7 +325,7 @@ def _run(exp, config, *, selected, force=False, group=None, handlers=None, resen
                     write_json(range_state, dict(status='in-prepare'))
             log(exp, f'{current}: started', config)
             try:
-                handler = handlers[current] if handlers is not None else default_handler(current)
+                handler = handlers[current] if handlers is not None else default_handler(current) if java else language_handler(current, config)
                 summary = handler(exp, config, group=group, force=force) if current == 'generate' and handlers is None else handler(exp, config, group=group) if group else handler(exp, config)
             except BaseException as exc:
                 # Always leave a concrete diagnostic, including failures before
@@ -334,11 +347,11 @@ def _run(exp, config, *, selected, force=False, group=None, handlers=None, resen
                 state['group_hashes'] = {g['name']: stage_hash(config, 'generate', g['name']) for g in config['generators']}
             write_json(path, state)
             log(exp, f'{current}: {state["notes"]}', config, refresh=True)
-            if handlers is None and state['status'] == 'completed':
+            if handlers is None and state['status'] == 'completed' and java:
                 from .work import cleanup_stage
                 cleanup_stage(exp, config, current)
             completed.append(current)
-        if handlers is None and all(read_json(exp/'state'/f'{stage}.json', {}).get('status') == 'completed'
+        if handlers is None and java and all(read_json(exp/'state'/f'{stage}.json', {}).get('status') == 'completed'
                                     and read_json(exp/'state'/f'{stage}.json', {}).get('config_hash') == stage_hash(config, stage)
                                     for stage in STAGES):
             from .work import finish_checkouts, finish_work

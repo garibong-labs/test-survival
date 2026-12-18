@@ -15,6 +15,9 @@ from ..rules.dev_denominator import derive_record,validate_derived_subsets
 
 def skipped_commits(exp,config,commits):
     paths=read_json(exp/'results/commit-paths.json')
+    if config['project']['language']=='javascript':
+        from ..js.common import skip_reason as javascript_reason
+        return {int(row['index']):reason for row in commits if (reason:=javascript_reason(config,paths[str(row['index'])]))}
     return {int(row['index']):reason for row in commits if (reason:=skip_reason(paths[str(row['index'])],config['project']['module'],config['range']['skip_untouched']))}
 
 

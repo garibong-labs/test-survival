@@ -1,0 +1,4 @@
+Imagine three different experts in software testing who are tasked with developing comprehensive Mocha test cases for the following JavaScript module. All experts will propose one test cases for each function, share it with the group, and then proceed to the next step. If any expert realizes they're wrong at any point, they leave.
+The JavaScript module is:
+{source_code}
+At the end they must propose one complete (including typical use cases, edge cases, and error scenarios) Mocha test file ({module_name}.test.js) for the given JavaScript module. The complete Mocha test file must start with ###Test START## and finish with ###Test END##

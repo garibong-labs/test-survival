@@ -1,0 +1,208 @@
+'use strict';
+// Run JavaScript test files in one process and record, for each test (a Mocha
+// `it`, or a tap test without subtests), its verdict and the production lines
+// it executed. Usage: node harness.js <spec.json>
+//
+// spec: {root, production, runner: "mocha"|"tap", base, files, out, timeout_ms,
+//        coverage, mocha}
+// The output file receives one JSON object per line: {"event": "load-error"},
+// {"event": "unit"} for every finished test, and {"event": "done"} at the end.
+const fs = require('fs');
+const path = require('path');
+const { LineCoverage, NoCoverage } = require('./coverage');
+
+const spec = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const out = fs.openSync(spec.out, 'a');
+const coverage = spec.coverage ? new LineCoverage(spec.root, spec.production) : new NoCoverage();
+const seen = new Map();
+let finished = false;
+
+function emit(record) {
+  fs.writeSync(out, JSON.stringify(record) + '\n');
+}
+
+function relative(file) {
+  return path.relative(spec.base, file).split(path.sep).join('/');
+}
+
+function message(error) {
+  if (!error) return '';
+  const text = error && (error.stack || error.message) ? String(error.stack || error.message) : String(error);
+  return text.split('\n').slice(0, 12).join('\n').slice(0, 4000);
+}
+
+function unitId(file, titles) {
+  const base = file + '::' + titles.join(' > ');
+  const n = (seen.get(base) || 0) + 1;
+  seen.set(base, n);
+  return n === 1 ? base : base + ' #' + n;
+}
+
+// Finished tests are written when the run ends. After a premature exit a pass
+// may still be undone by teardown that never ran (afterEach, after, t.teardown),
+// so only failures are written then; the file's other tests count as crashed.
+const buffered = [];
+
+function record(file, titles, state, failure) {
+  buffered.push({ file, titles, state, message: state === 'pass' ? '' : failure || '', lines: coverage.take() });
+}
+
+function flush() {
+  for (const unit of buffered.splice(0)) {
+    if (premature && unit.state === 'pass') continue;
+    emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '),
+           state: unit.state, message: unit.message, lines: unit.lines });
+  }
+}
+
+// A test that calls process.exit ends the run early. Such a run is not
+// complete: "done" is written only when the runner finishes by itself, so the
+// adapter runs the files one at a time and reports the crash.
+const realExit = process.exit;
+let premature = false;
+function guardExit() {
+  process.exit = function (code) {
+    premature = true;
+    return realExit.call(process, code);
+  };
+}
+
+function done() {
+  if (finished) return;
+  finished = true;
+  emit({ event: 'done' });
+  fs.closeSync(out);
+}
+
+// Mocha verdicts are kept until the run ends: "test end" comes before the
+// afterEach hooks, and a failing hook changes the verdict of tests that already
+// ended. Hook failures are attributed as follows:
+// - beforeEach / afterEach: the test the hook ran for fails;
+// - before all: every test of the suite that did not run fails, with no lines;
+// - after all: every test of the suite fails.
+// A suite's remaining tests that Mocha skips after a failing hook are not reported
+// and count as not executed.
+const HOOK = /^"(before|after) (each|all)" hook/;
+
+async function runMocha() {
+  const Mocha = require(spec.mocha);
+  const { requireOrImport } = require(path.join(path.dirname(require.resolve(spec.mocha)), 'lib/nodejs/esm-utils'));
+  const mocha = new Mocha({ timeout: spec.timeout_ms, reporter: Mocha.reporters.Base, color: false });
+  const suite = mocha.suite;
+  const prune = (parent, file) => {
+    parent.suites = parent.suites.filter((s) => s.file !== file);
+    parent.tests = parent.tests.filter((t) => t.file !== file);
+  };
+  guardExit();
+  // Mocha's own asynchronous loading: CommonJS through require, ES modules
+  // (including top-level await) through import.
+  for (const file of spec.files) {
+    suite.emit('pre-require', global, file, mocha);
+    try {
+      suite.emit('require', await requireOrImport(file), file, mocha);
+    } catch (error) {
+      emit({ event: 'load-error', file: relative(file), message: message(error) });
+      prune(suite, file);
+    }
+    suite.emit('post-require', global, file, mocha);
+  }
+  const units = new Map();
+  const fileOf = (test) => relative(test.file || (test.parent && test.parent.file) || 'unknown');
+  const fail = (test, text) => {
+    const unit = units.get(test);
+    if (unit) {
+      if (unit.state === 'pass') { unit.state = 'fail'; unit.message = text; }
+    } else {
+      units.set(test, { file: fileOf(test), titles: test.titlePath(), state: 'fail', message: text, lines: [] });
+    }
+  };
+  const settle = () => {
+    for (const unit of units.values()) buffered.push(unit);
+    units.clear();
+    flush();
+  };
+  process.on('exit', settle);
+  const runner = mocha.run(() => { settle(); done(); realExit.call(process, 0); });
+  runner.on('test', () => coverage.reset());
+  runner.on('test end', (test) => {
+    const lines = coverage.take();
+    if (test.isPending()) return;
+    const unit = units.get(test);
+    if (unit) { unit.lines = lines; return; }
+    const state = test.state === 'passed' ? 'pass' : 'fail';
+    units.set(test, { file: fileOf(test), titles: test.titlePath(), lines, state,
+                      message: state === 'pass' ? '' : (test.err ? message(test.err) : '') });
+  });
+  runner.on('fail', (test, error) => {
+    const text = message(error);
+    if (test.type === 'test') { fail(test, text); return; }
+    const kind = HOOK.exec(test.title || '');
+    if (!kind) return;
+    const label = `"${kind[1]} ${kind[2]}" hook failed: ${text}`;
+    if (kind[2] === 'each') {
+      const current = test.ctx && test.ctx.currentTest;
+      if (current) fail(current, label);
+    } else if (test.parent) {
+      test.parent.eachTest((member) => {
+        if (kind[1] === 'after' || !units.has(member)) fail(member, label);
+      });
+    }
+  });
+}
+
+function runTap() {
+  process.env.TAP_BUFFER = '0';
+  const tap = require(require.resolve('tap', { paths: [path.dirname(spec.files[0] || spec.base)] }));
+  const Test = tap.Test;
+  let current = null;
+  const hook = (original) => function (Class, extra, caller) {
+    const parent = this;
+    if (!parent.__survivalHooked) {
+      parent.__survivalHooked = true;
+      parent.__survival = parent.__survival || { children: false, titles: [], file: current };
+      parent.on('subtestAdd', (child) => {
+        const own = parent.__survival;
+        own.children = true;
+        child.__survival = { children: false, titles: [...own.titles, child.name], file: parent === tap ? current : own.file, failure: '' };
+        child.parser.on('result', (result) => {
+          if (!result.ok && !result.todo && !result.skip && !child.__survival.failure) {
+            const diag = result.diag ? JSON.stringify(result.diag).slice(0, 2000) : '';
+            child.__survival.failure = (result.name || 'failed assertion') + (diag ? ' ' + diag : '');
+          }
+        });
+      });
+      parent.on('subtestStart', () => coverage.reset());
+      parent.on('subtestEnd', (child) => {
+        const own = child.__survival;
+        if (!own || own.children) return;
+        record(own.file, own.titles, child.passing() ? 'pass' : 'fail', own.failure || 'test did not pass');
+      });
+    }
+    return original.call(this, Class, extra, caller);
+  };
+  guardExit();
+  Test.prototype.sub = hook(Test.prototype.sub);
+  // The root test binds its methods to itself when it is created.
+  if (Object.prototype.hasOwnProperty.call(tap, 'sub')) tap.sub = hook(tap.sub).bind(tap);
+  // The hook above registers its listeners on each test, the root included,
+  // when that test creates its first subtest.
+  for (const file of spec.files) {
+    current = relative(file);
+    try {
+      require(file);
+    } catch (error) {
+      emit({ event: 'load-error', file: current, message: message(error) });
+    }
+  }
+  current = null;
+  // The root test ends when the process exits, also after a premature exit.
+  process.on('exit', () => { flush(); if (!premature) done(); });
+}
+
+process.on('uncaughtException', (error) => {
+  emit({ event: 'process-error', message: message(error) });
+});
+
+if (spec.runner === 'mocha') runMocha().catch((error) => { emit({ event: 'process-error', message: message(error) }); realExit.call(process, 1); });
+else if (spec.runner === 'tap') runTap();
+else throw new Error('unknown runner ' + spec.runner);

@@ -1,6 +1,6 @@
 # test-survival
 
-Run reproducible commit-survival and changed-line-coverage experiments for frozen developer tests and LLM-generated Java tests. Each experiment uses one YAML configuration and keeps its evidence in an experiment folder.
+Run reproducible commit-survival and changed-line-coverage experiments for frozen developer tests and LLM-generated tests on Java and JavaScript projects. Each experiment uses one YAML configuration and keeps its evidence in an experiment folder.
 
 ```mermaid
 flowchart LR
@@ -31,7 +31,7 @@ flowchart LR
   style pad fill:transparent,stroke:transparent,color:transparent
 ```
 
-The CLI and the native model client run on the host. All Java builds, test launches, and JaCoCo runs execute inside Docker. Java/Maven projects with JUnit 4 or JUnit 5 are supported.
+The CLI and the native model client run on the host. All Java builds, test launches, and JaCoCo runs execute inside Docker. Java/Maven projects with JUnit 4 or JUnit 5 are supported. JavaScript packages (npm, pnpm, yarn) run on the host with Node.js; see [JavaScript projects](docs/javascript.md).
 
 ## Install
 
@@ -199,3 +199,4 @@ Only one process may run an experiment at a time. Resuming keeps completed stage
 | [Result formats](docs/result-formats.md) | Saved evidence schemas and report formats |
 | [User tool settings](docs/tool-settings.md) | `config.toml`: display time zone, archive destination, JVM heap |
 | [Compiler JVM reuse](docs/compiler-jvm.md) | Opt-in `runner.javac_mode: reused-jvm` |
+| [JavaScript projects](docs/javascript.md) | Node.js setup, `javascript` settings, test units, coverage, the three generators, limits |
