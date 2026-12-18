@@ -496,6 +496,19 @@ def test_ktester_loads_the_focal_module_through_the_package(code, expected):
     assert retarget_requires(code, values, 'src/stats.js') == (code if expected is None else expected)
 
 
+def test_ktester_cases_with_nan_are_saved(tmp_path):
+    from test_survival.io import read_json, write_json
+    from test_survival.js.generators.extraction import json_block
+    from test_survival.js.generators.ktester import TestCases, json_safe
+    cases = TestCases()
+    cases.merge(json_block('```json\n{"group": "empty", "cases": [{"input": [[]], "output": NaN}, '
+                           '{"input": [[1e999]], "output": Infinity}, {"input": [[-1e999]], "output": -Infinity}]}\n```'))
+    assert 'NaN' in str(cases)  # the prompt keeps the JavaScript value
+    write_json(tmp_path/'cases.json', json_safe(cases.to_list()))
+    saved = read_json(tmp_path/'cases.json')
+    assert [c['output'] for c in saved[0]['cases']] == ['NaN', 'Infinity', '-Infinity']
+
+
 def test_ktester_index_module_paths_match_both_ways():
     from test_survival.js.generators.ktester import names_focal
     assert names_focal('../src/math/index.js', 'src/math/index.js')
