@@ -1,0 +1,70 @@
+
+Example 1:
+Module (string_utils.js, in the npm package `string-kit`):
+```javascript
+export default function capitalize(text) {
+    if (typeof text !== "string") {
+        throw new TypeError("text must be a string");
+    }
+    if (text.length === 0) {
+        return text;
+    }
+    return text[0].toUpperCase() + text.slice(1);
+}
+```
+Test file:
+###Test START##
+const assert = require('assert');
+const string_kit = require('string-kit');
+
+describe('capitalize', function () {
+    it('capitalizes the first letter', function () {
+        assert.strictEqual(string_kit.capitalize('hello'), 'Hello');
+    });
+
+    it('returns an empty string unchanged', function () {
+        assert.strictEqual(string_kit.capitalize(''), '');
+    });
+
+    it('throws for a non-string argument', function () {
+        assert.throws(() => string_kit.capitalize(42), TypeError);
+    });
+});
+###Test END##
+
+Example 2:
+Module (stack.js, in the npm package `tiny-collections`):
+```javascript
+export class Stack {
+    constructor() { this.items = []; }
+    push(item) { this.items.push(item); return this; }
+    pop() {
+        if (this.items.length === 0) throw new Error("empty stack");
+        return this.items.pop();
+    }
+    get size() { return this.items.length; }
+}
+```
+Test file:
+###Test START##
+const assert = require('assert');
+const tiny_collections = require('tiny-collections');
+
+describe('Stack', function () {
+    let stack;
+
+    beforeEach(function () {
+        stack = new tiny_collections.Stack();
+    });
+
+    it('pops the last pushed item', function () {
+        stack.push(1).push(2);
+        assert.strictEqual(stack.pop(), 2);
+        assert.strictEqual(stack.size, 1);
+    });
+
+    it('throws when popping an empty stack', function () {
+        assert.throws(() => stack.pop(), /empty stack/);
+    });
+});
+###Test END##

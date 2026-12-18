@@ -1,0 +1,211 @@
+"""tree-sitter analysis of JavaScript modules and Mocha test files.
+
+KTester's authors note that porting it to another language means replacing
+its AST tool; this module is that replacement for JavaScript. It finds a
+module's imports and the signatures of the functions it depends on, and it
+locates, inserts and removes `it(...)` tests in a generated test file.
+"""
+from functools import lru_cache
+
+TEST_CALLS = ('it', 'test', 'specify')
+SUITE_CALLS = ('describe', 'context', 'suite')
+
+
+@lru_cache(maxsize=1)
+def parser():
+    import tree_sitter
+    import tree_sitter_javascript
+    return tree_sitter.Parser(tree_sitter.Language(tree_sitter_javascript.language()))
+
+
+def parse(text):
+    data = text.encode()
+    return data, parser().parse(data).root_node
+
+
+def walk(node):
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        stack.extend(reversed(current.children))
+
+
+def string_value(data, node):
+    if node is None or node.type not in ('string', 'template_string'):
+        return None
+    return data[node.start_byte+1:node.end_byte-1].decode(errors='replace')
+
+
+def has_error(text):
+    _, root = parse(text)
+    return root.has_error
+
+
+def imports(text):
+    """[{'source': specifier, 'names': {local: imported}}] of import and require forms."""
+    data, root = parse(text)
+    result = []
+    for node in walk(root):
+        if node.type == 'import_statement':
+            source = string_value(data, node.child_by_field_name('source'))
+            names = {}
+            for child in walk(node):
+                if child.type == 'import_specifier':
+                    name = child.child_by_field_name('name')
+                    alias = child.child_by_field_name('alias') or name
+                    names[data[alias.start_byte:alias.end_byte].decode()] = data[name.start_byte:name.end_byte].decode()
+                elif child.type == 'import_clause':
+                    for sub in child.children:
+                        if sub.type == 'identifier':
+                            names[data[sub.start_byte:sub.end_byte].decode()] = 'default'
+            result.append(dict(source=source, names=names))
+        elif node.type == 'variable_declarator':
+            value = node.child_by_field_name('value')
+            if value is not None and value.type == 'call_expression':
+                function = value.child_by_field_name('function')
+                arguments = value.child_by_field_name('arguments')
+                if function is not None and data[function.start_byte:function.end_byte] == b'require' and arguments is not None:
+                    literal = next((c for c in arguments.children if c.type == 'string'), None)
+                    target = node.child_by_field_name('name')
+                    if literal is not None and target is not None:
+                        result.append(dict(source=string_value(data, literal),
+                                           names={data[target.start_byte:target.end_byte].decode(): 'default'}))
+    return result
+
+
+def called_names(text, start=0, end=None):
+    data, root = parse(text)
+    end = len(data) if end is None else end
+    names = set()
+    for node in walk(root):
+        if node.type == 'call_expression' and start <= node.start_byte < end:
+            function = node.child_by_field_name('function')
+            if function is not None and function.type == 'identifier':
+                names.add(data[function.start_byte:function.end_byte].decode())
+    return names
+
+
+def signatures(text):
+    """{function name: header with its leading doc comment} of top-level functions."""
+    data, root = parse(text)
+    result = {}
+    children = root.children
+    for position, node in enumerate(children):
+        target = node
+        if node.type == 'export_statement':
+            target = node.child_by_field_name('declaration') or next((c for c in node.children if 'function' in c.type), node)
+        if target.type not in ('function_declaration', 'generator_function_declaration'):
+            continue
+        name = target.child_by_field_name('name')
+        body = target.child_by_field_name('body')
+        if name is None or body is None:
+            continue
+        header = data[node.start_byte:body.start_byte].decode().strip()
+        comment = ''
+        if position and children[position-1].type == 'comment':
+            comment = data[children[position-1].start_byte:children[position-1].end_byte].decode()+'\n'
+        result[data[name.start_byte:name.end_byte].decode()] = comment+header
+    return result
+
+
+def _callee(data, node):
+    function = node.child_by_field_name('function')
+    if function is None:
+        return None
+    if function.type == 'member_expression':  # it.only, describe.skip
+        function = function.child_by_field_name('object')
+    return data[function.start_byte:function.end_byte].decode() if function is not None else None
+
+
+def _statement(node):
+    parent = node.parent
+    return parent if parent is not None and parent.type == 'expression_statement' else node
+
+
+def tests(text):
+    """[{'title', 'start', 'end', 'line'}] of `it(...)` statements, as byte offsets."""
+    data, root = parse(text)
+    found = []
+    for node in walk(root):
+        if node.type == 'call_expression' and _callee(data, node) in TEST_CALLS:
+            arguments = node.child_by_field_name('arguments')
+            title = None
+            if arguments is not None:
+                first = next((c for c in arguments.children if c.is_named), None)
+                title = string_value(data, first)
+            statement = _statement(node)
+            found.append(dict(title=title, start=statement.start_byte, end=statement.end_byte,
+                              line=statement.start_point[0]+1, end_line=statement.end_point[0]+1))
+    return found
+
+
+def suite_body(text):
+    """Byte offset just before the closing brace of the first top-level describe callback."""
+    data, root = parse(text)
+    for node in walk(root):
+        if node.type == 'call_expression' and _callee(data, node) in SUITE_CALLS:
+            arguments = node.child_by_field_name('arguments')
+            for child in (arguments.children if arguments is not None else []):
+                if child.type in ('function_expression', 'arrow_function', 'function'):
+                    body = child.child_by_field_name('body')
+                    if body is not None and body.type == 'statement_block':
+                        return body.end_byte-1
+    return None
+
+
+def remove(text, spans):
+    data = text.encode()
+    for start, end in sorted(spans, reverse=True):
+        # Remove the whole lines the statement occupies.
+        line_start = data.rfind(b'\n', 0, start)+1
+        line_end = data.find(b'\n', end)
+        line_end = len(data) if line_end < 0 else line_end+1
+        data = data[:line_start]+data[line_end:]
+    return data.decode()
+
+
+def insert_tests(framework, generated):
+    """KTester's integration step: add the generated file's tests to the framework's suite.
+
+    Tests whose title already exists are skipped. Top-level statements of the
+    generated file other than suites and tests (requires, helpers) that the
+    framework lacks are added before its suite. Returns (text, added titles).
+    """
+    gdata, groot = parse(generated)
+    present = {t['title'] for t in tests(framework)}
+    blocks, added = [], []
+    for t in tests(generated):
+        if t['title'] in present:
+            continue
+        present.add(t['title'])
+        blocks.append(gdata[t['start']:t['end']].decode())
+        added.append(t['title'])
+    prelude = []
+    fdata = framework.encode()
+    for node in groot.children:
+        if node.type == 'comment':
+            continue
+        if node.type == 'expression_statement':
+            call = node.children[0] if node.children else None
+            if call is not None and call.type == 'call_expression' and _callee(gdata, call) in (*SUITE_CALLS, *TEST_CALLS, 'before', 'after', 'beforeEach', 'afterEach'):
+                continue
+        snippet = gdata[node.start_byte:node.end_byte].decode()
+        if snippet.encode() not in fdata:
+            prelude.append(snippet)
+    position = suite_body(framework)
+    text = framework
+    if blocks:
+        if position is None:
+            text = framework.rstrip()+'\n\n'+'\n\n'.join(blocks)+'\n'
+        else:
+            data = framework.encode()
+            insert = ('\n' + '\n\n'.join('    '+b.replace('\n', '\n    ') for b in blocks) + '\n').encode()
+            text = (data[:position]+insert+data[position:]).decode()
+    if prelude:
+        data, root = parse(text)
+        suite = next((n for n in root.children if n.type == 'expression_statement' and n.children
+                      and n.children[0].type == 'call_expression' and _callee(data, n.children[0]) in SUITE_CALLS), None)
+        at = suite.start_byte if suite is not None else len(data)
+        text = (data[:at]+('\n'.join(prelude)+'\n\n').encode()+data[at:]).decode()
+    return text, added

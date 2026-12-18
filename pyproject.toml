@@ -11,6 +11,7 @@ dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+javascript = ["tree-sitter>=0.23", "tree-sitter-javascript>=0.23"]
 
 [project.scripts]
 survival = "test_survival.cli:main"
@@ -19,9 +20,9 @@ survival = "test_survival.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-test_survival = ["experiment-template.yaml", "adapters/java/*.java", "adapters/java/*.json", "generators/parts/templates/*.txt", "generators/parts/java/*.java", "dashboard/template/*.html", "report/*.java"]
+test_survival = ["experiment-template.yaml", "experiment-template-javascript.yaml", "adapters/java/*.java", "adapters/java/*.json", "generators/parts/templates/*.txt", "generators/parts/java/*.java", "dashboard/template/*.html", "report/*.java", "js/runtime/*.js", "js/runtime/*.json", "js/generators/templates/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 norecursedirs = ["evidence"]
-markers = ["java_integration: real Docker/JDK fixture tests (no experiments or model calls)"]
+markers = ["java_integration: real Docker/JDK fixture tests (no experiments or model calls)", "javascript_integration: Node.js and npm registry end-to-end test (no model calls)"]

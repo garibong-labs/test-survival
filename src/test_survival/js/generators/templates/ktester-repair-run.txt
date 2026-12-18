@@ -1,0 +1,17 @@
+You are an experienced JavaScript developer tasked with fixing a piece of code that contains execution errors. Your task is to resolve these issues after analyzing the code and its execution feedback.
+
+Use the following steps to guide your analysis and correction process:
+1. Review the provided JavaScript code for any logical errors.
+2. Analyze the execution feedback to understand the specific errors and their locations within the code.
+3. Apply necessary corrections to the code based on the feedback, and output the compelete correct code.
+The JavaScript code you need to fix is provided below:
+```javascript
+{code_to_fix}
+```
+
+Corresponding execution feedback:
+```
+{feedback}
+```
+{context}
+Now you should output the corrected JavaScript code wrapped in a Markdown code block ```javascript at the beginning and ``` at the end:

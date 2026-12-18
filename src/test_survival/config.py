@@ -180,6 +180,15 @@ DEV_GROUP = {
 }
 
 
+# Read only for project.language: javascript. Absent from a Java configuration's
+# written YAML, so its defaults never enter the stage hashes of Java experiments.
+JAVASCRIPT = {
+    'sources': Field(list, ['src']), 'extensions': Field(list, ['.js', '.mjs', '.cjs']),
+    'test_dir': Field(str, 'test'), 'test_pattern': Field(str, '**/*.test.js'),
+    'dev_runner': enum('tap', 'tap', 'mocha'), 'import_rewrite': Field(dict, {}),
+    'build_script': Field(str, 'build', nullable=True),
+    'install': {'ignore_scripts': Field(bool, True)},
+}
 GENERATOR = {
     'name': Field(str), 'display': Field(str, None, nullable=True),
     'method': enum('ktester', 'ktester', 'ouedraogo', 'testpilot'),
@@ -196,7 +205,7 @@ SCHEMA = {
     'policies': Field(dict, None, nullable=True),
     'name': Field(str),
     'project': {'repo': Field(str), 'language': enum('java', 'java', 'javascript'),
-                'build': enum('maven', 'maven', 'npm', 'pnpm'), 'module': Field(str, '.'),
+                'build': enum('maven', 'maven', 'npm', 'pnpm', 'yarn', 'auto'), 'module': Field(str, '.'),
                 'test_framework': enum('auto', 'auto', 'junit5', 'junit4')},
     'anchor': Field(str),
     'range': {'branch': Field(str, 'origin/master'), 'end': Field(str, None, nullable=True),
@@ -221,6 +230,7 @@ SCHEMA = {
                                         'backoff_seconds': Field(float, 5, minimum=0)}},
     'coverage': {'universe': enum('scope', 'scope', 'production'), 'changed_line': Field(bool, True), 'at_anchor': Field(bool, True),
                  'groups': enum('executed', 'executed')},
+    'javascript': JAVASCRIPT,
     'runner': {
         'docker': DOCKER,
         'javac_mode': enum('subprocess', 'subprocess', 'reused-jvm'),
@@ -242,7 +252,11 @@ PARAMS = {
 }
 # Execution-only parameters kept out of the validated config unless written,
 # so adding them does not change stage hashes of existing experiments.
-OPTIONAL_PARAMS = {'ouedraogo': ('workers',), 'testpilot': ('workers',)}
+OPTIONAL_PARAMS = {'ouedraogo': ('workers',), 'testpilot': ('workers', 'template', 'time_limit')}
+PARAMS['testpilot'].update(template=enum('singletest', 'singletest', 'suite'), time_limit=integer(18000))
+# Implemented (method, impl) pairs per project language.
+IMPLEMENTED = {'java': (('ktester', 'author-tool'), ('ouedraogo', 'native'), ('testpilot', 'native')),
+               'javascript': (('ktester', 'native'), ('ouedraogo', 'native'), ('testpilot', 'author-tool'))}
 
 
 def _validate(data, schema, prefix=''):
@@ -394,8 +408,11 @@ def validate(data):
     if c['policies'] is not None:
         from .policy.config import validate as validate_policies
         c['policies'] = validate_policies(c['policies'])
-    if (c['project']['language'], c['project']['build']) != ('java', 'maven'):
-        raise ConfigError('project.language/project.build: not implemented in this version of the tool; implemented: java/maven')
+    language = c['project']['language']
+    if (language == 'java') != (c['project']['build'] == 'maven'):
+        raise ConfigError('project.language/project.build: implemented: java/maven, and javascript with npm, pnpm, yarn or auto')
+    if language == 'javascript':
+        _javascript(c, data)
     module = Path(c['project']['module'])
     if module.is_absolute() or '..' in module.parts:
         raise ConfigError('project.module: expected a relative path without ..')
@@ -439,10 +456,16 @@ def validate(data):
         g = _validate(raw, GENERATOR, prefix)
         _group_name(g['name'],names,prefix)
         if g['docker'] is not None:g['docker']=_docker(g['docker'],prefix+'docker')
-        if (g['method'], g['impl']) not in (('ktester', 'author-tool'), ('ouedraogo', 'native'), ('testpilot', 'native')):
-            raise ConfigError(prefix + 'method/impl: not implemented in this version of the tool; implemented: ktester/author-tool, ouedraogo/native, testpilot/native')
+        implemented = IMPLEMENTED[language]
+        if (g['method'], g['impl']) not in implemented:
+            raise ConfigError(prefix + f'method/impl: not implemented for {language} in this version of the tool; implemented: '
+                              + ', '.join('/'.join(pair) for pair in implemented))
         if g['impl'] == 'author-tool' and g['tool_path'] is None:
             raise ConfigError(prefix + 'tool_path: required for author-tool')
+        if language == 'javascript' and (g['prompt']['api_constraint'] or g['prompt'].get('import_hints')
+                                         or g['context']['dependency_signatures']['enabled']
+                                         or g['postprocess']['import_repair']['enabled']):
+            raise ConfigError(prefix + 'prompt, context and postprocess options are implemented for Java only')
         if g['method'] == 'testpilot':
             if 'import_hints' in raw.get('prompt', {}):
                 raise ConfigError(prefix+'prompt.import_hints: TestPilot always includes import hints')
@@ -485,6 +508,37 @@ def validate(data):
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', c['model']['env_key']):
         raise ConfigError('model.env_key: expected an environment variable name')
     return _expand_paths(Configuration(c, data))
+
+
+def _javascript(c, data):
+    """Settings the JavaScript stages implement; the rest are Java-only."""
+    js = c['javascript']
+    for key in ('sources', 'extensions'):
+        _strings(js[key], 'javascript.'+key)
+        if not js[key]:
+            raise ConfigError(f'javascript.{key}: expected a nonempty list')
+    for key, value in js['import_rewrite'].items():
+        if not isinstance(key, str) or not isinstance(value, str) or not key or not value:
+            raise ConfigError('javascript.import_rewrite: expected module specifier -> module specifier')
+    for path in [js['test_dir'], *js['sources']]:
+        if Path(path).is_absolute() or '..' in Path(path).parts:
+            raise ConfigError('javascript: folders must be relative paths without ..')
+    if c['survival']['execution'] != 'batch':
+        raise ConfigError('survival.execution: JavaScript projects are measured per test in one process per group; set batch')
+    if c['survival']['selection'] != 'all':
+        raise ConfigError('survival.selection: affected is implemented for Java only')
+    if c['policies'] is not None:
+        raise ConfigError('policies: regeneration policies are implemented for Java only')
+    if c['screen']['matching'] != 'none' or c['screen'].get('exclude'):
+        raise ConfigError('screen.matching and screen.exclude are implemented for Java only')
+    if c['range']['skip_untouched'] == 'module':
+        raise ConfigError('range.skip_untouched: for JavaScript use none or main-sources')
+    if c['dev']['discovery'] != 'source' or c['dev']['exclude']:
+        raise ConfigError('dev.discovery and dev.exclude are implemented for Java only')
+    raw_groups = data.get('dev', {}).get('groups', [])
+    if any(isinstance(g, dict) and (g.get('derive_from') or g.get('denominator') == 'coverage-scoped') for g in raw_groups) \
+            or c['dev']['denominator'] == 'coverage-scoped':
+        raise ConfigError('dev: derived and coverage-scoped developer groups are implemented for Java only')
 
 
 class UniqueLoader(yaml.SafeLoader):
@@ -631,7 +685,7 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
     for g in c.get('dev', {}).get('groups', []):
         if index <= 3 or g.get('frozen', True):
             g.pop('frozen', None)
-    data = {k: c[k] for k in ('project', 'anchor', 'range', 'runner') if k in c}
+    data = {k: c[k] for k in ('project', 'anchor', 'range', 'runner', 'javascript') if k in c}
     baseline = {k: c['dev'][k] for k in ('stable_runs', 'unmapped', 'discovery', 'exclude') if k in c.get('dev', {})}
     if baseline:
         data['dev'] = baseline

@@ -40,8 +40,8 @@ name: string                    # required. Used in reports and the dashboard.
 
 project:
   repo: path                    # host path of the project fork
-  language: java                # java | javascript   (javascript is validated but not implemented yet)
-  build: maven                  # maven | npm | pnpm   (npm/pnpm validated only)
+  language: java                # java | javascript   (javascript: see javascript.md)
+  build: maven                  # maven for java; npm | pnpm | yarn | auto for javascript
   module: "."                   # module directory relative to repo (multi-module: e.g. ta4j-core)
   test_framework: auto          # auto | junit5 | junit4   (auto: junit4 when the module's test classpath has junit:junit and no jupiter engine)
 
@@ -138,7 +138,7 @@ runner:
     node_modules: lockfile-sha256
 ```
 
-Validation errors name the key and the allowed values. The implemented combinations in this work are `language: java` + `build: maven` with `test_framework` junit5 or junit4, generators `ktester/author-tool`, `ouedraogo/native` and `testpilot/native`. Any other combination fails validation with "not implemented in this version of the tool" and the key.
+Validation errors name the key and the allowed values. The implemented combinations in this work are `language: java` + `build: maven` with `test_framework` junit5 or junit4, generators `ktester/author-tool`, `ouedraogo/native` and `testpilot/native`; and `language: javascript` + `build: npm|pnpm|yarn|auto` with `survival.execution: batch`, generators `ktester/native`, `ouedraogo/native` and `testpilot/author-tool` (see [JavaScript projects](javascript.md)). Any other combination fails validation with "not implemented in this version of the tool" and the key.
 
 ## Stages, outputs, hash inputs
 

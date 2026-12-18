@@ -33,6 +33,10 @@ def build(exp,config):
 
 def png(exp,config):
     from pathlib import Path
+    if config['project']['language']!='java':
+        # The PNG renderer runs on the Java runner; the SVG is the figure.
+        atomic_text(exp/'results/figure-render.log','PNG rendering runs on the Java runner; not available for JavaScript projects.\n')
+        return False
     from ..adapters.java_maven import JavaMavenAdapter
     from ..io import write_json
     adapter=JavaMavenAdapter(exp,config)

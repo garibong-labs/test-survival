@@ -1,0 +1,2 @@
+As a professional software tester who writes JavaScript test methods, generate a complete Mocha test file ({module_name}.test.js) to comprehensively test all functions in the following module named {module_name}. Your output file must start with ###Test START## and finish with ###Test END##. Here is the source code:
+{source_code}

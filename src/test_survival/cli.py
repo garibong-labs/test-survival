@@ -28,7 +28,7 @@ def parser():
     init = sub.add_parser('init', help='Create a commented experiment configuration')
     init.add_argument('exp_dir', type=Path)
     init.add_argument('--language', default='java', choices=['java', 'javascript'])
-    init.add_argument('--build', default='maven', choices=['maven', 'npm', 'pnpm'])
+    init.add_argument('--build', default=None, choices=['maven', 'npm', 'pnpm', 'yarn', 'auto'])
     execute = sub.add_parser('run', help='Run or resume experiment stages')
     execute.add_argument('exp_dir', type=Path)
     selection = execute.add_mutually_exclusive_group()
@@ -123,12 +123,17 @@ def main(argv=None):
         display = (UTC_DISPLAY if args.command in ('run', 'policy') and getattr(args, 'lock_fd', None) is not None
                    else load_display_settings())
         if args.command == 'init':
-            if (args.language, args.build) != ('java', 'maven'):
-                raise ConfigError('project.language/project.build: not implemented in this version of the tool; implemented: java/maven')
+            build = args.build or ('maven' if args.language == 'java' else 'auto')
+            if (args.language == 'java') != (build == 'maven'):
+                raise ConfigError('project.language/project.build: implemented: java/maven, and javascript with npm, pnpm, yarn or auto')
             path = args.exp_dir / 'experiment.yaml'
             args.exp_dir.mkdir(parents=True, exist_ok=True)
+            name = 'experiment-template.yaml' if args.language == 'java' else 'experiment-template-javascript.yaml'
+            text = files('test_survival').joinpath(name).read_text()
+            if args.language == 'javascript':
+                text = text.replace('  build: auto ', f'  build: {build} '.ljust(len('  build: auto ')), 1)
             with path.open('x') as stream:
-                stream.write(files('test_survival').joinpath('experiment-template.yaml').read_text())
+                stream.write(text)
             print(path)
         elif args.command == 'archive':
             archive(args.exp_dir, destination=args.dest or display.archive_destination,

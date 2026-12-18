@@ -1,0 +1,79 @@
+name: my-javascript-experiment          # required. Used in reports and the dashboard.
+
+project:
+  repo: /absolute/path/to/project       # host path of the project clone
+  language: javascript
+  build: auto                           # auto | npm | pnpm | yarn. auto picks the package manager from each commit's lockfile.
+  module: "."                           # package folder relative to repo
+
+anchor: release-tag                     # tag or sha of t
+
+range:
+  branch: origin/main                   # ref whose first-parent history is walked
+  end: null
+  mode: first-parent
+  skip_untouched: main-sources          # none | main-sources (source folders, package.json, lockfiles)
+  limit: 10                             # keep only the first N commits after t
+
+javascript:
+  sources: [src]                        # production source folders, relative to the package folder
+  extensions: [.js, .mjs, .cjs]
+  test_dir: test                        # developer tests at t, frozen and placed at this path in every commit
+  test_pattern: "**/*.test.js"          # developer test files inside test_dir
+  dev_runner: tap                       # tap | mocha: the runner the developer tests are written for
+  import_rewrite: {}                    # module specifier -> replacement in the frozen developer tests,
+                                        # e.g. {"../dist/pkg.js": "pkg"} so they load each commit's published entry
+  build_script: build                   # package.json script run after install; skipped when absent; null disables
+  install: {ignore_scripts: true}       # install without lifecycle scripts
+
+scope:
+  rule: explicit                        # explicit | change-ranked | dedicated-test | all-eligible
+  classes: [src/module.js]              # explicit: production files relative to the package folder
+  rank_by: change-count
+  min_methods: 1                        # a module must have at least this many top-level functions
+  max_classes: 10
+  min_classes: 1
+
+dev:
+  groups:
+    - {name: dev, denominator: project}  # project | scope-targeted (test files named after scope modules)
+  stable_runs: 3
+
+model:
+  provider: openrouter
+  name: openai/gpt-oss-120b
+  env_key: OPENROUTER_API_KEY
+
+generators:
+  - name: ouedraogo
+    display: Ouédraogo
+    method: ouedraogo
+    impl: native
+    params: {prompts: [ZSL, FSL, CoT, ToT, GToT], temperature: 0.7, workers: 2}
+  - name: ktester
+    display: KTester
+    method: ktester
+    impl: native                        # rebuilt for JavaScript; tree-sitter replaces the author tool's AST analysis
+    params: {fix_tries: 5, temperature: 0.5, workers: 4}
+  - name: testpilot
+    display: TestPilot
+    method: testpilot
+    impl: author-tool                   # testpilot2, copied and built inside the experiment
+    tool_path: /absolute/path/to/testpilot2
+    params: {temperature: 0, completions: 1, max_snippets: 3, snippet_lines: 20, max_tokens: 16384}
+
+screen:
+  stable_runs: 3
+
+survival:
+  execution: batch                      # required for JavaScript: one process per group and commit, per-test lines
+  control_failures: exclude
+
+coverage:
+  universe: scope                       # scope | production
+  changed_line: true
+  at_anchor: true
+
+runner:
+  workers: {build: 2, survive: 2, cover: 2}
+  timeouts: {build: 600, compile: 300, test_class: 120}   # test_class: seconds per test file
