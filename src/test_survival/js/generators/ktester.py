@@ -44,6 +44,42 @@ def template(name, **values):
     return re.sub(r'\{(\w+)\}', lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), text)
 
 
+REQUIRE = re.compile(r"""(?P<head>\b(?:const|let|var)\s+(?P<lhs>\{[^}]*\}|[A-Za-z_$][\w$]*)\s*=\s*)"""
+                     r"""require\(\s*(?P<q>['"])(?P<spec>\.{1,2}/[^'"]*)(?P=q)\s*\)""")
+
+
+def source_stem(path):
+    name = path.rstrip('/').rsplit('/', 1)[-1]
+    name = re.sub(r'\.(m|c)?js$', '', name)
+    return name
+
+
+def retarget_requires(code, values, module_file):
+    """Load the focal module through the package, not by a relative path.
+
+    Generated tests run from their own folder, where a relative path to the
+    project's source file (`../src/mean.js`) does not resolve, and the
+    measured code is the package each commit builds. Like the author tool's
+    import fixing, this is a rule applied before any model repair:
+    `const mean = require('../src/mean')` becomes
+    `const mean = require('<package>').<access>`, and a destructuring
+    require takes the package object.
+    """
+    stem = source_stem(module_file)
+
+    def replace(match):
+        spec = match.group('spec')
+        target = source_stem(spec[:-len('/index.js')] if spec.endswith('/index.js') else spec)
+        if target != stem:
+            return match.group(0)
+        q = match.group('q')
+        if match.group('lhs').startswith('{'):
+            return f"{match.group('head')}require({q}{values['package']}{q})"
+        return f"{match.group('head')}require({q}{values['package']}{q}).{values['test_name']}"
+
+    return REQUIRE.sub(replace, code)
+
+
 class TestCases:
     """The author tool's FormattedTestcase: cases merged by group, duplicates by input dropped."""
 
@@ -170,8 +206,9 @@ class KTesterJavaScript:
             code, added = jsast.insert_tests(framework, generated)
         except Exception:  # noqa: BLE001 - a malformed response leaves the framework
             code, added = framework, []
+        code = retarget_requires(code, values, module['file'])
         # Step 5: repair.
-        code, history = self.repair(runs, ident, code, values, dependencies, calls)
+        code, history = self.repair(runs, ident, code, values, dependencies, calls, module['file'])
         file = directory/'sources'/module['key']/f'{function["name"]}.test.js'
         atomic_text(file, code)
         record = dict(id=ident, module=module['file'], function=function['name'], file=str(file.relative_to(self.exp)),
@@ -230,7 +267,7 @@ class KTesterJavaScript:
         spans = [(t['start'], t['end']) for t in jsast.tests(code) if t['line'] <= line <= t['end_line']]
         return jsast.remove(code, spans) if spans else code
 
-    def repair(self, runs, ident, code, values, dependencies, calls):
+    def repair(self, runs, ident, code, values, dependencies, calls, module_file):
         tries = self.params['fix_tries']
         half = tries // 2
         attempt = 0
@@ -256,11 +293,12 @@ class KTesterJavaScript:
                         break
                 kind = 'repair-load' if flag == LOAD else 'repair-run'
                 context = json.dumps(dependencies, indent=2) if flag == LOAD else render_context(dependencies)
-                response = self.call(runs/f'repair-{count}', template(kind, code_to_fix=code.rstrip(), feedback=feedback, context=context),
+                response = self.call(runs/f'repair-{count}', template(kind, code_to_fix=code.rstrip(), feedback=feedback, context=context,
+                                                                       package=values['package'], variable=values['variable']),
                                      calls)
                 repaired = code_block(response)
                 if repaired:
-                    code = repaired
+                    code = retarget_requires(repaired, values, module_file)
                 attempt += 1
                 flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
                 if flag == LOAD and count >= half:

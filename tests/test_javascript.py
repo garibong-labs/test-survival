@@ -466,3 +466,17 @@ def test_shrinking_scope_on_resume_matches_a_clean_run(tmp_path, monkeypatch):
     clean = experiment(tmp_path/'clean', ['src/stats.js'])
     assert narrowed[0] == clean[0] == ['round1/sources/src.stats/ZSL/stats.test.js::sum > adds']
     assert [r.split(',')[5:] for r in narrowed[1].splitlines()] == [r.split(',')[5:] for r in clean[1].splitlines()]
+
+
+def test_ktester_loads_the_focal_module_through_the_package():
+    from test_survival.js.generators.ktester import retarget_requires, template
+    values = dict(package='simple-statistics', variable='simple_statistics', test_name='mean')
+    assert retarget_requires("const mean = require('../src/mean.js');", values, 'src/mean.js') == \
+        "const mean = require('simple-statistics').mean;"
+    assert retarget_requires('const { mean } = require("../../src/mean");', values, 'src/mean.js') == \
+        'const { mean } = require("simple-statistics");'
+    for untouched in ("const sum = require('../src/sum');", "const assert = require('assert');"):
+        assert retarget_requires(untouched, values, 'src/mean.js') == untouched
+    for kind in ('repair-load', 'repair-run'):
+        prompt = template(kind, code_to_fix='x', feedback='y', context='z', package='simple-statistics', variable='simple_statistics')
+        assert "require('simple-statistics')" in prompt and 'do not implement, copy or modify the code under test' in prompt
