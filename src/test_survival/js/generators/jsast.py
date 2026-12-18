@@ -209,3 +209,58 @@ def insert_tests(framework, generated):
         at = suite.start_byte if suite is not None else len(data)
         text = (data[:at]+('\n'.join(prelude)+'\n\n').encode()+data[at:]).decode()
     return text, added
+
+
+def require_declarations(text):
+    """Declarations that bind a `require('<string>')` call.
+
+    [{'spec', 'start', 'end' (byte span of the require call), 'binding':
+    'identifier' | 'pattern' | 'member', 'name' (identifier binding)}].
+    Only real call expressions are found, never text inside strings or comments.
+    """
+    data, root = parse(text)
+    found = []
+    for node in walk(root):
+        if node.type != 'variable_declarator':
+            continue
+        target, value = node.child_by_field_name('name'), node.child_by_field_name('value')
+        if target is None or value is None:
+            continue
+        binding, call = None, None
+        if value.type == 'call_expression':
+            binding, call = ('identifier' if target.type == 'identifier' else 'pattern'), value
+        elif value.type == 'member_expression' and value.child_by_field_name('object') is not None \
+                and value.child_by_field_name('object').type == 'call_expression':
+            binding, call = 'member', value.child_by_field_name('object')
+        if call is None:
+            continue
+        function, arguments = call.child_by_field_name('function'), call.child_by_field_name('arguments')
+        if function is None or function.type != 'identifier' or data[function.start_byte:function.end_byte] != b'require':
+            continue
+        args = [c for c in (arguments.named_children if arguments is not None else []) if c.type != 'comment']
+        if len(args) != 1 or args[0].type != 'string':
+            continue
+        found.append(dict(spec=string_value(data, args[0]), start=call.start_byte, end=call.end_byte, binding=binding,
+                          name=data[target.start_byte:target.end_byte].decode() if target.type == 'identifier' else None))
+    return found
+
+
+def identifier_uses(text, name):
+    """How an identifier is used: {'called': n, 'member': n, 'other': n} (its declarations excluded)."""
+    data, root = parse(text)
+    uses = dict(called=0, member=0, other=0)
+    for node in walk(root):
+        if node.type != 'identifier' or data[node.start_byte:node.end_byte].decode() != name:
+            continue
+        parent = node.parent
+        if parent is None:
+            continue
+        if parent.type == 'variable_declarator' and parent.child_by_field_name('name') == node:
+            continue
+        if parent.type == 'call_expression' and parent.child_by_field_name('function') == node:
+            uses['called'] += 1
+        elif parent.type == 'member_expression' and parent.child_by_field_name('object') == node:
+            uses['member'] += 1
+        else:
+            uses['other'] += 1
+    return uses

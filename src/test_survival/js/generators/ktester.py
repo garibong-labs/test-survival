@@ -21,6 +21,7 @@ tree-sitter replaces the author tool's AST analysis (see jsast.py).
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 import json
+import os
 from pathlib import Path
 import re
 
@@ -28,7 +29,7 @@ from ...generators.base import RoundResult
 from ...io import atomic_text, read_json, write_json
 from ...model.openrouter import OpenRouter
 from ...pipeline import log
-from ..adapter import JavaScriptAdapter
+from ..adapter import GENERATED_DIR, JavaScriptAdapter
 from . import jsast
 from .context import check_saved, fingerprint, focal
 from .extraction import code_block, json_block
@@ -42,6 +43,109 @@ PASS, LOAD, RUN = 'pass', 'load-error', 'run-error'
 def template(name, **values):
     text = TEMPLATES.joinpath(f'ktester-{name}.txt').read_text()
     return re.sub(r'\{(\w+)\}', lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), text)
+
+
+EXTENSIONS = ('.js', '.json', '.node')
+
+
+def path_parts(path):
+    """Path components without leading ./ and ../ (extensions kept)."""
+    parts = [p for p in path.replace('\\', '/').split('/') if p not in ('', '.')]
+    while parts and parts[0] == '..':
+        parts.pop(0)
+    return parts
+
+
+def names_focal(spec, module_file, exists=None):
+    """True when a relative specifier resolves to the focal module.
+
+    The specifier is resolved the way Node resolves it (X, X.js, X.json,
+    X.node, X/index.js, ...), aligned with the end of the focal module's path:
+    an explicit extension or index must name the focal file itself, and an
+    omitted one matches only when no earlier candidate exists (`exists(path)`,
+    relative to the package root). At least two components are required
+    unless the module path has only one, so `../src/mean.js` matches
+    `src/mean.js` but `../fixtures/mean.js`, `../src/mean.cjs` or a bare
+    `./mean` do not.
+    """
+    if not spec.startswith('.'):
+        return False
+    exists = exists or (lambda path: False)
+    parts, focal = path_parts(spec), path_parts(module_file)
+    if not parts or len(parts) < min(2, len(focal)):
+        return False
+    if spec.endswith('/'):
+        candidates = [parts+['index'+ext] for ext in EXTENSIONS]
+    else:
+        candidates = [parts, *(parts[:-1]+[parts[-1]+ext] for ext in EXTENSIONS),
+                      *(parts+['index'+ext] for ext in EXTENSIONS)]
+    for number, candidate in enumerate(candidates):
+        if len(candidate) <= len(focal) and focal[-len(candidate):] == candidate:
+            prefix = focal[:-len(candidate)]
+            earlier = candidates[:number]
+            return not any(exists('/'.join(prefix+c)) for c in earlier)
+    return False
+
+
+def node_resolver(folder):
+    """resolve(spec) -> the file Node loads for `spec` from `folder`, or None.
+
+    Uses Node's own resolver (require.resolve), which does not run the module.
+    """
+    import subprocess
+    cache = {}
+    script = ("const path = require('path');"
+              "try { console.log(require.resolve(process.argv[1], { paths: [process.argv[2]] })); }"
+              "catch (error) { process.exit(3); }")
+
+    def resolve(spec):
+        if spec not in cache:
+            run = subprocess.run(['node', '-e', script, spec, str(folder)], capture_output=True, text=True, timeout=60)
+            cache[spec] = run.stdout.strip() if run.returncode == 0 and run.stdout.strip() else None
+        return cache[spec]
+    return resolve
+
+
+def retarget_requires(code, values, module_file, exists=None, resolve=None, focal_path=None):
+    """Load the focal module through the package, not by a relative path.
+
+    Generated tests run from their own folder, where a relative path to the
+    project's source file (`../src/mean.js`) does not resolve, and the
+    measured code is the package each commit builds. Like the author tool's
+    import fixing, this rule runs before any model repair, and it edits only
+    require calls found by tree-sitter (never strings or comments):
+    - `const mean = require('../src/mean')` used only as a call becomes
+      `require('<package>').<access>`;
+    - used through members (`stats.mean(...)`), a destructuring pattern, or
+      `require(...).member`: the require call becomes `require('<package>')`;
+    - any other use is ambiguous and left to the repair loop.
+    A specifier that Node resolves from the test's location (`resolve`) is
+    rewritten only when it resolves to the focal file (`focal_path`); one that
+    loads another file is kept. Only an unresolved specifier is matched by
+    path (`names_focal`).
+    """
+    declarations = jsast.require_declarations(code)  # tree-sitter tolerates syntax errors
+    data = code.encode()
+    edits = []
+    package = json.dumps(values['package']).replace('"', "'")
+    for item in declarations:
+        target = resolve(item['spec']) if resolve is not None and item['spec'].startswith('.') else None
+        if target is not None:
+            if focal_path is None or os.path.realpath(target) != os.path.realpath(focal_path):
+                continue
+        elif not names_focal(item['spec'], module_file, exists):
+            continue
+        if item['binding'] in ('pattern', 'member'):
+            edits.append((item['start'], item['end'], f'require({package})'))
+            continue
+        uses = jsast.identifier_uses(code, item['name'])
+        if uses['called'] and not uses['member'] and not uses['other']:
+            edits.append((item['start'], item['end'], f"require({package}).{values['test_name']}"))
+        elif uses['member'] and not uses['called']:
+            edits.append((item['start'], item['end'], f'require({package})'))
+    for start, end, text in sorted(edits, reverse=True):
+        data = data[:start]+text.encode()+data[end:]
+    return data.decode()
 
 
 class TestCases:
@@ -170,9 +274,16 @@ class KTesterJavaScript:
             code, added = jsast.insert_tests(framework, generated)
         except Exception:  # noqa: BLE001 - a malformed response leaves the framework
             code, added = framework, []
-        # Step 5: repair.
-        code, history = self.repair(runs, ident, code, values, dependencies, calls)
+        # The file is evaluated at the same relative location it is screened
+        # and measured at, so relative requires resolve the same way.
         file = directory/'sources'/module['key']/f'{function["name"]}.test.js'
+        location = file.relative_to(directory.parent).as_posix()
+        measured = root/GENERATED_DIR/self.group['name']/location
+        rule = dict(exists=lambda path: (root/path).is_file(), resolve=node_resolver(measured.parent),
+                    focal_path=root/module['file'])
+        code = retarget_requires(code, values, module['file'], **rule)
+        # Step 5: repair.
+        code, history = self.repair(runs, ident, code, values, dependencies, calls, module['file'], rule, location)
         atomic_text(file, code)
         record = dict(id=ident, module=module['file'], function=function['name'], file=str(file.relative_to(self.exp)),
                       cases=sum(len(c) for c in cases.groups.values()), integrated_tests=len(added), repair=history,
@@ -184,13 +295,13 @@ class KTesterJavaScript:
         return record
 
     # Evaluation at t ------------------------------------------------------
-    def evaluate(self, ident, code, attempt):
+    def evaluate(self, ident, code, attempt, location):
         group = 'ktester-repair-'+re.sub(r'[^A-Za-z0-9_.-]', '_', ident)
         scratch = self.exp/'work/js/ktester-repair'/group/f'attempt-{attempt}.test.js'
         atomic_text(scratch, code)
-        base, placed = self.adapter.place_generated(0, group, {scratch.name: scratch})
+        base, placed = self.adapter.place_generated(0, group, {location: scratch})
         production = self.adapter.production_files(self.adapter.root(0))
-        run = self.adapter.run_tests(0, f'ktester-repair/{group}-{attempt}', 'mocha', base, [placed[scratch.name]], production, coverage=False)
+        run = self.adapter.run_tests(0, f'ktester-repair/{group}-{attempt}', 'mocha', base, [placed[location]], production, coverage=False)
         if run['load_errors']:
             return LOAD, next(iter(run['load_errors'].values())), -1.0, []
         if run['timeouts'] or run['crashes']:
@@ -230,11 +341,11 @@ class KTesterJavaScript:
         spans = [(t['start'], t['end']) for t in jsast.tests(code) if t['line'] <= line <= t['end_line']]
         return jsast.remove(code, spans) if spans else code
 
-    def repair(self, runs, ident, code, values, dependencies, calls):
+    def repair(self, runs, ident, code, values, dependencies, calls, module_file, rule, location):
         tries = self.params['fix_tries']
         half = tries // 2
         attempt = 0
-        flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+        flag, feedback, rate, failing = self.evaluate(ident, code, attempt, location)
         versions = [dict(code=code, flag=flag, passrate=rate)]
         count = 0
         while flag != PASS and count < tries:
@@ -243,31 +354,32 @@ class KTesterJavaScript:
                 if ruled != code:
                     code = ruled
                     attempt += 1
-                    flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+                    flag, feedback, rate, failing = self.evaluate(ident, code, attempt, location)
             if flag != PASS:
                 timed_out = [u['title'].split(' > ')[-1] for u in failing if 'Timeout of' in (u.get('message') or '')]
                 if timed_out:
                     code = self.remove_failing(code, set(timed_out))
                     attempt += 1
-                    flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+                    flag, feedback, rate, failing = self.evaluate(ident, code, attempt, location)
                     if flag == PASS:
                         count += 1
                         versions.append(dict(code=code, flag=flag, passrate=rate))
                         break
                 kind = 'repair-load' if flag == LOAD else 'repair-run'
                 context = json.dumps(dependencies, indent=2) if flag == LOAD else render_context(dependencies)
-                response = self.call(runs/f'repair-{count}', template(kind, code_to_fix=code.rstrip(), feedback=feedback, context=context),
+                response = self.call(runs/f'repair-{count}', template(kind, code_to_fix=code.rstrip(), feedback=feedback, context=context,
+                                                                       package=values['package'], variable=values['variable']),
                                      calls)
                 repaired = code_block(response)
                 if repaired:
-                    code = repaired
+                    code = retarget_requires(repaired, values, module_file, **rule)
                 attempt += 1
-                flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
+                flag, feedback, rate, failing = self.evaluate(ident, code, attempt, location)
                 if flag == LOAD and count >= half:
                     cleaned = self.remove_at_line(code, feedback)
                     if cleaned != code:
                         attempt += 1
-                        cflag, cfeedback, crate, cfailing = self.evaluate(ident, cleaned, attempt)
+                        cflag, cfeedback, crate, cfailing = self.evaluate(ident, cleaned, attempt, location)
                         if crate > rate:
                             code, flag, feedback, rate, failing = cleaned, cflag, cfeedback, crate, cfailing
             versions.append(dict(code=code, flag=flag, passrate=rate))
