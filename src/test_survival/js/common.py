@@ -106,7 +106,7 @@ def group_files(exp, config, group, rows):
 def measurement_key(adapter, sha, group, rows):
     """Fingerprint of what a saved measurement of a group at a commit depends on.
 
-    The commit, the frozen unit ids, the content of the group's test files (for
+    The commit, the package folder and build setting, the frozen unit ids, the content of the group's test files (for
     developer groups the whole frozen tree and the anchor), the
     runner, the harness and its pinned packages, the JavaScript settings and the
     per-test timeout. A saved row with another key is measured again.
@@ -121,8 +121,9 @@ def measurement_key(adapter, sha, group, rows):
 
     part(dict(sha=sha, group=group, ids=[r['id'] for r in rows],
               runner=config['javascript']['dev_runner'] if group in dev_groups(config) else 'mocha',
+              project=dict(module=config['project']['module'], build=config['project']['build']),
               javascript=config['javascript'], timeouts=config['runner']['timeouts'],
-              universe=config['coverage']['universe']))
+              universe=config['coverage'].get('universe')))
     if group in dev_groups(config):
         # Developer tests run from the whole frozen tree (helpers, fixtures) with
         # the anchor's dependencies.

@@ -21,7 +21,7 @@ from ...model.credentials import _read
 from ...model.openrouter import ENDPOINT
 from ...pipeline import log
 from ..adapter import JavaScriptAdapter, JavaScriptError
-from .context import focal
+from .context import check_saved, fingerprint, focal
 
 NULL_CONTENT = ('      const content = choice.message.content;\n      completions.add(content);',
                 '      const content = choice.message.content;\n      if (typeof content === "string") completions.add(content);')
@@ -95,6 +95,7 @@ class TestPilotJavaScript:
         directory = self.exp/'generated'/self.group['name']/label
         if read_json(directory/'generation.json') is not None:
             records = read_json(directory/'generation.json')
+            check_saved(records, fingerprint(focal(self.exp, self.config)), directory/'generation.json')
             return RoundResult(files=[self.exp/f for f in records['files']], calls=records['calls'])
         directory.mkdir(parents=True, exist_ok=True)
         key = _read(self.config['model'])
@@ -141,7 +142,8 @@ class TestPilotJavaScript:
         prompts = read_json(output/'prompts.json', {})
         calls = [dict(status='ok', source='testpilot2 prompts.json')] * len(prompts.get('prompts', [])) if isinstance(prompts, dict) else []
         record = dict(tool_commit=build['commit'], tool_changes=build['changes'], api=len(selected), missing=missing,
-                      files=files, calls=calls, report='testpilot-output/report.json', finished=now())
+                      files=files, calls=calls, report='testpilot-output/report.json', finished=now(),
+                      context=fingerprint(context))
         write_json(directory/'generation.json', record)
         return RoundResult(files=[self.exp/f for f in files], calls=calls)
 

@@ -30,7 +30,7 @@ from ...model.openrouter import OpenRouter
 from ...pipeline import log
 from ..adapter import JavaScriptAdapter
 from . import jsast
-from .context import focal
+from .context import check_saved, fingerprint, focal
 from .extraction import code_block, json_block
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
@@ -141,6 +141,7 @@ class KTesterJavaScript:
         ident = f'{module["key"]}.{function["name"]}'
         saved = read_json(directory/'records'/f'{ident}.json')
         if saved is not None:
+            check_saved(saved, fingerprint(context, module), directory/'records'/f'{ident}.json')
             return saved
         runs = directory/'runs'/ident
         calls = []
@@ -175,7 +176,8 @@ class KTesterJavaScript:
         atomic_text(file, code)
         record = dict(id=ident, module=module['file'], function=function['name'], file=str(file.relative_to(self.exp)),
                       cases=sum(len(c) for c in cases.groups.values()), integrated_tests=len(added), repair=history,
-                      calls=calls, status='ok' if all(c['status'] == 'ok' for c in calls) else 'model-error')
+                      calls=calls, status='ok' if all(c['status'] == 'ok' for c in calls) else 'model-error',
+                      context=fingerprint(context, module))
         write_json(directory/'records'/f'{ident}.json', record)
         log(self.exp, f'generate: {self.group["name"]} {directory.name} {ident}: {len(added)} tests integrated; '
                       f'repair {len(history)-2} attempts, kept pass rate {history[-1]["passrate"]}', self.config)

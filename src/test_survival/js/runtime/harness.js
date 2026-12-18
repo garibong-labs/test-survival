@@ -38,10 +38,21 @@ function unitId(file, titles) {
   return n === 1 ? base : base + ' #' + n;
 }
 
+// Finished tests are written when the run ends. After a premature exit a pass
+// may still be undone by teardown that never ran (afterEach, after, t.teardown),
+// so only failures are written then; the file's other tests count as crashed.
+const buffered = [];
+
 function record(file, titles, state, failure) {
-  const lines = coverage.take();
-  emit({ event: 'unit', id: unitId(file, titles), file, title: titles.join(' > '), state,
-         message: state === 'pass' ? '' : failure || '', lines });
+  buffered.push({ file, titles, state, message: state === 'pass' ? '' : failure || '', lines: coverage.take() });
+}
+
+function flush() {
+  for (const unit of buffered.splice(0)) {
+    if (premature && unit.state === 'pass') continue;
+    emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '),
+           state: unit.state, message: unit.message, lines: unit.lines });
+  }
 }
 
 // A test that calls process.exit ends the run early. Such a run is not
@@ -105,23 +116,22 @@ async function runMocha() {
       units.set(test, { file: fileOf(test), titles: test.titlePath(), state: 'fail', message: text, lines: [] });
     }
   };
-  const flush = () => {
-    for (const unit of units.values()) {
-      emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '),
-             state: unit.state, message: unit.state === 'pass' ? '' : unit.message, lines: unit.lines });
-    }
+  const settle = () => {
+    for (const unit of units.values()) buffered.push(unit);
     units.clear();
+    flush();
   };
-  process.on('exit', flush);
-  const runner = mocha.run(() => { flush(); done(); realExit.call(process, 0); });
+  process.on('exit', settle);
+  const runner = mocha.run(() => { settle(); done(); realExit.call(process, 0); });
   runner.on('test', () => coverage.reset());
   runner.on('test end', (test) => {
     const lines = coverage.take();
     if (test.isPending()) return;
     const unit = units.get(test);
     if (unit) { unit.lines = lines; return; }
-    units.set(test, { file: fileOf(test), titles: test.titlePath(), lines,
-                      state: test.state === 'passed' ? 'pass' : 'fail', message: test.err ? message(test.err) : '' });
+    const state = test.state === 'passed' ? 'pass' : 'fail';
+    units.set(test, { file: fileOf(test), titles: test.titlePath(), lines, state,
+                      message: state === 'pass' ? '' : (test.err ? message(test.err) : '') });
   });
   runner.on('fail', (test, error) => {
     const text = message(error);
@@ -186,7 +196,7 @@ function runTap() {
   }
   current = null;
   // The root test ends when the process exits, also after a premature exit.
-  process.on('exit', () => { if (!premature) done(); });
+  process.on('exit', () => { flush(); if (!premature) done(); });
 }
 
 process.on('uncaughtException', (error) => {

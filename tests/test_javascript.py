@@ -315,6 +315,50 @@ def test_premature_exit_runs_files_alone(tmp_path):
     run = adapter.run_tests(1, 'check', 'mocha', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
     assert list(run['crashes']) == ['a.test.js']
     assert {i: u['state'] for i, u in run['units'].items()} == {'b.test.js::b > passes': 'pass'}
+    # A test whose teardown exits early has not passed.
+    (base/'c.test.js').write_text("describe('s', () => { afterEach(() => process.exit(7)); it('x', () => {}); });\n")
+    (base/'d.test.js').write_text("describe('s', () => { after(() => process.exit(7)); it('y', () => {}); });\n")
+    files = [base/'c.test.js', base/'d.test.js', base/'b.test.js']
+    run = adapter.run_tests(1, 'teardown', 'mocha', base, files, [], coverage=False)
+    assert sorted(run['crashes']) == ['c.test.js', 'd.test.js']
+    assert {i: u['state'] for i, u in run['units'].items()} == {'b.test.js::b > passes': 'pass'}
+    rows = [dict(id='c.test.js::s > x', file='c.test.js'), dict(id='d.test.js::s > y', file='d.test.js'),
+            dict(id='b.test.js::b > passes', file='b.test.js')]
+    assert [m['state'] for m in classify(rows, run)] != ['pass', 'pass', 'pass']
+    assert classify(rows, run)[2]['state'] == 'pass'
+
+
+def test_measurement_key_names_the_package_folder(tmp_path):
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.common import measurement_key
+    keys = []
+    for module in ('a', 'b'):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module},
+                                     generators=[{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native'}]))
+        keys.append(measurement_key(JavaScriptAdapter(tmp_path/'exp', config), 'abc', 'ouedraogo', [dict(id='x::y', file='x')]))
+    assert keys[0] != keys[1]
+
+
+def test_focal_context_is_rebuilt_for_another_package(tmp_path, monkeypatch):
+    from test_survival.io import write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    exp = tmp_path/'exp'
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    write_json(exp/'population/scope.json', dict(classes=[dict(file='src/m.js', functions=['f'])]))
+    for module in ('a', 'b'):
+        (tmp_path/'checkout'/module/'src').mkdir(parents=True)
+        (tmp_path/'checkout'/module/'src/m.js').write_text('exports.f = () => 1;\n')
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: tmp_path/'checkout'/self.module)
+    monkeypatch.setattr(JavaScriptAdapter, 'package_name', lambda self, root: 'tiny-'+root.name)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {'f': 'f'})
+    packages = []
+    for module in ('a', 'a', 'b'):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module}))
+        packages.append(context.focal(exp, config)['package'])
+    assert packages == ['tiny-a', 'tiny-a', 'tiny-b']
+    with pytest.raises(RuntimeError, match='another package'):
+        context.check_saved(dict(context='old'), context.fingerprint(context.focal(exp, config)), 'records')
 
 
 MOCHA_HOOKS = """const assert = require('assert');

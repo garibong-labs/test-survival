@@ -44,11 +44,11 @@ Developer tests are frozen at `t`: the files under `test_dir` are copied to `dev
 
 ## Test units and states
 
-A unit is one leaf test: a Mocha `it`, or a node-tap subtest with no subtests of its own. Its id is `<file>::<parent title> > <title>`; repeated titles get `#2`, `#3`. The states are the Java ones: `pass`, `fail`, `error`, `timeout`, and `compile-fail` when the test file cannot be loaded (syntax error, missing module). Each group runs in one Node process per commit; if that process crashes, times out, or a test calls `process.exit`, the files are run one at a time and the file that ends its run is reported as a crash.
+A unit is one leaf test: a Mocha `it`, or a node-tap subtest with no subtests of its own. Its id is `<file>::<parent title> > <title>`; repeated titles get `#2`, `#3`. The states are the Java ones: `pass`, `fail`, `error`, `timeout`, and `compile-fail` when the test file cannot be loaded (syntax error, missing module). Each group runs in one Node process per commit; if that process crashes, times out, or a test calls `process.exit`, the files are run one at a time and the file that ends its run is reported as a crash. Its passing tests are not reported, because teardown that did not run could still fail them.
 
 Mocha files are loaded the way the Mocha command line loads them: CommonJS with `require`, ES modules (including top-level `await`) with `import`. A failing Mocha hook fails the tests it belongs to: a `beforeEach` or `afterEach` hook fails the test it ran for, a `before` hook fails every test of its suite that did not run, and an `after` hook fails every test of its suite. Tests that Mocha skips after a failing hook are not reported and count as not executed.
 
-A saved survival measurement is reused on a resumed run only when the commit, the frozen test ids, the test file contents (for developer tests the whole frozen folder, helpers included), the runner, the harness and the JavaScript settings are all unchanged.
+A saved survival measurement is reused on a resumed run only when the commit, the package folder and build setting, the frozen test ids, the test file contents (for developer tests the whole frozen folder, helpers included), the runner, the harness and the JavaScript settings are all unchanged.
 
 ## Coverage
 
@@ -62,6 +62,8 @@ Coverage is V8 precise coverage taken per test inside the test process, so each 
 A scope "class" is a production module (file). Its focal methods are its top-level and exported functions. `scope-targeted` developer groups keep test files whose stem matches a scope module's stem (`mean.test.js` for `src/mean.js`).
 
 ## Generators
+
+Every generator is told the package name and the scope modules' source at `t`. This context is rebuilt when the anchor, the package folder, the source folders or the scope change, and a generator stops with an error instead of reusing model calls or generated files made from another context (rerun `generate` with `--force`).
 
 All three generators run. The prompts and model settings come from the same `generators` entries as for Java.
 
