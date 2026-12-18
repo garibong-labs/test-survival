@@ -44,33 +44,46 @@ def template(name, **values):
     return re.sub(r'\{(\w+)\}', lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), text)
 
 
+EXTENSIONS = ('.js', '.json', '.node')
+
+
 def path_parts(path):
-    """Path components without leading ./ and ../, extension or a final index."""
+    """Path components without leading ./ and ../ (extensions kept)."""
     parts = [p for p in path.replace('\\', '/').split('/') if p not in ('', '.')]
     while parts and parts[0] == '..':
         parts.pop(0)
-    if parts:
-        parts[-1] = re.sub(r'\.(m|c)?js$', '', parts[-1])
-    if len(parts) > 1 and parts[-1] == 'index':
-        parts.pop()
     return parts
 
 
-def names_focal(spec, module_file):
-    """True when a relative specifier names the focal module unambiguously.
+def names_focal(spec, module_file, exists=None):
+    """True when a relative specifier resolves to the focal module.
 
-    Its components must be the trailing components of the module's path, and
-    at least two of them unless the module path has only one, so that
-    `../src/mean.js` matches `src/mean.js` but `../fixtures/mean.js` or a bare
+    The specifier is resolved the way Node resolves it (X, X.js, X.json,
+    X.node, X/index.js, ...), aligned with the end of the focal module's path:
+    an explicit extension or index must name the focal file itself, and an
+    omitted one matches only when no earlier candidate exists (`exists(path)`,
+    relative to the package root). At least two components are required
+    unless the module path has only one, so `../src/mean.js` matches
+    `src/mean.js` but `../fixtures/mean.js`, `../src/mean.cjs` or a bare
     `./mean` do not.
     """
     if not spec.startswith('.'):
         return False
+    exists = exists or (lambda path: False)
     parts, focal = path_parts(spec), path_parts(module_file)
-    return bool(parts) and len(parts) >= min(2, len(focal)) and focal[-len(parts):] == parts
+    if not parts or len(parts) < min(2, len(focal)):
+        return False
+    candidates = [parts, *(parts[:-1]+[parts[-1]+ext] for ext in EXTENSIONS),
+                  *(parts+['index'+ext] for ext in EXTENSIONS)]
+    for number, candidate in enumerate(candidates):
+        if len(candidate) <= len(focal) and focal[-len(candidate):] == candidate:
+            prefix = focal[:-len(candidate)]
+            earlier = candidates[:number]
+            return not any(exists('/'.join(prefix+c)) for c in earlier)
+    return False
 
 
-def retarget_requires(code, values, module_file):
+def retarget_requires(code, values, module_file, exists=None):
     """Load the focal module through the package, not by a relative path.
 
     Generated tests run from their own folder, where a relative path to the
@@ -89,7 +102,7 @@ def retarget_requires(code, values, module_file):
     edits = []
     package = json.dumps(values['package']).replace('"', "'")
     for item in declarations:
-        if not names_focal(item['spec'], module_file):
+        if not names_focal(item['spec'], module_file, exists):
             continue
         if item['binding'] in ('pattern', 'member'):
             edits.append((item['start'], item['end'], f'require({package})'))
@@ -230,9 +243,10 @@ class KTesterJavaScript:
             code, added = jsast.insert_tests(framework, generated)
         except Exception:  # noqa: BLE001 - a malformed response leaves the framework
             code, added = framework, []
-        code = retarget_requires(code, values, module['file'])
+        exists = lambda path: (root/path).is_file()
+        code = retarget_requires(code, values, module['file'], exists)
         # Step 5: repair.
-        code, history = self.repair(runs, ident, code, values, dependencies, calls, module['file'])
+        code, history = self.repair(runs, ident, code, values, dependencies, calls, module['file'], exists)
         file = directory/'sources'/module['key']/f'{function["name"]}.test.js'
         atomic_text(file, code)
         record = dict(id=ident, module=module['file'], function=function['name'], file=str(file.relative_to(self.exp)),
@@ -291,7 +305,7 @@ class KTesterJavaScript:
         spans = [(t['start'], t['end']) for t in jsast.tests(code) if t['line'] <= line <= t['end_line']]
         return jsast.remove(code, spans) if spans else code
 
-    def repair(self, runs, ident, code, values, dependencies, calls, module_file):
+    def repair(self, runs, ident, code, values, dependencies, calls, module_file, exists=None):
         tries = self.params['fix_tries']
         half = tries // 2
         attempt = 0
@@ -322,7 +336,7 @@ class KTesterJavaScript:
                                      calls)
                 repaired = code_block(response)
                 if repaired:
-                    code = retarget_requires(repaired, values, module_file)
+                    code = retarget_requires(repaired, values, module_file, exists)
                 attempt += 1
                 flag, feedback, rate, failing = self.evaluate(ident, code, attempt)
                 if flag == LOAD and count >= half:

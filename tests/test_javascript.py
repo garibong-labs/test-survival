@@ -482,6 +482,9 @@ REQUIRE_CASES = [
     ("const text = \"const stats = require('../src/stats.js');\";", None),
     ("// const mean = require('../src/stats.js')\nconst mean = require('./stats');", None),
     ("const s = require('../src/stats.js');\nhelper(s);", None),
+    # Other files that normalize to the same name are different Node targets.
+    ("const expected = require('../../src/stats.cjs');\nexpected([1]);", None),
+    ("const expected = require('../../src/stats/index.js');\nexpected([1]);", None),
 ]
 
 
@@ -499,6 +502,11 @@ def test_ktester_index_module_paths_match_both_ways():
     assert names_focal('../src/math', 'src/math/index.js')
     assert not names_focal('./math', 'src/math/index.js')
     assert not names_focal('../lib/math', 'src/math/index.js')
+    # `../src/math` resolves to src/math.js first when that file exists.
+    assert not names_focal('../src/math', 'src/math/index.js', exists=lambda path: path == 'src/math.js')
+    assert names_focal('../src/math/index', 'src/math/index.js', exists=lambda path: path == 'src/math.js')
+    assert not names_focal('../src/stats.cjs', 'src/stats.js')
+    assert not names_focal('../src/stats/index.js', 'src/stats.js')
 
 
 @pytest.mark.javascript_integration
