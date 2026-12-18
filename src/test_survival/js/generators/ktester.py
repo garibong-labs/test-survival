@@ -44,14 +44,30 @@ def template(name, **values):
     return re.sub(r'\{(\w+)\}', lambda m: values[m.group(1)] if m.group(1) in values else m.group(0), text)
 
 
-REQUIRE = re.compile(r"""(?P<head>\b(?:const|let|var)\s+(?P<lhs>\{[^}]*\}|[A-Za-z_$][\w$]*)\s*=\s*)"""
-                     r"""require\(\s*(?P<q>['"])(?P<spec>\.{1,2}/[^'"]*)(?P=q)\s*\)""")
+def path_parts(path):
+    """Path components without leading ./ and ../, extension or a final index."""
+    parts = [p for p in path.replace('\\', '/').split('/') if p not in ('', '.')]
+    while parts and parts[0] == '..':
+        parts.pop(0)
+    if parts:
+        parts[-1] = re.sub(r'\.(m|c)?js$', '', parts[-1])
+    if len(parts) > 1 and parts[-1] == 'index':
+        parts.pop()
+    return parts
 
 
-def source_stem(path):
-    name = path.rstrip('/').rsplit('/', 1)[-1]
-    name = re.sub(r'\.(m|c)?js$', '', name)
-    return name
+def names_focal(spec, module_file):
+    """True when a relative specifier names the focal module unambiguously.
+
+    Its components must be the trailing components of the module's path, and
+    at least two of them unless the module path has only one, so that
+    `../src/mean.js` matches `src/mean.js` but `../fixtures/mean.js` or a bare
+    `./mean` do not.
+    """
+    if not spec.startswith('.'):
+        return False
+    parts, focal = path_parts(spec), path_parts(module_file)
+    return bool(parts) and len(parts) >= min(2, len(focal)) and focal[-len(parts):] == parts
 
 
 def retarget_requires(code, values, module_file):
@@ -60,24 +76,35 @@ def retarget_requires(code, values, module_file):
     Generated tests run from their own folder, where a relative path to the
     project's source file (`../src/mean.js`) does not resolve, and the
     measured code is the package each commit builds. Like the author tool's
-    import fixing, this is a rule applied before any model repair:
-    `const mean = require('../src/mean')` becomes
-    `const mean = require('<package>').<access>`, and a destructuring
-    require takes the package object.
+    import fixing, this rule runs before any model repair, and it edits only
+    require calls found by tree-sitter (never strings or comments):
+    - `const mean = require('../src/mean')` used only as a call becomes
+      `require('<package>').<access>`;
+    - used through members (`stats.mean(...)`), a destructuring pattern, or
+      `require(...).member`: the require call becomes `require('<package>')`;
+    - any other use is ambiguous and left to the repair loop.
     """
-    stem = source_stem(module_file)
-
-    def replace(match):
-        spec = match.group('spec')
-        target = source_stem(spec[:-len('/index.js')] if spec.endswith('/index.js') else spec)
-        if target != stem:
-            return match.group(0)
-        q = match.group('q')
-        if match.group('lhs').startswith('{'):
-            return f"{match.group('head')}require({q}{values['package']}{q})"
-        return f"{match.group('head')}require({q}{values['package']}{q}).{values['test_name']}"
-
-    return REQUIRE.sub(replace, code)
+    try:
+        declarations = jsast.require_declarations(code)
+    except Exception:  # noqa: BLE001 - unparsable code is left to repair
+        return code
+    data = code.encode()
+    edits = []
+    package = json.dumps(values['package']).replace('"', "'")
+    for item in declarations:
+        if not names_focal(item['spec'], module_file):
+            continue
+        if item['binding'] in ('pattern', 'member'):
+            edits.append((item['start'], item['end'], f'require({package})'))
+            continue
+        uses = jsast.identifier_uses(code, item['name'])
+        if uses['called'] and not uses['member'] and not uses['other']:
+            edits.append((item['start'], item['end'], f"require({package}).{values['test_name']}"))
+        elif uses['member'] and not uses['called']:
+            edits.append((item['start'], item['end'], f'require({package})'))
+    for start, end, text in sorted(edits, reverse=True):
+        data = data[:start]+text.encode()+data[end:]
+    return data.decode()
 
 
 class TestCases:

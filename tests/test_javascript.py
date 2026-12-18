@@ -468,15 +468,57 @@ def test_shrinking_scope_on_resume_matches_a_clean_run(tmp_path, monkeypatch):
     assert [r.split(',')[5:] for r in narrowed[1].splitlines()] == [r.split(',')[5:] for r in clean[1].splitlines()]
 
 
-def test_ktester_loads_the_focal_module_through_the_package():
-    from test_survival.js.generators.ktester import retarget_requires, template
-    values = dict(package='simple-statistics', variable='simple_statistics', test_name='mean')
-    assert retarget_requires("const mean = require('../src/mean.js');", values, 'src/mean.js') == \
-        "const mean = require('simple-statistics').mean;"
-    assert retarget_requires('const { mean } = require("../../src/mean");', values, 'src/mean.js') == \
-        'const { mean } = require("simple-statistics");'
-    for untouched in ("const sum = require('../src/sum');", "const assert = require('assert');"):
-        assert retarget_requires(untouched, values, 'src/mean.js') == untouched
+REQUIRE_CASES = [
+    # (test code, expected after the rule; None = unchanged)
+    ("const mean = require('../src/stats.js');\nassert.strictEqual(mean([1, 3]), 2);",
+     "const mean = require('tiny-stats').mean;\nassert.strictEqual(mean([1, 3]), 2);"),
+    ("const mean = require('../src/stats.js').mean;\nassert.strictEqual(mean([1, 3]), 2);",
+     "const mean = require('tiny-stats').mean;\nassert.strictEqual(mean([1, 3]), 2);"),
+    ("const stats = require('../../src/stats');\nassert.strictEqual(stats.mean([1, 3]), 2);",
+     "const stats = require('tiny-stats');\nassert.strictEqual(stats.mean([1, 3]), 2);"),
+    ("const { mean } = require('../src/stats');\nassert.strictEqual(mean([1, 3]), 2);",
+     "const { mean } = require('tiny-stats');\nassert.strictEqual(mean([1, 3]), 2);"),
+    ("const expected = require('../../fixtures/stats.js');", None),
+    ("const text = \"const stats = require('../src/stats.js');\";", None),
+    ("// const mean = require('../src/stats.js')\nconst mean = require('./stats');", None),
+    ("const s = require('../src/stats.js');\nhelper(s);", None),
+]
+
+
+@pytest.mark.parametrize('code, expected', REQUIRE_CASES)
+def test_ktester_loads_the_focal_module_through_the_package(code, expected):
+    from test_survival.js.generators.ktester import retarget_requires
+    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean')
+    assert retarget_requires(code, values, 'src/stats.js') == (code if expected is None else expected)
+
+
+def test_ktester_index_module_paths_match_both_ways():
+    from test_survival.js.generators.ktester import names_focal
+    assert names_focal('../src/math/index.js', 'src/math/index.js')
+    assert names_focal('../src/math', 'src/math/index.js')
+    assert not names_focal('./math', 'src/math/index.js')
+    assert not names_focal('../lib/math', 'src/math/index.js')
+
+
+@pytest.mark.javascript_integration
+def test_ktester_retargeted_requires_run(tmp_path):
+    if not shutil.which('node'):
+        pytest.skip('Node.js is required')
+    from test_survival.js.generators.ktester import retarget_requires
+    package = tmp_path/'node_modules/tiny-stats'
+    package.mkdir(parents=True)
+    (package/'index.js').write_text('exports.mean = (x) => x.reduce((a, b) => a + b, 0) / x.length;\n')
+    folder = tmp_path/'generated/sources'
+    folder.mkdir(parents=True)
+    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean')
+    for number, (code, expected) in enumerate(REQUIRE_CASES[:4]):
+        (folder/f'case{number}.js').write_text("const assert = require('assert');\n"+retarget_requires(code, values, 'src/stats.js'))
+        out = subprocess.run(['node', str(folder/f'case{number}.js')], capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr
+
+
+def test_ktester_repair_prompts_name_the_package():
+    from test_survival.js.generators.ktester import template
     for kind in ('repair-load', 'repair-run'):
         prompt = template(kind, code_to_fix='x', feedback='y', context='z', package='simple-statistics', variable='simple_statistics')
         assert "require('simple-statistics')" in prompt and 'do not implement, copy or modify the code under test' in prompt
