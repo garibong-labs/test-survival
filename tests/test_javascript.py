@@ -487,6 +487,7 @@ REQUIRE_CASES = [
 
 @pytest.mark.parametrize('code, expected', REQUIRE_CASES)
 def test_ktester_loads_the_focal_module_through_the_package(code, expected):
+    pytest.importorskip('tree_sitter_javascript')
     from test_survival.js.generators.ktester import retarget_requires
     values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean')
     assert retarget_requires(code, values, 'src/stats.js') == (code if expected is None else expected)
@@ -504,6 +505,7 @@ def test_ktester_index_module_paths_match_both_ways():
 def test_ktester_retargeted_requires_run(tmp_path):
     if not shutil.which('node'):
         pytest.skip('Node.js is required')
+    pytest.importorskip('tree_sitter_javascript')
     from test_survival.js.generators.ktester import retarget_requires
     package = tmp_path/'node_modules/tiny-stats'
     package.mkdir(parents=True)

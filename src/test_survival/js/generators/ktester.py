@@ -84,10 +84,7 @@ def retarget_requires(code, values, module_file):
       `require(...).member`: the require call becomes `require('<package>')`;
     - any other use is ambiguous and left to the repair loop.
     """
-    try:
-        declarations = jsast.require_declarations(code)
-    except Exception:  # noqa: BLE001 - unparsable code is left to repair
-        return code
+    declarations = jsast.require_declarations(code)  # tree-sitter tolerates syntax errors
     data = code.encode()
     edits = []
     package = json.dumps(values['package']).replace('"', "'")
