@@ -208,6 +208,11 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     (exp/'results/commits.csv').write_text('\n'.join(rows[:-1]+[','.join([last[0], other]+last[2:])])+'\n')
     survive.run(exp, config)
     assert sorted(calls) == [(2, 'dev'), (2, 'ouedraogo')]
+    calls.clear()
+    # A developer helper file owns no unit but is part of what the tests run.
+    (exp/'dev/js-tests-t/helper.js').write_text('module.exports = 1;\n')
+    survive.run(exp, config)
+    assert calls == [(2, 'dev')]
 
 
 @pytest.mark.parametrize('build', [None, 'pnpm'])
@@ -267,6 +272,49 @@ def test_install_keeps_checkout_local_dependencies_in_the_checkout(tmp_path):
         out = subprocess.run(['node', '-e', 'console.log(require("sample-local-fixture"))'], cwd=root, capture_output=True, text=True)
         assert out.stdout.strip() == '42', out.stderr
     assert not (tmp_path/'exp/work/js/node-modules').exists() or not any((tmp_path/'exp/work/js/node-modules').iterdir())
+
+
+@pytest.mark.javascript_integration
+def test_install_keeps_sibling_package_links_of_a_nested_module(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    repo = tmp_path/'repo'
+    (repo/'packages/shared').mkdir(parents=True)
+    (repo/'packages/app').mkdir()
+    (repo/'packages/shared/package.json').write_text(json.dumps({'name': 'shared', 'version': '1.0.0', 'main': 'index.js'}))
+    (repo/'packages/shared/index.js').write_text('module.exports = 42;\n')
+    (repo/'packages/app/package.json').write_text(json.dumps({'name': 'app', 'version': '1.0.0',
+                                                               'dependencies': {'shared': 'file:../shared'}}))
+    subprocess.run(['npm', 'install', '--package-lock-only', '--offline', '--no-audit', '--no-fund'], cwd=repo/'packages/app',
+                   check=True, capture_output=True)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    config = validate(javascript(project={'repo': str(repo), 'language': 'javascript', 'build': 'npm', 'module': 'packages/app'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    root = adapter.checkout(1, sha)
+    result = adapter.install(1, root)
+    assert result['exit_code'] == 0 and result.get('shared') is False
+    out = subprocess.run(['node', '-e', 'console.log(require("shared"))'], cwd=root, capture_output=True, text=True)
+    assert out.stdout.strip() == '42', out.stderr
+
+
+@pytest.mark.javascript_integration
+def test_premature_exit_runs_files_alone(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'a.test.js').write_text("describe('a', () => { it('exits', () => { process.exit(7); }); });\n")
+    (base/'b.test.js').write_text("describe('b', () => { it('passes', () => {}); });\n")
+    run = adapter.run_tests(1, 'check', 'mocha', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
+    assert list(run['crashes']) == ['a.test.js']
+    assert {i: u['state'] for i, u in run['units'].items()} == {'b.test.js::b > passes': 'pass'}
 
 
 MOCHA_HOOKS = """const assert = require('assert');

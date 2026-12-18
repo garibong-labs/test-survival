@@ -44,6 +44,18 @@ function record(file, titles, state, failure) {
          message: state === 'pass' ? '' : failure || '', lines });
 }
 
+// A test that calls process.exit ends the run early. Such a run is not
+// complete: "done" is written only when the runner finishes by itself, so the
+// adapter runs the files one at a time and reports the crash.
+const realExit = process.exit;
+let premature = false;
+function guardExit() {
+  process.exit = function (code) {
+    premature = true;
+    return realExit.call(process, code);
+  };
+}
+
 function done() {
   if (finished) return;
   finished = true;
@@ -70,6 +82,7 @@ async function runMocha() {
     parent.suites = parent.suites.filter((s) => s.file !== file);
     parent.tests = parent.tests.filter((t) => t.file !== file);
   };
+  guardExit();
   // Mocha's own asynchronous loading: CommonJS through require, ES modules
   // (including top-level await) through import.
   for (const file of spec.files) {
@@ -99,8 +112,8 @@ async function runMocha() {
     }
     units.clear();
   };
-  process.on('exit', () => { flush(); done(); });
-  const runner = mocha.run(() => { flush(); done(); process.exit(0); });
+  process.on('exit', flush);
+  const runner = mocha.run(() => { flush(); done(); realExit.call(process, 0); });
   runner.on('test', () => coverage.reset());
   runner.on('test end', (test) => {
     const lines = coverage.take();
@@ -157,6 +170,7 @@ function runTap() {
     }
     return original.call(this, Class, extra, caller);
   };
+  guardExit();
   Test.prototype.sub = hook(Test.prototype.sub);
   // The root test binds its methods to itself when it is created.
   if (Object.prototype.hasOwnProperty.call(tap, 'sub')) tap.sub = hook(tap.sub).bind(tap);
@@ -171,13 +185,14 @@ function runTap() {
     }
   }
   current = null;
-  process.on('exit', done);
+  // The root test ends when the process exits, also after a premature exit.
+  process.on('exit', () => { if (!premature) done(); });
 }
 
 process.on('uncaughtException', (error) => {
   emit({ event: 'process-error', message: message(error) });
 });
 
-if (spec.runner === 'mocha') runMocha().catch((error) => { emit({ event: 'process-error', message: message(error) }); done(); process.exit(1); });
+if (spec.runner === 'mocha') runMocha().catch((error) => { emit({ event: 'process-error', message: message(error) }); realExit.call(process, 1); });
 else if (spec.runner === 'tap') runTap();
 else throw new Error('unknown runner ' + spec.runner);

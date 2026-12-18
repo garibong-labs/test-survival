@@ -42,14 +42,15 @@ def tail(path, limit=4000):
         return ''
 
 
-def relocatable(modules, root):
+def relocatable(modules, checkout):
     """True when moving `modules` keeps every symbolic link in it working.
 
-    A link may point inside `modules` by a relative path, or outside the checkout.
-    A link into the rest of the checkout, or an absolute link into the checkout,
-    would dangle once `modules` moves to the shared install store.
+    A relative link must stay inside `modules` (pnpm's virtual store, `.bin`);
+    one that leaves it (a `file:`, workspace or sibling package) would point
+    elsewhere after the move. An absolute link must not point into the
+    checkout, which is removed when the commit is released.
     """
-    modules, root = Path(os.path.abspath(modules)), Path(os.path.abspath(root))
+    modules, checkout = Path(os.path.abspath(modules)), Path(os.path.abspath(checkout))
     for folder, directories, names in os.walk(modules):
         for name in directories+names:
             entry = Path(folder)/name
@@ -57,16 +58,17 @@ def relocatable(modules, root):
                 continue
             target = os.readlink(entry)
             resolved = Path(os.path.normpath(entry.parent/target))
-            inside_root = resolved == root or root in resolved.parents
-            inside_modules = resolved == modules or modules in resolved.parents
-            if inside_root and (os.path.isabs(target) or not inside_modules):
+            if os.path.isabs(target):
+                if resolved == checkout or checkout in resolved.parents:
+                    return False
+            elif not (resolved == modules or modules in resolved.parents):
                 return False
     return True
 
 
 class JavaScriptAdapter:
     def __init__(self, exp, config):
-        self.exp = Path(exp)
+        self.exp = Path(exp).resolve()
         self.config = config
         self.js = settings(config)
         self.repo = Path(config['project']['repo'])
@@ -200,8 +202,8 @@ class JavaScriptAdapter:
                 result.update(manager=manager, key=key, cached=False)
                 if result['exit_code'] != 0:
                     return result
-                if (root/'node_modules').is_dir() and not relocatable(root/'node_modules', root):
-                    # Links into the checkout (file: or workspace packages) break once
+                if (root/'node_modules').is_dir() and not relocatable(root/'node_modules', self.checkout_dir(index)):
+                    # Links out of node_modules (file:, workspace or sibling packages) break once
                     # node_modules moves: keep this install in the checkout, unshared.
                     result.update(shared=False)
                     return result
@@ -331,11 +333,21 @@ class JavaScriptAdapter:
             target.unlink()
         target.symlink_to(root.resolve(), target_is_directory=True)
 
+    def frozen_tests_digest(self):
+        """Digest of the frozen developer test tree as it is on disk, helpers included."""
+        frozen = self.exp/'dev/js-tests-t'
+        digest = hashlib.sha256()
+        for path in sorted(p for p in frozen.rglob('*') if p.is_file() or p.is_symlink()):
+            data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+            digest.update(path.relative_to(frozen).as_posix().encode()+b'\0'+data+b'\0')
+        digest.update(read_json(self.exp/'dev/js-tests-t.json', {}).get('module_type', 'commonjs').encode())
+        return digest.hexdigest()
+
     def place_dev_tests(self, index):
         """Replace the commit's test folder with the frozen developer tests of t."""
         root = self.root(index)
         frozen = self.exp/'dev/js-tests-t'
-        digest = read_json(self.exp/'dev/js-tests-t.json')['sha256']
+        digest = self.frozen_tests_digest()
         target = root/self.js['test_dir']
         marker = root/'.survival-dev-tests.json'
         if read_json(marker, {}).get('sha256') == digest and target.is_dir():
