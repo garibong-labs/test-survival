@@ -527,6 +527,48 @@ def test_ktester_retargeted_requires_run(tmp_path):
         assert out.returncode == 0, out.stderr
 
 
+@pytest.mark.javascript_integration
+def test_ktester_keeps_requires_that_node_resolves_elsewhere(tmp_path):
+    if not shutil.which('node'):
+        pytest.skip('Node.js is required')
+    pytest.importorskip('tree_sitter_javascript')
+    from test_survival.js.generators.ktester import node_resolver, retarget_requires
+    root = tmp_path/'project'
+    files = {
+        'src/stats.js': 'exports.mean = () => 0;',
+        'src/stats/index.js': 'module.exports = () => 1;',
+        'src/math/index.js': 'exports.mean = () => 0;',
+        'src/math/package.json': '{"main": "reference.cjs"}',
+        'src/math/reference.cjs': 'module.exports = () => 2;',
+        'src/core/stats.js': 'exports.mean = () => 0;',
+        'core/stats.js': 'module.exports = () => 3;',
+    }
+    for name, text in files.items():
+        (root/name).parent.mkdir(parents=True, exist_ok=True)
+        (root/name).write_text(text)
+    # The test is measured two folders below the package root; the folder
+    # need not exist yet.
+    resolve = node_resolver(root/'generated/sources')
+    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean')
+
+    def rule(code, module_file):
+        exists = lambda path: (root/path).is_file()
+        return retarget_requires(code, values, module_file, exists, resolve, root/module_file)
+
+    # Node loads another file: the comparison keeps its reference.
+    for spec, module_file in (('../../src/stats/', 'src/stats.js'), ('../../src/stats/', 'src/stats/index.js'),
+                              ('../../src/math', 'src/math/index.js'), ('../../core/stats.js', 'src/core/stats.js')):
+        code = f"const expected = require('{spec}');\nassert.strictEqual(mean([1]), expected([1]));"
+        if spec == '../../src/stats/' and module_file == 'src/stats/index.js':
+            assert rule(code, module_file) == code.replace(f"require('{spec}')", "require('tiny-stats').mean")
+        else:
+            assert rule(code, module_file) == code, spec
+    # Node loads the focal file, or the path does not resolve: the package.
+    assert rule("const mean = require('../../src/stats.js');\nmean([1]);", 'src/stats.js') == "const mean = require('tiny-stats').mean;\nmean([1]);"
+    assert rule("const mean = require('../src/stats.js');\nmean([1]);", 'src/stats.js') == "const mean = require('tiny-stats').mean;\nmean([1]);"
+    assert rule("const mean = require('../src/math');\nmean([1]);", 'src/math/index.js') == "const mean = require('tiny-stats').mean;\nmean([1]);"
+
+
 def test_ktester_repair_prompts_name_the_package():
     from test_survival.js.generators.ktester import template
     for kind in ('repair-load', 'repair-run'):
