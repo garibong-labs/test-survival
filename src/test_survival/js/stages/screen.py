@@ -12,11 +12,22 @@ def round_files(exp, group, directory):
                   if p.is_file() and p.suffix in ('.js', '.cjs', '.mjs'))
 
 
-def screen_round(exp, config, generator, directory, kept):
-    """Run a round's files at t `screen.stable_runs` times; return (kept, funnel)."""
+def screen_round(exp, config, generator, directory, kept, files=None):
+    """Run a round's files at t `screen.stable_runs` times; return (kept, funnel).
+
+    `files` are the files this round's generation returned. Other files left in
+    the round's sources folder (for example from a module no longer in scope)
+    are not screened.
+    """
     adapter = make_adapter(exp, config)
     group = generator['name']
-    files = round_files(exp, group, directory)
+    root = Path(exp).resolve()/'generated'/group
+    present = round_files(exp, group, directory)
+    if files is not None:
+        allowed = {Path(f).resolve().relative_to(root).as_posix() for f in files}
+        files = [f for f in present if f in allowed]
+    else:
+        files = present
     runs = []
     if files:
         production = adapter.production_files(adapter.root(0))

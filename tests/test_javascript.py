@@ -408,3 +408,61 @@ def test_mocha_harness_hook_failures_and_es_modules(tmp_path):
     }
     assert not [e for e in events if e['event'] == 'load-error']
     assert events[-1]['event'] == 'done'
+
+
+@pytest.mark.javascript_integration
+def test_shrinking_scope_on_resume_matches_a_clean_run(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    repo = tmp_path/'repo'
+    (repo/'src').mkdir(parents=True)
+    (repo/'test').mkdir()
+    (repo/'package.json').write_text(json.dumps(PACKAGE))
+    (repo/'src/stats.js').write_text(SOURCE_V1)
+    (repo/'src/extra.js').write_text('function twice(x) {\n  return 2 * x;\n}\nmodule.exports = { twice };\n')
+    (repo/'index.js').write_text('module.exports = Object.assign({}, require("./src/stats.js"), require("./src/extra.js"));\n')
+    (repo/'test/mean.test.js').write_text(DEV_TEST)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+
+    def commit(message):
+        subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', message], check=True)
+
+    commit('t')
+    subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
+    (repo/'src/stats.js').write_text(SOURCE_V2)
+    commit('change')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
+    from test_survival import config as cfg, pipeline
+    from test_survival.model import openrouter
+
+    def fake_send(self, directory, body, prompt, key):
+        name = 'twice' if 'twice' in prompt and 'function mean' not in prompt else 'sum'
+        test = GENERATED if name == 'sum' else GENERATED.replace("describe('sum'", "describe('twice'").replace(
+            "tiny_stats.sum([1, 2]), 3", "tiny_stats.twice(2), 4")
+        text = '###Test START##\n'+test+'###Test END##'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+
+    def experiment(folder, classes):
+        folder.mkdir(exist_ok=True)
+        data = {'name': 'tiny', 'project': {'repo': str(repo), 'language': 'javascript', 'build': 'npm'}, 'anchor': 'v1',
+                'range': {'branch': 'main'},
+                'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
+                'scope': {'rule': 'explicit', 'classes': classes},
+                'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'},
+                'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']}}]}
+        (folder/'experiment.yaml').write_text(json.dumps(data))
+        pipeline.run(folder, cfg.load(folder), no_panel=True, no_progress=True)
+        frozen = json.loads((folder/'results/frozen-denominators.json').read_text())
+        return [r['id'] for r in frozen['ouedraogo']], (folder/'results/survival.csv').read_text()
+
+    resumed = tmp_path/'resumed'
+    wide, _ = experiment(resumed, ['src/stats.js', 'src/extra.js'])
+    assert len(wide) == 2
+    narrowed = experiment(resumed, ['src/stats.js'])
+    clean = experiment(tmp_path/'clean', ['src/stats.js'])
+    assert narrowed[0] == clean[0] == ['round1/sources/src.stats/ZSL/stats.test.js::sum > adds']
+    assert [r.split(',')[5:] for r in narrowed[1].splitlines()] == [r.split(',')[5:] for r in clean[1].splitlines()]

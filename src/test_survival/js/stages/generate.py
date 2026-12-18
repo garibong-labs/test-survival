@@ -40,7 +40,7 @@ def run(exp, config, group=None, force=False):
             result = IMPLEMENTATIONS[g['method']](exp, config, g).generate(round_no)
             label = f'round{round_no}'
             directory = exp/'generated'/g['name']/label
-            kept, funnel = screen_round(exp, config, g, directory, kept)
+            kept, funnel = screen_round(exp, config, g, directory, kept, files=result.files)
             history.append(funnel['compiled'])
             action = decision(g['rounds'], round_no, history, len(kept), ndev)
             entries.append(dict(round=round_no, directory=label, funnel=funnel, model_calls=len(result.calls)))
