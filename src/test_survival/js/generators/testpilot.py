@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import urlsplit, urlunsplit
 
 from ...generators.base import RoundResult
 from ...io import atomic_text, now, read_json, write_json
@@ -32,6 +33,15 @@ NULL_HANDLED = 'content === null'
 TEMPLATES = {'singletest': 'templates/template-singletest.hb', 'suite': 'templates/template.hb'}
 
 
+def repository(url):
+    """The checkout's origin without credentials, query or fragment: it is written to result files."""
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc:
+        return url  # a local path or scp-like user@host:path, which carries no password
+    host = parts.netloc.rpartition('@')[2]
+    return urlunsplit((parts.scheme, host, parts.path, '', ''))
+
+
 class TestPilotJavaScript:
     def __init__(self, exp, config, generator):
         self.exp, self.config, self.group = exp, config, generator
@@ -46,12 +56,15 @@ class TestPilotJavaScript:
         git = lambda *args: subprocess.run(['git', '-C', str(source), *args], text=True, capture_output=True)
         commit = git('rev-parse', 'HEAD').stdout.strip()
         dirty = git('status', '--porcelain').stdout.strip()
-        origin = git('remote', 'get-url', 'origin').stdout.strip()
-        marker = read_json(target/'survival-build.json', {})
-        if marker.get('commit') == commit and not dirty and (target/'benchmark/run.js').is_file():
-            return target, marker
+        origin = repository(git('remote', 'get-url', 'origin').stdout.strip())
         if NULL_HANDLED not in (source/'src/chatmodel.ts').read_text():
             raise JavaScriptError(f'testpilot2 at {commit[:7]} does not handle null completions; use the {RUNTIME}')
+        marker = read_json(target/'survival-build.json', {})
+        # A build is reused only when it came unchanged from this clean checkout. Builds made
+        # before the runtime branch carry the adapter's own patch ("changes") and are rebuilt.
+        if (marker.get('commit') == commit and marker.get('origin') == origin and not dirty
+                and not marker.get('source_dirty') and 'changes' not in marker and (target/'benchmark/run.js').is_file()):
+            return target, marker
         if target.exists():
             shutil.rmtree(target)
         shutil.copytree(source, target, ignore=shutil.ignore_patterns('.git', 'node_modules', 'dist'))
@@ -144,7 +157,7 @@ class TestPilotJavaScript:
             files.append(str(target.relative_to(self.exp)))
         prompts = read_json(output/'prompts.json', {})
         calls = [dict(status='ok', source='testpilot2 prompts.json')] * len(prompts.get('prompts', [])) if isinstance(prompts, dict) else []
-        record = dict(tool_commit=build['commit'], tool_origin=build.get('origin', ''), api=len(selected), missing=missing,
+        record = dict(tool_commit=build['commit'], tool_origin=repository(build.get('origin', '')), api=len(selected), missing=missing,
                       files=files, calls=calls, report='testpilot-output/report.json', finished=now(),
                       context=fingerprint(context))
         write_json(directory/'generation.json', record)
