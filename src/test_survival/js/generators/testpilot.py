@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+from urllib.parse import urlsplit, urlunsplit
 
 from ...generators.base import RoundResult
 from ...io import atomic_text, now, read_json, write_json
@@ -23,9 +24,22 @@ from ...pipeline import log
 from ..adapter import JavaScriptAdapter, JavaScriptError
 from .context import check_saved, fingerprint, focal
 
-NULL_CONTENT = ('      const content = choice.message.content;\n      completions.add(content);',
-                '      const content = choice.message.content;\n      if (typeof content === "string") completions.add(content);')
+# Every change to the author tool lives on the tool/testpilot2-runtime branch of the fork
+# Hamjoon/testpilot2 (null completions, the single-test template sentence about the require
+# lines); the experiment builds the checkout unchanged. A null completion crashes upstream
+# testpilot2, so a checkout without that change is refused.
+RUNTIME = 'tool/testpilot2-runtime branch of https://github.com/Hamjoon/testpilot2'
+NULL_HANDLED = 'content === null'
 TEMPLATES = {'singletest': 'templates/template-singletest.hb', 'suite': 'templates/template.hb'}
+
+
+def repository(url):
+    """The checkout's origin without credentials, query or fragment: it is written to result files."""
+    parts = urlsplit(url)
+    if not parts.scheme or not parts.netloc:
+        return url  # a local path or scp-like user@host:path, which carries no password
+    host = parts.netloc.rpartition('@')[2]
+    return urlunsplit((parts.scheme, host, parts.path, '', ''))
 
 
 class TestPilotJavaScript:
@@ -36,22 +50,30 @@ class TestPilotJavaScript:
         self.work = exp/'work/js/testpilot'/generator['name']
 
     def tool(self):
-        """Copy, patch and build the author tool once."""
+        """Copy and build the author tool once."""
         source = Path(self.group['tool_path'])
         target = self.work/'tool'
-        commit = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
-        dirty = subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain'], text=True).strip()
+        git = lambda *args: subprocess.run(['git', '-C', str(source), *args], text=True, capture_output=True)
+        head, status = git('rev-parse', 'HEAD'), git('status', '--porcelain')
+        for result, what in ((head, 'rev-parse HEAD'), (status, 'status')):
+            if result.returncode != 0:
+                raise JavaScriptError(f'testpilot2 at {source} must be a readable Git checkout (git {what}: '
+                                      f'{result.stderr.strip()}); use the {RUNTIME}')
+        commit, dirty = head.stdout.strip(), status.stdout.strip()
+        # A checkout without an origin remote is allowed; its origin is recorded as empty.
+        remote = git('remote', 'get-url', 'origin')
+        origin = repository(remote.stdout.strip()) if remote.returncode == 0 else ''
+        if NULL_HANDLED not in (source/'src/chatmodel.ts').read_text():
+            raise JavaScriptError(f'testpilot2 at {commit[:7]} does not handle null completions; use the {RUNTIME}')
         marker = read_json(target/'survival-build.json', {})
-        if marker.get('commit') == commit and not dirty and (target/'benchmark/run.js').is_file():
+        # A build is reused only when it came unchanged from this clean checkout. Builds made
+        # before the runtime branch carry the adapter's own patch ("changes") and are rebuilt.
+        if (marker.get('commit') == commit and marker.get('origin') == origin and not dirty
+                and not marker.get('source_dirty') and 'changes' not in marker and (target/'benchmark/run.js').is_file()):
             return target, marker
         if target.exists():
             shutil.rmtree(target)
         shutil.copytree(source, target, ignore=shutil.ignore_patterns('.git', 'node_modules', 'dist'))
-        chat = target/'src/chatmodel.ts'
-        text = chat.read_text()
-        if NULL_CONTENT[0] not in text:
-            raise JavaScriptError('testpilot2 src/chatmodel.ts differs from the expected version; the null-content change cannot be applied')
-        chat.write_text(text.replace(NULL_CONTENT[0], NULL_CONTENT[1]))
         logs = self.exp/'results/js-logs'
         for command, name in ((['npm', 'ci', '--no-audit', '--no-fund'], 'testpilot-install'),
                               (['npx', 'tsc', '-p', 'src'], 'testpilot-build-src'),
@@ -59,7 +81,7 @@ class TestPilotJavaScript:
             result = self.adapter.execute(command, target, logs/f'{name}.log', self.config['runner']['timeouts']['build'])
             if result['exit_code'] != 0:
                 raise JavaScriptError(f'Building testpilot2 failed: {name}; see {result["log"]}')
-        marker = dict(commit=commit, source_dirty=bool(dirty), changes=['skip response choices without text content'], built=now())
+        marker = dict(commit=commit, origin=origin, source_dirty=bool(dirty), built=now())
         write_json(target/'survival-build.json', marker)
         return target, marker
 
@@ -141,7 +163,7 @@ class TestPilotJavaScript:
             files.append(str(target.relative_to(self.exp)))
         prompts = read_json(output/'prompts.json', {})
         calls = [dict(status='ok', source='testpilot2 prompts.json')] * len(prompts.get('prompts', [])) if isinstance(prompts, dict) else []
-        record = dict(tool_commit=build['commit'], tool_changes=build['changes'], api=len(selected), missing=missing,
+        record = dict(tool_commit=build['commit'], tool_origin=repository(build.get('origin', '')), api=len(selected), missing=missing,
                       files=files, calls=calls, report='testpilot-output/report.json', finished=now(),
                       context=fingerprint(context))
         write_json(directory/'generation.json', record)
