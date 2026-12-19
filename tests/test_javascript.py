@@ -95,7 +95,7 @@ def test_classify_judges_a_runtime_title_by_every_matching_test():
     methods = classify(expected, reported)
     # The exact title keeps its own test; two loops with one template share the rest;
     # a loop that reported nothing did not run.
-    assert [(m['state'], m.get('instances')) for m in methods] == [('pass', None), ('pass', 3), ('pass', 3), ('fail', None)]
+    assert [(m['state'], m.get('instances')) for m in methods] == [('pass', None), ('pass', 3), ('pass', 3), ('fail', 0)]
     assert methods[1]['lines'] == [['src/a.js', 16]]
     reported = run(**{'a.js::A > adds zero': 'pass', 'a.js::A > adds 1': 'pass', 'a.js::A > adds 2': 'error'})
     methods = classify(expected, reported)
@@ -198,6 +198,9 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     assert (last['dev_alive'], last['ouedraogo_alive']) == ('1', '1')
     frozen = json.loads((exp/'results/frozen-denominators.json').read_text())
     assert [r['id'] for r in frozen['dev']] == ['mean.test.js::mean > averages', 'mean.test.js::mean > rejects empty input']
+    titles = json.loads((exp/'results/runtime-titles.json').read_text())['groups']
+    assert (titles['dev']['by_run'], titles['dev']['by_parse'], titles['dev']['differing_files']) == (2, 2, [])
+    assert (titles['ouedraogo']['pattern_tests'], titles['ouedraogo']['pattern_instances_at_0']) == (0, 0)
     # The title is counted from the source with its escape decoded, as Mocha reports it.
     assert [r['title'] for r in frozen['ouedraogo']] == ["sum > doesn't drop items"]
     changed = (exp/'results/changed-lines.csv').read_text().splitlines()
@@ -358,7 +361,7 @@ def test_parsed_tests_match_what_mocha_reports(tmp_path):
     # A substitution matches a line break, and never reaches across suites:
     # the empty top-level loop did not run although `case suite > ok 1` did.
     assert [(m['id'], m['state'], m.get('instances')) for m in classify(expected, run)] == [
-        ('a.test.js::case ${n}', 'fail', None), ('a.test.js::case suite > ok ${n}', 'pass', 1),
+        ('a.test.js::case ${n}', 'fail', 0), ('a.test.js::case suite > ok ${n}', 'pass', 1),
         ('a.test.js::A > literal', 'pass', None), ('a.test.js::A > multi ${n}', 'fail', 2),
         ('a.test.js::A > adds ${n}', 'fail', 2)]
 
@@ -672,6 +675,52 @@ def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeyp
     # A failing developer test stays; the file that did not load is counted by parsing.
     assert [r['id'] for r in reported] == ['ok.test.js::runs', 'broken.test.js::suite > one']
     assert read_json(tmp_path/'results/dev-at-t.json')['counted_by_parse'] == {'broken.test.js': 1}
+    assert read_json(tmp_path/'results/dev-at-t.json')['run_and_parse'] == {
+        'broken.test.js': dict(run=0, parse=1), 'ok.test.js': dict(run=1, parse=1)}
+
+
+@pytest.mark.parametrize('rule', ['scope-targeted', 'project'])
+def test_runtime_titles_record_compares_run_and_parsing(tmp_path, rule):
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages import runtime_titles
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                 dev={'denominator': rule},
+                                 generators=[{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]))
+    write_json(tmp_path/'population/scope.json', {'classes': [{'file': 'src/mode.js'}, {'file': 'src/mean.js'}, {'file': 'src/empty.js'}]})
+    write_json(tmp_path/'results/frozen-denominators.json', {
+        'dev': [dict(id=f'mode.test.js::mode > {n} > one', file='mode.test.js', title='x') for n in ('mode', 'modeFast')]
+               + [dict(id='mean.test.js::mean', file='mean.test.js', title='mean')]
+               + ([dict(id=f'other.test.js::t{i}', file='other.test.js', title=f't{i}') for i in range(4)] if rule == 'project' else []),
+        'o': [dict(id='a.js::adds ${n}', file='a.js', title='adds ${n}', titles=['adds ${n}'], patterns=[r'adds [\s\S]*']),
+              dict(id='a.js::none ${k}', file='a.js', title='none ${k}', titles=['none ${k}'], patterns=[r'none [\s\S]*']),
+              dict(id='a.js::old ${j}', file='a.js', title='old ${j}', titles=['old ${j}'], patterns=[r'old [\s\S]*']),
+              dict(id='a.js::plain', file='a.js', title='plain')]})
+    # `empty.test.js` holds one loop that ran nothing: no unit of the group comes from it, but it is the group's file.
+    write_json(tmp_path/'results/dev-at-t.json', dict(run_and_parse={
+        'mode.test.js': dict(run=2, parse=1), 'mean.test.js': dict(run=1, parse=1), 'empty.test.js': dict(run=0, parse=1),
+        'other.test.js': dict(run=4, parse=3)}))
+    # `old ${j}` is a record written before an unmatched pattern recorded `instances: 0`.
+    write_json(tmp_path/'results/raw/0-o.json', dict(methods=[dict(id='a.js::adds ${n}', state='pass', instances=3),
+                                                             dict(id='a.js::none ${k}', state='fail', instances=0),
+                                                             dict(id='a.js::old ${j}', state='fail'),
+                                                             dict(id='a.js::plain', state='pass')]))
+    write_json(tmp_path/'results/raw/0-dev.json', dict(methods=[]))
+    groups = runtime_titles.record(tmp_path, config)
+    if rule == 'scope-targeted':
+        # Only the files whose stem is a scope module; the empty loop's file counts by parsing.
+        assert (groups['dev']['by_run'], groups['dev']['by_parse']) == (3, 3)
+        assert groups['dev']['differing_files'] == [dict(file='empty.test.js', run=0, parse=1),
+                                                    dict(file='mode.test.js', run=2, parse=1)]
+    else:
+        assert (groups['dev']['by_run'], groups['dev']['by_parse']) == (7, 6)
+    assert (groups['o']['pattern_tests'], groups['o']['pattern_instances_at_0']) == (3, 3)
+    assert [u['instances'] for u in groups['o']['pattern_units']] == [3, 0, 0]
+    assert groups['o'].get('by_run') is None
+    table = (tmp_path/'results/runtime-titles.md').read_text()
+    if rule == 'scope-targeted':
+        assert ('| dev | 3 | 3 | 3 | empty.test.js (0 by run, 1 by parsing), mode.test.js (2 by run, 1 by parsing) | 0 | 0 |'
+                in table)
+    assert '| o | 4 | — | — | — | 3 | 3 |' in table
 
 
 @pytest.mark.javascript_integration
