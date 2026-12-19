@@ -826,3 +826,79 @@ def test_tree_sitter_parsing_from_many_threads():
     with ThreadPoolExecutor(16) as pool:
         counts = list(pool.map(lambda _: len(jsast.tests(text)), range(64)))
     assert counts == [2000]*64
+
+
+def _tool_checkout(path, chatmodel):
+    (path/'src').mkdir(parents=True)
+    (path/'src/chatmodel.ts').write_text(chatmodel)
+    (path/'benchmark').mkdir()
+    (path/'benchmark/run.js').write_text('')  # stands in for the compiled entry point
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(path)], check=True)
+    subprocess.run(['git', '-C', str(path), 'remote', 'add', 'origin', 'https://user:s3cret@github.com/Hamjoon/testpilot2'], check=True)
+    subprocess.run(['git', '-C', str(path), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(path), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'tool'], check=True)
+    return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
+
+
+def test_testpilot_tool_is_built_unchanged_from_the_runtime_branch(tmp_path, monkeypatch):
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    from test_survival.js.generators.testpilot import TestPilotJavaScript
+    upstream = tmp_path/'upstream'
+    _tool_checkout(upstream, 'const content = choice.message.content;\ncompletions.add(content);\n')
+    fork = tmp_path/'fork'
+    handled = 'const content = choice.message.content;\nif (content === null) { completions.add(""); }\n'
+    commit = _tool_checkout(fork, handled)
+    monkeypatch.setattr(JavaScriptAdapter, 'execute', lambda self, command, cwd, log, timeout: {'exit_code': 0, 'log': str(log)})
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(upstream)}]))
+    # A build left by an earlier test-survival (patched in place, "changes" set) is not reused.
+    target = tmp_path/'exp/work/js/testpilot/t/tool'
+    (target/'benchmark').mkdir(parents=True)
+    (target/'benchmark/run.js').write_text('')
+    old = {'commit': subprocess.check_output(['git', '-C', str(upstream), 'rev-parse', 'HEAD'], text=True).strip(),
+           'source_dirty': False, 'changes': ['skip response choices without text content']}
+    (target/'survival-build.json').write_text(json.dumps(old))
+    with pytest.raises(JavaScriptError, match='tool/testpilot2-runtime'):
+        TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    config['generators'][0]['tool_path'] = str(fork)
+    (target/'survival-build.json').write_text(json.dumps(dict(old, commit=commit)))
+    tool, marker = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    assert (tool/'src/chatmodel.ts').read_text() == handled
+    assert marker['commit'] == commit and marker['origin'] == 'https://github.com/Hamjoon/testpilot2'
+    assert not marker['source_dirty'] and 'changes' not in marker
+    assert 's3cret' not in (tool/'survival-build.json').read_text()
+    # The same clean checkout reuses its own build.
+    again, cached = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    assert cached == marker
+
+
+def test_testpilot_origin_is_recorded_without_credentials():
+    from test_survival.js.generators.testpilot import repository
+    assert repository('https://user:s3cret@github.com/Hamjoon/testpilot2.git?x=1#f') == 'https://github.com/Hamjoon/testpilot2.git'
+    assert repository('git@github.com:Hamjoon/testpilot2.git') == 'git@github.com:Hamjoon/testpilot2.git'
+    assert repository('/opt/tools/testpilot2') == '/opt/tools/testpilot2'
+
+
+def test_testpilot_tool_refuses_a_checkout_git_cannot_read(tmp_path, monkeypatch):
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    from test_survival.js.generators.testpilot import TestPilotJavaScript
+    handled = 'const content = choice.message.content;\nif (content === null) { completions.add(""); }\n'
+    monkeypatch.setattr(JavaScriptAdapter, 'execute', lambda self, command, cwd, log, timeout: {'exit_code': 0, 'log': str(log)})
+    export = tmp_path/'export'  # the tool's files without .git
+    (export/'src').mkdir(parents=True)
+    (export/'src/chatmodel.ts').write_text(handled)
+    broken = tmp_path/'broken'  # HEAD resolves, but git status fails on the unreadable index
+    _tool_checkout(broken, handled)
+    (broken/'.git/index').write_bytes(b'not an index')
+    for source, what in ((export, 'rev-parse HEAD'), (broken, 'status')):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+            {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(source)}]))
+        with pytest.raises(JavaScriptError, match=f'git {what}'):
+            TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    # A checkout without an origin remote still builds, with an empty origin.
+    local = tmp_path/'local'
+    _tool_checkout(local, handled)
+    subprocess.run(['git', '-C', str(local), 'remote', 'remove', 'origin'], check=True)
+    config['generators'][0]['tool_path'] = str(local)
+    _, marker = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    assert marker['origin'] == '' and marker['commit']
