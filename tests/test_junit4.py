@@ -752,8 +752,9 @@ public class Production {
             assert result['methods'][0]['state']=='pass'
             rows=read_csv(tmp_path/f'results/dev-method-coverage-t/fixture.Shared#{name}-lines.csv')
             expected[name]={(r['file'],int(r['line'])) for r in rows if r['covered']=='yes'}
-    baseline=[dict(t,stable='yes') for t in members]
-    baseline += [dict({'class':'fixture.Shared'},method='overloaded',kind='parameterized',stable='no') for _ in range(2)]
+    baseline=[dict(t,run1='pass') for t in members]
+    # Audited overloads stay in the baseline as rows the build did not run under one identity.
+    baseline += [dict({'class':'fixture.Shared'},method='overloaded',kind='parameterized',run1='absent') for _ in range(2)]
     adapter.setup_runner=lambda:None  # Fixture JUnit/JaCoCo libraries are already provisioned.
     measured=candidate_coverage(tmp_path,config,adapter,baseline)
     assert len(measured['runs'])==1
