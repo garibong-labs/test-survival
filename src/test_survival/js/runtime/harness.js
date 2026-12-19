@@ -134,6 +134,11 @@ async function runMocha() {
     } catch (error) {
       emit({ event: 'load-error', file: relative(file), message: message(error) });
       prune(suite, file);
+      // An error thrown inside a describe callback leaves that suite on the
+      // interface's stack, so every later file would declare its tests inside
+      // the pruned suite and they would never run. Bind a fresh interface.
+      suite.removeAllListeners('pre-require');
+      mocha.ui(mocha.options.ui);
     }
     registering = null;
     suite.emit('post-require', global, file, mocha);

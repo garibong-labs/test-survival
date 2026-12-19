@@ -476,6 +476,32 @@ def test_mocha_harness_hook_failures_and_es_modules(tmp_path):
 
 
 @pytest.mark.javascript_integration
+def test_mocha_harness_runs_files_after_a_suite_that_fails_to_load(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    runtime = JavaScriptAdapter(tmp_path/'exp', config).runtime()
+    tests = tmp_path/'tests'
+    tests.mkdir()
+    (tests/'a.test.js').write_text("describe('a', () => { it('ok', () => {}); });\n")
+    (tests/'b.test.js').write_text("describe('b', () => { it('never', () => {}); const f = undefined; f(); });\n")
+    (tests/'c.test.js').write_text("const assert = require('assert');\n"
+                                   "describe('c', () => { it('ok', () => {}); it('bad', () => assert.strictEqual(1, 2)); });\n"
+                                   "it('top', () => {});\n")
+    out = tmp_path/'out.jsonl'
+    spec = dict(root=str(tests), production=[], runner='mocha', base=str(tests), out=str(out), timeout_ms=5000, coverage=False,
+                files=[str(tests/f) for f in ('a.test.js', 'b.test.js', 'c.test.js')], mocha=str(runtime/'node_modules/mocha'))
+    (tmp_path/'spec.json').write_text(json.dumps(spec))
+    subprocess.run(['node', str(runtime/'harness.js'), str(tmp_path/'spec.json')], check=True, timeout=60)
+    events = [json.loads(line) for line in out.read_text().splitlines()]
+    units = {e['id']: e['state'] for e in events if e['event'] == 'unit'}
+    assert units == {'a.test.js::a > ok': 'pass', 'c.test.js::c > ok': 'pass', 'c.test.js::c > bad': 'fail', 'c.test.js::top': 'pass'}
+    assert [e['file'] for e in events if e['event'] == 'load-error'] == ['b.test.js']
+    assert events[-1]['event'] == 'done'
+
+
+@pytest.mark.javascript_integration
 def test_shrinking_scope_on_resume_matches_a_clean_run(tmp_path, monkeypatch):
     if not shutil.which('node') or not shutil.which('npm'):
         pytest.skip('Node.js and npm are required')
