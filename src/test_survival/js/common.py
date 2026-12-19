@@ -74,13 +74,14 @@ def rewrite_imports(text, rewrites):
 def classify(expected, run):
     """Verdicts for the expected units of one group run.
 
-    A reported test is bound to the counted test declared on the same line of
-    the same file (the harness reports where each test was declared) when its
+    A reported test is bound to the counted test declared at the same line and
+    column of the same file (the harness reports where each test was declared;
+    `declared_at` refreshes the counted positions from the source that ran) when its
     title path fits that declaration: a literal title equal, a template title
     (`patterns`, one regular expression per title, so a substitution never
     reaches across suites) matching. So a loop's tests go to the loop's
     declaration and a literal test with the same title to its own, whichever
-    the run reported first. A test without a declaration line (a record from
+    the run reported first, also on one line. A test without a declaration position (a record from
     before lines were reported, or a test declared by a helper in another
     file) and an expected unit without one (developer units, named from the
     runs) are matched by id, and then by the patterns.
@@ -106,9 +107,9 @@ def classify(expected, run):
     declared = {}
     for row in expected:
         if row.get('line'):
-            declared.setdefault((row['file'], row['line']), []).append(row)
+            declared.setdefault((row['file'], row['line'], row.get('column')), []).append(row)
     for unit_id, unit in run['units'].items():
-        rows = [r for r in declared.get((unit.get('file'), unit.get('line')), []) if fits(r, unit)]
+        rows = [r for r in declared.get((unit.get('file'), unit.get('line'), unit.get('column')), []) if fits(r, unit)]
         if rows:
             bound[next((r for r in rows if r['id'] == unit_id), rows[0])['id']].append(unit)
             taken.add(unit_id)
@@ -207,8 +208,34 @@ def run_group(adapter, index, group, rows, label, *, coverage=True, production=N
         paths = [placed[f] for f in files]
     if production is None:
         production = adapter.production_files(adapter.root(index))
+    expected = declared_at(rows, dict(zip(files, paths)), runner)
     run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage)
-    return classify(rows, run), run
+    return classify(expected, run), run
+
+
+def declared_at(rows, paths, runner):
+    """Rows with the declaration positions of the source files that run.
+
+    A counted position comes from the source when the population was frozen;
+    the file that runs can differ (an edited file is measured again). Each
+    counted test takes the position its id has in the current source, or none
+    when the id is no longer there (it is then matched by id and pattern).
+    Developer rows named from runs carry no position and are left as they are.
+    """
+    from .stages.population import units
+    current = {}
+    for file in {r['file'] for r in rows if r.get('line')}:
+        path = paths.get(file)
+        text = Path(path).read_text(errors='replace') if path is not None and Path(path).is_file() else ''
+        current[file] = {u['id']: (u['line'], u['column']) for u in units(file, text, runner)}
+    refreshed = []
+    for row in rows:
+        if row.get('line'):
+            row = {k: v for k, v in row.items() if k not in ('line', 'column')}
+            if row['id'] in current[row['file']]:
+                row['line'], row['column'] = current[row['file']][row['id']]
+        refreshed.append(row)
+    return refreshed
 
 
 def frozen_rows(exp, config):

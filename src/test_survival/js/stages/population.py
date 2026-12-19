@@ -24,8 +24,8 @@ def round_files(exp, group, directory):
 def units(file, text, runner='mocha'):
     """The tests a run of the file can report, with the ids the harness gives them.
 
-    `line` is the line of the test's declaration, which the harness reports
-    with every test it runs. A test whose title path has a template substitution also gets `titles`
+    `line` and `column` are the position of the test's declaration, which the
+    harness reports with every test it runs. A test whose title path has a template substitution also gets `titles`
     (the path) and `patterns` (per title, the regular expression a reported
     title at that depth must match, or null for a literal title). Survive
     judges it by every reported test of the file whose title path matches.
@@ -36,7 +36,7 @@ def units(file, text, runner='mocha'):
         base = file+'::'+' > '.join(titles)
         seen[base] = seen.get(base, 0)+1
         row = dict(id=base if seen[base] == 1 else f'{base} #{seen[base]}', file=file, title=' > '.join(titles),
-                   line=entry['line'])
+                   line=entry['line'], column=entry['column'])
         if any(entry['patterns']):
             row.update(titles=titles, patterns=entry['patterns'])
         rows.append(row)
@@ -110,7 +110,7 @@ def freeze(exp, config):
             kept.extend(r for r in counted['kept'] if r['id'] not in known)
             f = counted['funnel']
             lines.append(f'| {name} | {entry["directory"]} | {f["files"]} | {f["files_with_tests"]} | {f["tests"]} |')
-        frozen[name] = [dict(id=r['id'], file=r['file'], title=r['title'], **{k: r[k] for k in ('line', 'titles', 'patterns') if r.get(k)})
+        frozen[name] = [dict(id=r['id'], file=r['file'], title=r['title'], **{k: r[k] for k in ('line', 'column', 'titles', 'patterns') if r.get(k)})
                         for r in kept]
         rows.extend(dict(group=name, file=r['file'], title=r['title'], round=r['round']) for r in kept)
     write_json(exp/'results/frozen-denominators.json', frozen)

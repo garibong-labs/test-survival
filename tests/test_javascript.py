@@ -675,30 +675,60 @@ def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeyp
 
 
 @pytest.mark.javascript_integration
+@pytest.mark.parametrize('same_line', [False, True])
 @pytest.mark.parametrize('loop_first', [True, False])
-def test_a_loop_and_a_literal_with_one_title_keep_their_own_verdicts(tmp_path, loop_first):
+def test_a_loop_and_a_literal_with_one_title_keep_their_own_verdicts(tmp_path, loop_first, same_line):
     if not shutil.which('node') or not shutil.which('npm'):
         pytest.skip('Node.js and npm are required')
     from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.common import declared_at
     from test_survival.js.stages.population import units
-    loop = "  for (const n of [1, 2]) { it(`case ${n}`, () => { require('../src/m.js').f(); throw new Error('loop'); }); }\n"
-    literal = "  it('case 1', () => {});\n"
-    text = "describe('A', () => {\n" + (loop + literal if loop_first else literal + loop) + "});\n"
+    loop = "for (const n of [1, 2]) { it(`case ${n}`, () => { require('../src/m.js').f(); throw new Error('loop'); }); }"
+    literal = "it('case 1', () => {});"
+    parts = [loop, literal] if loop_first else [literal, loop]
+    text = "describe('A', () => {\n" + ('  ' + ' '.join(parts) + '\n' if same_line else ''.join(f'  {p}\n' for p in parts)) + "});\n"
+    # A folder name with a space and parentheses: declaration positions are still read.
+    root = tmp_path/'space (probe)'
+    config = validate(javascript(project={'repo': str(root), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(root/'exp', config)
+    base = adapter.root(1)
+    (base/'src').mkdir(parents=True)
+    (base/'src/m.js').write_text('exports.f = function () {\n  return 1;\n};\n')
+    (base/'t').mkdir()
+    (base/'t/a.test.js').write_text(text)
+    run = adapter.run_tests(1, f'collide-{loop_first}-{same_line}', 'mocha', base, [base/'t/a.test.js'], ['src/m.js'], coverage=True)
+    # The harness numbers the duplicate title in run order; the declaration position tells them apart.
+    assert {i: u['state'] for i, u in run['units'].items()} == (
+        {'t/a.test.js::A > case 1': 'fail', 't/a.test.js::A > case 2': 'fail', 't/a.test.js::A > case 1 #2': 'pass'}
+        if loop_first else
+        {'t/a.test.js::A > case 1': 'pass', 't/a.test.js::A > case 1 #2': 'fail', 't/a.test.js::A > case 2': 'fail'})
+    assert all(u['line'] and u['column'] for u in run['units'].values())
+    rows = declared_at(units('t/a.test.js', text), {'t/a.test.js': base/'t/a.test.js'}, 'mocha')
+    methods = {m['id']: m for m in classify(rows, run)}
+    assert (methods['t/a.test.js::A > case ${n}']['state'], methods['t/a.test.js::A > case ${n}']['instances']) == ('fail', 2)
+    assert methods['t/a.test.js::A > case 1']['state'] == 'pass' and 'instances' not in methods['t/a.test.js::A > case 1']
+    # Lines follow the verdicts: only the loop's tests ran the production function.
+    assert methods['t/a.test.js::A > case ${n}']['lines'] and not methods['t/a.test.js::A > case 1']['lines']
+
+
+@pytest.mark.javascript_integration
+def test_a_declaration_that_moved_since_counting_keeps_its_verdict_and_lines(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.common import declared_at
+    from test_survival.js.stages.population import units
+    text = "describe('A', () => {\n  it('works', () => { require('../src/m.js').f(); });\n});\n"
+    counted = units('t/a.test.js', text)
     config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
     adapter = JavaScriptAdapter(tmp_path/'exp', config)
     base = adapter.root(1)
     (base/'src').mkdir(parents=True)
     (base/'src/m.js').write_text('exports.f = function () {\n  return 1;\n};\n')
     (base/'t').mkdir()
-    (base/'t/a.test.js').write_text(text)
-    run = adapter.run_tests(1, f'collide-{loop_first}', 'mocha', base, [base/'t/a.test.js'], ['src/m.js'], coverage=True)
-    # The harness numbers the duplicate title in run order; the declaration line tells them apart.
-    assert {i: u['state'] for i, u in run['units'].items()} == (
-        {'t/a.test.js::A > case 1': 'fail', 't/a.test.js::A > case 2': 'fail', 't/a.test.js::A > case 1 #2': 'pass'}
-        if loop_first else
-        {'t/a.test.js::A > case 1': 'pass', 't/a.test.js::A > case 1 #2': 'fail', 't/a.test.js::A > case 2': 'fail'})
-    methods = {m['id']: m for m in classify(units('t/a.test.js', text), run)}
-    assert (methods['t/a.test.js::A > case ${n}']['state'], methods['t/a.test.js::A > case ${n}']['instances']) == ('fail', 2)
-    assert methods['t/a.test.js::A > case 1']['state'] == 'pass' and 'instances' not in methods['t/a.test.js::A > case 1']
-    # Lines follow the verdicts: only the loop's tests ran the production function.
-    assert methods['t/a.test.js::A > case ${n}']['lines'] and not methods['t/a.test.js::A > case 1']['lines']
+    # The file changed after counting: the declaration is one line lower now.
+    (base/'t/a.test.js').write_text('// note\n' + text)
+    run = adapter.run_tests(1, 'moved', 'mocha', base, [base/'t/a.test.js'], ['src/m.js'], coverage=True)
+    assert counted[0]['line'] == 2 and run['units']['t/a.test.js::A > works']['line'] == 3
+    [method] = classify(declared_at(counted, {'t/a.test.js': base/'t/a.test.js'}, 'mocha'), run)
+    assert method['state'] == 'pass' and method['lines']

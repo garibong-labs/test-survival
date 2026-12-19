@@ -202,12 +202,20 @@ def _call(data, node):
     return None, None
 
 
-def _call_line(node):
-    """1-based line a JavaScript stack frame gives for this call: its callee's name (`it`, or `test` of `t.test`)."""
+def _call_position(data, node):
+    """(line, column) a JavaScript stack frame gives for this call, both 1-based.
+
+    V8 points at the callee's name (`it`, or `test` of `t.test`) and counts
+    columns in UTF-16 code units; tree-sitter counts bytes, so the column is
+    converted.
+    """
     function = node.child_by_field_name('function')
     if function is not None and function.type == 'member_expression':
         function = function.child_by_field_name('property') or function
-    return (function or node).start_point[0]+1
+    target = function or node
+    start = data.rfind(b'\n', 0, target.start_byte)+1
+    prefix = data[start:target.start_byte].decode(errors='replace')
+    return target.start_point[0]+1, len(prefix.encode('utf-16-le'))//2+1
 
 
 def _arguments(node):
@@ -249,9 +257,9 @@ def _title(data, node):
 def test_paths(text, runner='mocha'):
     """Every test a run of the file can report, outermost title first, in source order.
 
-    Each entry is {'titles': [...], 'patterns': [...], 'line': n}, one pattern
-    (or None) per title as `_title` gives it, and the line the harness reports
-    for the test's declaration.
+    Each entry is {'titles': [...], 'patterns': [...], 'line': n, 'column': m},
+    one pattern (or None) per title as `_title` gives it, and the position the
+    harness reports for the test's declaration.
 
     mocha: an `it`, `test` or `specify` call inside `describe`, `context` or
     `suite` calls. A test without a function is pending and a `.skip` test,
@@ -291,7 +299,8 @@ def test_paths(text, runner='mocha'):
                 path.insert(0, _title(data, parent))
             parent = parent.parent
         if not skipped:
-            found.append(dict(titles=[t for t, _ in path], patterns=[p for _, p in path], line=_call_line(node)))
+            line, column = _call_position(data, node)
+            found.append(dict(titles=[t for t, _ in path], patterns=[p for _, p in path], line=line, column=column))
     return found
 
 
