@@ -130,18 +130,20 @@ def test_generation_stops_before_the_tool_runs(tmp_path, monkeypatch, checkout):
 
 def test_configured_credentials_are_refused_and_never_echoed(tmp_path, checkout):
     base = {'name': 's', 'project': {'repo': '/p'}, 'anchor': 'v1'}
-    secret = 'https://user:dummy-secret@github.com/example/tool-fork'
-    with pytest.raises(ConfigError) as error:
-        validate({**base, 'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'author-tool', 'tool_path': '/k',
-                                          'tool_repo': secret}]})
-    assert 'dummy-secret' not in str(error.value)
-    # A mapping that bypassed validation is still scrubbed, on success and on mismatch.
     head = git(checkout, 'rev-parse', 'HEAD')
-    verify(tmp_path/'exp', {'generators': [group(checkout, tool_repo=secret, tool_commit=head)]})
-    assert 'dummy-secret' not in (tmp_path/'exp/results/tool-sources.json').read_text()
-    with pytest.raises(ToolSourceError) as error:
-        check(group(checkout, tool_repo=secret.replace('tool-fork', 'other'), tool_commit=head))
-    assert 'dummy-secret' not in str(error.value)
+    for secret in ('https://user:dummy-secret@github.com/example/tool-fork',
+                   ' https://user:dummy-secret@github.com/example/tool-fork',  # a quoted YAML value with padding
+                   'HTTPS://dummy-secret@github.com/example/tool-fork\n'):
+        with pytest.raises(ConfigError) as error:
+            validate({**base, 'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'author-tool', 'tool_path': '/k',
+                                              'tool_repo': secret}]})
+        assert 'dummy-secret' not in str(error.value)
+        # A mapping that bypassed validation is still scrubbed, on success and on mismatch.
+        verify(tmp_path/'exp', {'generators': [group(checkout, tool_repo=secret, tool_commit=head)]})
+        assert 'dummy-secret' not in (tmp_path/'exp/results/tool-sources.json').read_text()
+        with pytest.raises(ToolSourceError) as error:
+            check(group(checkout, tool_repo=secret.replace('tool-fork', 'other'), tool_commit=head))
+        assert 'dummy-secret' not in str(error.value)
 
 
 def test_remotes_are_read_by_name(tmp_path, checkout):

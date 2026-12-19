@@ -498,7 +498,7 @@ def validate(data):
         for key in TOOL_SOURCE_KEYS:
             if g[key] is not None and g['impl'] != 'author-tool':
                 raise ConfigError(prefix + key + ': only for author-tool')
-        if g['tool_repo'] is not None and re.match(r'(?i)https?://[^/]*@', g['tool_repo']):
+        if g['tool_repo'] is not None and re.match(r'(?i)\s*(https?://[^/]*@|[a-z][a-z0-9+.-]*://[^/@]*:[^/@]*@)', g['tool_repo']):
             raise ConfigError(prefix + 'tool_repo: must not contain user information such as a token; give the address without it')
         if g['tool_commit'] is not None and not re.fullmatch(r'[0-9a-fA-F]{7,40}', g['tool_commit']):
             raise ConfigError(prefix + 'tool_commit: expected a commit hash of 7 to 40 hexadecimal digits')

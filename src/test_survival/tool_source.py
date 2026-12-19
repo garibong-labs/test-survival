@@ -42,7 +42,7 @@ def normalize(address):
 
 def without_credentials(address):
     """An https address can carry a token as user information; it is never recorded or shown."""
-    return re.sub(r'^([A-Za-z][A-Za-z0-9+.-]*://)[^@/]+@', r'\1', address)
+    return re.sub(r'^([A-Za-z][A-Za-z0-9+.-]*://)[^@/]+@', r'\1', address.strip())
 
 
 def _git(path, *args):
