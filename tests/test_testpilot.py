@@ -55,7 +55,8 @@ def test_config_and_existing_stage_hashes():
     with pytest.raises(ConfigError, match='not implemented'):
         validate(dict(name='x', project={'repo':'/p'}, anchor='t',
                       generators=[dict(name='tp', method='testpilot', impl='author-tool')]))
-    # Prepare through control keep the values of b1174d6. Survive, cover and report
+    # Prepare through screen keep the values of b1174d6 (the removed control stage
+    # hashed like screen for these configurations). Survive, cover and report
     # carry the survival rule, so the all-stage values of b1174d6 no longer occur.
     for group, expected, cumulative in [
         (dict(name='o', method='ouedraogo', impl='native'), '6361869c0355db2be9d5365a9535dd636048a3423e60722dbba29b3b0a068cef',
@@ -64,7 +65,7 @@ def test_config_and_existing_stage_hashes():
          'cd00bb78d8a8af83fc044fd2e5cee908fe4df7aa2e856b13da0a9632c1381fc6'),
     ]:
         c = validate(dict(name='hash', project={'repo':'/p'}, anchor='t', generators=[group]))
-        assert canonical_hash([stage_hash(c, stage) for stage in STAGES[:5]]) == expected
+        assert canonical_hash([*(stage_hash(c, stage) for stage in STAGES[:4]), stage_hash(c, 'screen')]) == expected
         assert canonical_hash([stage_hash(c, stage) for stage in STAGES]) != cumulative
     assert stage_hash(config('/p'), 'generate') != stage_hash(config('/p', screen={'stable_runs': 1}), 'generate')
 

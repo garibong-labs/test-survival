@@ -12,7 +12,6 @@ ORIGINAL_HASHES = {
     'scope': '644ba28297719d17cb21e438806ccea505b834b3b2a0285b927cc1a10aa4d640',
     'generate': 'a0ad3d15b7e31d47348d11449b859883ecb129ee7b3b7ebb808629d7be5a778c',
     'screen': '81152d744fb0b89be839c07923ccaa3e0b4750e1145fc04f104c85bc7d4e7a36',
-    'control': '81152d744fb0b89be839c07923ccaa3e0b4750e1145fc04f104c85bc7d4e7a36',
     'survive': '8b451906bcc6734934b8c5d70fe1742b0f4f43a304542d8a91a6419cef06e546',
     'cover': '04e019cf3b5032c21443663bdae54c18985c0b44f4820d79743dcfc49d511bd1',
     'report': '0a49ef7bedc08205f5aafc78463d75b31f3a850a9cb42bfecad881c6559b76f3',
@@ -23,9 +22,16 @@ EXAMPLE_HASHES = {
     'scope': 'f084348b8bbabf9c2ace514d6e8d1b926fb133d156f0d91f82741fe29bdb92c1',
     'generate': 'fad542efedad766baad8bb3589c8fc44c55182f0eb8a09f00b793e71d34c1c14',
     'screen': '1b75e4db351c9c21b959d01f6523fa9e7eba53292ce0e5534ec56493759fea06',
-    'control': '1b75e4db351c9c21b959d01f6523fa9e7eba53292ce0e5534ec56493759fea06',
-    # The per-commit rule (survival.definition, coverage.groups) changed these
-    # three; the five above are the values pinned under the cumulative rule.
+    # The per-commit rule (survival.definition, coverage.groups) and then the
+    # measurement of t as index 0 of survive (the control stage removed)
+    # changed these three; the four above are the values pinned under the
+    # cumulative rule.
+    'survive': '4d142dd86249d5951db9df121dabf623d6a5830e5276b357811565f3e6842c09',
+    'cover': '77e4db1ac92f74f718480983b7a175ecd6a15d51adc32316072cf91882ee1ac5',
+    'report': '0e95314f0c910455b6a79e317605759ef9273c0dd00ad113b3ea88b8afd6e0d1',
+}
+# What the tool computed while control was a stage of its own (4cc0b43).
+CONTROL_STAGE_HASHES = {
     'survive': '132a71c4d21dafda70252cece7b50c0e9a1f4e8e26e802c99407ca593210d5de',
     'cover': 'cab0167266400fa718bb4414d4e9dc0d1e006c6d85b11da7acdf41f378f2f392',
     'report': '8b5bd830b45a51faeab603aebe3729cd311279a0bdacce354bc997b08b10a9d2',
@@ -84,10 +90,10 @@ def test_hash_boundaries_and_key_order(minimal):
     c = validate(minimal)
     modified = deepcopy(c)
     modified['screen']['stable_runs'] = 4
-    assert [stage_hash(c, s) != stage_hash(modified, s) for s in STAGES] == [False]*3+[True]*5
+    assert [stage_hash(c, s) != stage_hash(modified, s) for s in STAGES] == [False]*3+[True]*4
     modified = deepcopy(c)
     modified['coverage']['at_anchor'] = False
-    assert [stage_hash(c, s) != stage_hash(modified, s) for s in STAGES] == [False]*6+[True]*2
+    assert [stage_hash(c, s) != stage_hash(modified, s) for s in STAGES] == [False]*5+[True]*2
     assert stage_hash(c, 'report') == stage_hash(dict(reversed(list(as_written(c).items()))), 'report')
 
 
@@ -97,7 +103,7 @@ def test_generated_exclusions_are_optional_and_hash_only_screen_onward(minimal):
     assert 'exclude' not in original['screen']
     for exclude in ({}, {'o':['com.example.Test#method', 'generated/o/round1/sources/Test.java']}):
         changed = validate({**minimal, 'screen':{'exclude':exclude}})
-        assert [stage_hash(original, s) != stage_hash(changed, s) for s in STAGES] == [False]*3+[True]*5
+        assert [stage_hash(original, s) != stage_hash(changed, s) for s in STAGES] == [False]*3+[True]*4
 
 
 @pytest.mark.parametrize('exclude', [[], {'missing':['p.Test']}, {'o':'p.Test'}, {'o':None},
@@ -125,13 +131,13 @@ def test_developer_group_cannot_overwrite_shared_unmapped_audit(minimal, name, p
         validate(minimal)
 
 
-@pytest.mark.parametrize('denominator,start', [('project',5),('coverage-scoped',1)])
+@pytest.mark.parametrize('denominator,start', [('project',4),('coverage-scoped',1)])
 def test_environment_settings_invalidate_scope_only_for_coverage_denominators(minimal,denominator,start):
     minimal['dev']={'groups':[{'name':'dev','denominator':denominator}]}
     c=validate(minimal)
     modified=deepcopy(c)
     modified['survival']['environment_errors']['patterns']=['java.net.BindException']
-    assert [stage_hash(c,s)!=stage_hash(modified,s) for s in STAGES]==[False]*start+[True]*(8-start)
+    assert [stage_hash(c,s)!=stage_hash(modified,s) for s in STAGES]==[False]*start+[True]*(7-start)
 
 
 def test_duplicate_yaml_and_secret_not_echoed(tmp_path):
@@ -157,6 +163,21 @@ def test_acceptance_example_stage_hashes_are_pinned():
     assert {stage: stage_hash(config, stage) for stage in STAGES} == EXAMPLE_HASHES
 
 
+def test_measuring_t_in_survive_changes_only_survive_cover_and_report_hashes():
+    """Results of the control stage measured index 0 elsewhere: a completed survive
+    of that tool runs again, while generation and screening are reused."""
+    config = load(Path(__file__).parents[1] / 'examples/jsv-run2/experiment.yaml')
+    assert 'control' not in STAGES
+    assert {stage: stage_hash(config, stage) for stage in CONTROL_STAGE_HASHES}.keys() == CONTROL_STAGE_HASHES.keys()
+    assert all(stage_hash(config, stage) != hashed for stage, hashed in CONTROL_STAGE_HASHES.items())
+
+
+@pytest.mark.parametrize('value', ['stop', 'exclude', None])
+def test_removed_control_failures_setting_names_the_last_supporting_commit(value):
+    with pytest.raises(ConfigError, match='survival.control_failures was removed.*4cc0b43'):
+        validate(dict(name='fixture', anchor='t', project={'repo':'/repo'}, survival={'control_failures':value}))
+
+
 def test_new_optional_defaults_do_not_change_existing_hashes(monkeypatch):
     monkeypatch.setitem(SCHEMA['scope'], 'future_optional', Field(str, 'new-default'))
     config = load(Path(__file__).parents[1] / 'examples/jsv-run2/experiment.yaml')
@@ -168,7 +189,7 @@ def test_new_optional_defaults_do_not_change_existing_hashes(monkeypatch):
 def test_explicit_rank_by_affects_scope_and_later_hashes(rank_by):
     config = load(Path(__file__).parents[1] / 'examples/jsv-run2/experiment.yaml')
     config['scope']['rank_by'] = rank_by
-    assert [stage_hash(config, stage) != EXAMPLE_HASHES[stage] for stage in STAGES] == [False] + [True]*7
+    assert [stage_hash(config, stage) != EXAMPLE_HASHES[stage] for stage in STAGES] == [False] + [True]*6
 
 
 def test_yaml_roundtrip_keeps_omitted_defaults_omitted(minimal):
@@ -193,9 +214,9 @@ def test_explicit_null_keeps_written_value_when_execution_fills_display(minimal)
 def test_original_written_hashes_are_still_pinned_without_accepting_removed_keys():
     raw=yaml.safe_load((Path(__file__).parent/'fixtures/jsv-run2-original.yaml').read_text())
     hashes={stage:stage_hash(raw,stage) for stage in STAGES}
-    assert {stage:hashes[stage] for stage in STAGES[:5]}=={stage:ORIGINAL_HASHES[stage] for stage in STAGES[:5]}
+    assert {stage:hashes[stage] for stage in STAGES[:4]}=={stage:ORIGINAL_HASHES[stage] for stage in STAGES[:4]}
     # Its survive, cover and report results were measured under the cumulative rule.
-    assert all(hashes[stage]!=ORIGINAL_HASHES[stage] for stage in STAGES[5:])
+    assert all(hashes[stage]!=ORIGINAL_HASHES[stage] for stage in STAGES[4:])
     with pytest.raises(ConfigError,match='cumulative-fixed-denominator was removed'):
         validate(raw)
     raw['survival']['definition']='per-commit-fixed-denominator';raw['coverage']['groups']='executed'
@@ -213,7 +234,7 @@ def test_cumulative_rule_values_fail_validation_naming_the_last_supporting_commi
     assert validate(minimal)['coverage']['groups']=='executed'
 
 
-def test_per_commit_rule_keeps_prepare_through_control_hashes():
+def test_per_commit_rule_keeps_prepare_through_screen_hashes():
     """Generated tests and developer baselines of experiments run under the
     cumulative rule stay importable: only survive, cover and report change."""
     path=Path(__file__).parents[1]/'examples/jsv-run2/experiment.yaml'
@@ -221,7 +242,7 @@ def test_per_commit_rule_keeps_prepare_through_control_hashes():
     assert current['survival']['definition']=='per-commit-fixed-denominator' and current['coverage']['groups']=='executed'
     old=deepcopy(current);old['survival']['definition']='cumulative-fixed-denominator';old['coverage']['groups']='alive-entering'
     changed=[stage_hash(old,stage)!=stage_hash(current,stage) for stage in STAGES]
-    assert changed==[False]*5+[True]*3
+    assert changed==[False]*4+[True]*3
     # CUMULATIVE_RULE_HASHES are what b1174d6 computed for the old values.
     assert all(stage_hash(old,stage)!=CUMULATIVE_RULE_HASHES[stage] for stage in CUMULATIVE_RULE_HASHES)
 
@@ -230,11 +251,11 @@ def test_survival_rule_is_part_of_the_stage_identity_when_the_yaml_omits_it(mini
     """The rule is a default: a YAML that names neither key must not let a run
     completed under the cumulative rule pass as current."""
     # Values b1174d6 computed for this configuration.
-    before={**{stage:'d6a0e38d6161292df23ab9d1029770daf2476d8208328310a79d5e3c415bfe49' for stage in STAGES[:7]},
+    before={**{stage:'d6a0e38d6161292df23ab9d1029770daf2476d8208328310a79d5e3c415bfe49' for stage in STAGES[:6]},
             'report':'34c7dc3680bd77490e4d425ffce552f45e56e92ffd333092cd88e791490be089'}
     for hashed in (stage_hash,legacy_stage_hash):
         changed=[hashed(minimal,stage)!=before[stage] for stage in STAGES]
-        assert changed==[False]*5+[True]*3
+        assert changed==[False]*4+[True]*3
 
 
 @pytest.mark.parametrize('root',[None,[],3,'text'])

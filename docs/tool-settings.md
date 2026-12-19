@@ -147,11 +147,11 @@ Compose) is ignored.
 - Unset, empty or `default`: no option is added and rows keep the key they have
   always had. Any other value than `first` is rejected.
 - Changing the value of a started experiment measures it again from the anchor:
-  the rows of the other profile are neither resumed nor mixed in, and the control
-  stage runs again before survive. Generation, screening and builds are not
-  measured by these JVMs and are kept. `survival run --stage survive` (or
-  `cover`, `report`) refuses to build on control or survive rows of the other
-  profile: run `--stage control` first, or a full `survival run`. Rows of the
+  the rows of the other profile, including the anchor rows, are neither resumed
+  nor mixed in. Generation, screening and builds are not measured by these JVMs
+  and are kept. `survival run --stage cover` (or `report`) refuses to build on
+  survive rows of the other profile: run `--stage survive` first, or a full
+  `survival run`. Rows of the
   selected profile whose coverage could not be collected are accepted, and
   cover reports them as unavailable.
 - A policy experiment must run under its baseline's profile. Another value is
@@ -212,12 +212,12 @@ code; changed dispatch rules apply when survival starts in a new process.
 ## Baseline execution and screening runs
 
 `survival.execution` accepts `legacy` (default) or `batch`. Batch uses the policy
-worker for control and survival, and records per-test line coverage in the same pass.
+worker for survival (the anchor included), and records per-test line coverage in the same pass.
 The `cover` stage aggregates existing lines without Java test execution. Batch
 ignores `survival.flaky_rerun` and `survival.environment_errors` for measurement;
 these settings continue to apply to legacy measurement and their existing
 preparation/selection consumers. An omitted execution setting retains legacy
-fingerprints. Changing the mode invalidates control and later stages.
+fingerprints. Changing the mode invalidates survive and later stages.
 
 For batch execution, set `coverage.universe` to `scope` (default) or
 `production`. Scope measures executable lines in the source files selected at
@@ -233,7 +233,7 @@ coverage:
   universe: production
 ```
 
-Switching to production changes the control, survive, cover and report hashes.
+Switching to production changes the survive, cover and report hashes.
 Completed prepare, scope, generate and screen stages can be reused. Omitting
 the setting or explicitly selecting `scope` preserves the historical hashes.
 Policy runs inherit the baseline's universe. To use production coverage for

@@ -136,8 +136,9 @@ def test_commit_progress_waits_for_all_groups_and_handles_failed_builds(tmp_path
             write_csv(path, [], ['file', 'line', 'covered'])
             os.utime(path, (AT.timestamp(), AT.timestamp()))
     text = describe(tmp_path, stage, config, at=AT)
-    assert f'2/3 {unit}' in text
-    assert 'estimated finish 2026-01-01T00:03:20+00:00' in text
+    # Survive also measures index 0, the anchor t, which has no record here.
+    assert (f'2/4 {unit}' if stage == 'survive' else f'2/3 {unit}') in text
+    assert f'estimated finish 2026-01-01T00:0{5 if stage == "survive" else 3}:{"00" if stage == "survive" else "20"}+00:00' in text
 
 
 def test_status_and_log_share_progress_and_completed_elapsed_is_frozen(tmp_path, config, capsys):
@@ -174,7 +175,9 @@ def test_invalidated_records_do_not_count_as_done(tmp_path, config, stage, chang
         record(tmp_path/f'results/{folder}/{i}-dev.json', dict(status='evaluated', sha=str(i),
                input_sha256=adapter.run_fingerprint(methods), runner_sha256=adapter.provenance()), age=-100)
         write_csv(tmp_path/f'results/coverage/{i}-dev-lines.csv', [], ['file', 'line', 'covered'])
-    assert '2/2' in describe(tmp_path, stage, config, at=AT)
+    # Survive also measures index 0, the anchor t, which has no record here.
+    total = 3 if stage == 'survive' else 2
+    assert f'2/{total}' in describe(tmp_path, stage, config, at=AT)
     if change == 'survival':
         config['survival']['flaky_rerun'] += 1
     elif change == 'source':
@@ -192,14 +195,14 @@ def test_invalidated_records_do_not_count_as_done(tmp_path, config, stage, chang
     else:
         for i in (1, 2):
             write_json(tmp_path/f'results/builds/{i}.json', {'build': 'ok', 'sha': 'new'+str(i)})
-    assert '0/2' in describe(tmp_path, stage, config, at=AT)
+    assert f'0/{total}' in describe(tmp_path, stage, config, at=AT)
     # Only the first result is refreshed. The stale second result must not
     # make the estimate jump to "now" after this first completion.
     record(tmp_path/f'results/{folder}/1-dev.json', dict(status='evaluated', sha='new1' if change == 'commit' else '1',
            input_sha256=adapter.run_fingerprint(methods), runner_sha256=adapter.provenance()))
     text = describe(tmp_path, stage, config, at=AT)
-    assert '1/2' in text
-    assert 'estimated finish 2026-01-01T00:03:20+00:00' in text
+    assert f'1/{total}' in text
+    assert f'estimated finish 2026-01-01T00:0{5 if stage == "survive" else 3}:{"00" if stage == "survive" else "20"}+00:00' in text
 
 
 def test_coverage_progress_validates_every_frozen_method(tmp_path, config):
@@ -441,13 +444,15 @@ def test_raw_progress_rechecks_only_changed_records_and_current_coverage(tmp_pat
         return fingerprints(self, methods)
     monkeypatch.setattr(progress, 'read_json', counted)
     monkeypatch.setattr(JavaMavenAdapter, 'run_fingerprints', counted_fingerprints)
-    assert '3/3' in describe(tmp_path, stage, config)
+    # Survive also measures index 0, the anchor t, which has no record here.
+    total = 4 if stage == 'survive' else 3
+    assert f'3/{total}' in describe(tmp_path, stage, config)
     assert reads == paths and len(hashes) == 1
     reads.clear()
-    assert '3/3' in describe(tmp_path, stage, config)
+    assert f'3/{total}' in describe(tmp_path, stage, config)
     assert not reads and len(hashes) == 2
     write_json(paths[1], {**data, 'sha': 'wrong'}, compress=True)
-    assert '2/3' in describe(tmp_path, stage, config)
+    assert f'2/{total}' in describe(tmp_path, stage, config)
     assert reads == paths[1:2]
     if stage == 'cover':
         resolve_path(tmp_path/'results/coverage/1-dev-lines.csv').unlink()

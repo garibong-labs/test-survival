@@ -768,7 +768,7 @@ def test_survive_isolates_frozen_tree_across_commits(tmp_path, java_environment,
     from test_survival.config import canonical_hash
     from test_survival.io import read_json, write_csv
     from test_survival.policy.artifacts import resource_tree_hash
-    from test_survival.stages import control, survive
+    from test_survival.stages import survive
 
     image, libs = java_environment
     config = validate(dict(name='writes', project={'repo':str(tmp_path)}, anchor='anchor',

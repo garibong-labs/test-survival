@@ -91,7 +91,7 @@ def reference(root,mode):
     (exp/'experiment.yaml').write_text(yaml.safe_dump(saved,sort_keys=False))
     for name in ('dev','generated','population'):shutil.copytree(source/name,exp/name)
     for name in ('anchor.json','frozen-denominators.json'):write_json(exp/'results'/name,read_json(source/'results'/name))
-    measurement=Measurements(exp,config,'control')
+    measurement=Measurements(exp,config,'survive')
     write_json(exp/'reference-input.json',dict(module=config['project']['module'],mode=mode,jvm=config['runner']['jvm'],timeouts=config['runner']['timeouts'],
                 methods=list(measurement.unique.values()),excluded=sorted(measurement.excluded),scope_classes=[c['class'] for c in measurement.scope]))
     shutil.copyfile(__file__,exp/'reference-worker.py')
@@ -152,7 +152,8 @@ def timing(root):
             if match:
                 current=stamp(line);spans[int(match[1])]=(current-previous).total_seconds();previous=current
         stages=read_json(root/f'{mode}-timing.json')['steps']
-        spans[0]=next(s['seconds'] for s in stages if s['stage']=='control')
+        # Index 0 is measured by survive; timings of the removed control stage still name it.
+        if 0 not in spans:spans[0]=next(s['seconds'] for s in stages if s['stage']=='control')
         reference=read_json(root/f'reference-{mode}.json')['seconds'];rows=[]
         for index,wall in sorted(spans.items()):
             raw=read_json(exp/f'results/baseline-batches/{index}.json')

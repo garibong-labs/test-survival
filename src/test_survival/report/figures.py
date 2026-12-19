@@ -1,4 +1,4 @@
-from ..denominators import denominator_counts, control_excluded
+from ..denominators import denominator_counts
 from ..config import group_names,group_labels
 from html import escape
 from ..io import read_csv,read_json,atomic_text

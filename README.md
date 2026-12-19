@@ -112,11 +112,11 @@ The template's default generator group is KTester, with a placeholder `tool_path
 flowchart TB
   subgraph A["At the anchor commit t"]
     direction LR
-    prepare["prepare<br/>build t, freeze<br/>developer tests,<br/>list commits"] --> scope["scope<br/>select target<br/>classes"] --> generate["generate<br/>LLM tests<br/>(model calls)"] --> screen["screen<br/>keep stable tests,<br/>freeze denominators"] --> control["control<br/>re-check every<br/>frozen test at t"]
+    prepare["prepare<br/>build t, freeze<br/>developer tests,<br/>list commits"] --> scope["scope<br/>select target<br/>classes"] --> generate["generate<br/>LLM tests<br/>(model calls)"] --> screen["screen<br/>keep stable tests,<br/>freeze denominators"]
   end
-  subgraph B["Across the commit range, then the report"]
+  subgraph B["From t across the commit range, then the report"]
     direction LR
-    survive["survive<br/>judge every test<br/>at every commit"] --> cover["cover<br/>changed-line<br/>coverage"] --> report["report<br/>tables, figure,<br/>consistency checks"]
+    survive["survive<br/>judge every test<br/>at t and every commit"] --> cover["cover<br/>changed-line<br/>coverage"] --> report["report<br/>tables, figure,<br/>consistency checks"]
   end
   A --> B
   style generate fill:#fff8c5,stroke:#9a6700,color:#1f2328
@@ -128,8 +128,7 @@ flowchart TB
 | scope | Surveys the production classes, selects the target classes and focal methods, and fixes each developer group's denominator. |
 | generate | Runs each generator group in rounds. Model calls happen in this stage. |
 | screen | Compiles and runs the generated tests at `t`, keeps methods that pass every configured run, removes duplicate bodies, and freezes each group's denominator. |
-| control | Runs every frozen method once more at `t`. |
-| survive | Judges every frozen method at every evaluated commit of the range. By default each method runs at each commit. With [affected-test selection](docs/experiment-configuration.md#affected-test-selection), a passing method keeps its recorded outcome instead of running again when a commit changes nothing it depends on. |
+| survive | Judges every frozen method at `t` (row `#0`) and at every evaluated commit of the range. A method that fails at `t` counts as broken at `#0`. By default each method runs at each commit. With [affected-test selection](docs/experiment-configuration.md#affected-test-selection), a passing method keeps its recorded outcome instead of running again when a commit changes nothing it depends on. |
 | cover | Computes changed-line coverage for changed production commits and their predecessors. |
 | report | Writes Markdown tables, an SVG figure, consistency checks, and a summary JSON file. |
 

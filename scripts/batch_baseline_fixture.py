@@ -39,7 +39,7 @@ def main(root, selection='all'):
         timings.append(dict(step=name,seconds=round(time.monotonic()-start,3)))
     call('prepare',['run',baseline,'--until','scope','--no-panel'])
     call('import',['import',baseline,'--from',root/'generated-fixture','--what','generated'])
-    for stage in ('screen','control','survive','cover','report'):
+    for stage in ('screen','survive','cover','report'):
         call(stage,['run',baseline,'--stage',stage,'--no-panel'])
     call('policy-plan',['policy','plan',policy])
     call('policy-pools',['policy','run',policy,'--until','pools'])
@@ -50,11 +50,9 @@ def main(root, selection='all'):
     interrupted=repo/'experiments/interrupted'
     shutil.copytree(baseline,interrupted)
     for path in (interrupted/'state').glob('*.json'):
-        if path.stem in ('control','survive','cover','report'):path.unlink()
-    for name in ('baseline-batches','raw','raw-derived','raw-coverage','coverage','control'):
+        if path.stem in ('survive','cover','report'):path.unlink()
+    for name in ('baseline-batches','raw','raw-derived','raw-coverage','coverage'):
         shutil.rmtree(interrupted/'results'/name,ignore_errors=True)
-    # Rebuild the removed successful workspaces through their guarded restoration path.
-    call('interrupt-control',['run',interrupted,'--stage','control','--no-panel'])
     with (root/'interrupt-attempt.log').open('w') as stream:
         child=subprocess.Popen(command+['run',str(interrupted),'--stage','survive','--no-panel'],env=env,stdout=stream,stderr=subprocess.STDOUT)
         deadline=time.monotonic()+120

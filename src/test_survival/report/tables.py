@@ -1,4 +1,4 @@
-from ..denominators import denominator_counts, control_excluded
+from ..denominators import denominator_counts
 from ..config import group_names,group_labels
 """Report tables retain the reference's ordering, punctuation, and rounding."""
 from collections import Counter, defaultdict

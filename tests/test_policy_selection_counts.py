@@ -19,7 +19,7 @@ def test_policy_counts_legacy_baseline_and_repairs_completed_totals(baseline,mon
     config['survival']['selection']=selection
     config['policies']['regenerate_developer']=False
     config['policies']['set']=[dict(name='keep',trigger='release',action='reset',developer='keep')]
-    for index in (1,2,3):
+    for index in (0,1,2,3):
         path=root/f'results/raw/{index}-dev-scope.json';raw=read_json(path)
         raw['methods'][0]['lines']=[]
         if index==1 and first_action:
@@ -36,6 +36,8 @@ def test_policy_counts_legacy_baseline_and_repairs_completed_totals(baseline,mon
     # The method fails from index 2 on and is still executed at index 3.
     expected=[dict(index=i,group='dev-scope',executed=1,carried=0) for i in (2,3)]
     if not skip_first:expected.insert(0,dict(index=1,group='dev-scope',executed=int(first_action!='carried'),carried=int(first_action=='carried')))
+    # The anchor (index 0) is a baseline observation of segment 1 as well.
+    expected.insert(0,dict(index=0,group='dev-scope',executed=1,carried=0))
     totals={action:sum(r[action] for r in expected) for action in ('executed','carried')}
     calls=[]
     def run():
@@ -102,14 +104,14 @@ def test_regenerated_fill_counts_untagged_reused_physical_rows(baseline,monkeypa
     run=lambda:execute.survive(b,plan,{('dev-scope',2):frozen},steps)
     out=exp/'results/policy/fill'
     steps('survive',run,outputs=[out/'survival.csv'])
-    assert read_json(out/'selection-counts.json')==[dict(index=i,group='dev-scope',executed=1,carried=0) for i in (1,2,3)]
-    assert read_json(out/'final-summary.json')['selection_totals']['dev-scope']==dict(executed=3,carried=0)
+    assert read_json(out/'selection-counts.json')==[dict(index=i,group='dev-scope',executed=1,carried=0) for i in (0,1,2,3)]
+    assert read_json(out/'final-summary.json')['selection_totals']['dev-scope']==dict(executed=4,carried=0)
     assert not read_csv(out/'state-changes.csv')
     saved={p:p.read_bytes() for p in (exp/'results/policy/runs').rglob('*') if p.is_file()}
     state=exp/'state/policy-survive.json';old=read_json(state);old['revision']['survive']=4;write_json(state,old)
     write_json(out/'selection-counts.json',[])
     steps('survive',run,outputs=[out/'survival.csv'])
-    assert [r['executed'] for r in read_json(out/'selection-counts.json')]==[1,1,1]
+    assert [r['executed'] for r in read_json(out/'selection-counts.json')]==[1,1,1,1]
     assert saved=={p:p.read_bytes() for p in saved}
     assert before=={p:p.read_bytes() for p in root.rglob('*') if p.is_file()}
 
@@ -133,8 +135,8 @@ def test_policy_accounting_does_not_rescan_prior_indices(baseline,monkeypatch,se
             rows=list(rows);visits.extend([1]*len(rows));return original(rows)
         monkeypatch.setattr(module,'counts',counted,raising=False)
     plan=dict(points=[],pools=[]);execute.survive(b,plan,{},Steps(b,plan))
-    assert sum(visits)<=3*30
-    assert read_json(exp/'results/policy/keep/final-summary.json')['selection_totals']['dev-scope']==dict(executed=30,carried=0)
+    assert sum(visits)<=3*31
+    assert read_json(exp/'results/policy/keep/final-summary.json')['selection_totals']['dev-scope']==dict(executed=31,carried=0)
 
 
 def test_incremental_ledger_deduplicates_boundary_phases_and_discards_old_rows():

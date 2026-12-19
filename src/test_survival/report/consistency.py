@@ -1,4 +1,4 @@
-from ..denominators import denominator_counts, control_excluded
+from ..denominators import denominator_counts
 from ..config import group_names,group_labels
 from ..rules.dev_denominator import unmapped_note
 from ..stages.survive import raw_folder
@@ -19,9 +19,6 @@ def build(exp,config):
     text='# Consistency checks\n\n```json\n'+json.dumps(survival,indent=2)+'\n```\n'
     excluded=read_json(exp/'results/anchor.json',{}).get('dev_unmapped_excluded',0)
     notes=[unmapped_note(excluded)] if excluded else []
-    control_counts = {g: len(ids) for g, ids in control_excluded(exp, config).items()}
-    notes.extend(f'{g}: excluded after control at t: {n}; denominator used: {counts[g]}'
-                 for g, n in control_counts.items() if g in counts)
     from ..stages.generated_exclusions import exclusion_notes
     generated_exclusions = read_json(exp/'results/generated-exclusions.json', {})
     notes.extend(exclusion_notes(generated_exclusions))
@@ -36,7 +33,7 @@ def build(exp,config):
         text+='| '+label+' | '+' | '.join(map(str,values))+' |\n'
     atomic_text(exp/'results/consistency.md',text)
     timings={}
-    for stage in ['prepare','scope','generate','screen','control','survive','cover']:
+    for stage in ['prepare','scope','generate','screen','survive','cover']:
         state=read_json(exp/f'state/{stage}.json',{})
         if state.get('started') and state.get('finished'):
             timings[stage]=round((datetime.fromisoformat(state['finished'])-datetime.fromisoformat(state['started'])).total_seconds(),3)
@@ -55,11 +52,9 @@ def build(exp,config):
         evaluated = {int(r['index']) for r in curves[1:] if r.get('evaluated', 'yes') == 'yes'}
         summary['selection_totals'] = {g:selection_counts(m for p in raw_paths[g] if int(p.name.split('-',1)[0]) in evaluated
                                                         for m in read_json(p).get('methods', [])) for g in groups}
-        summary['selection_control'] = {g:selection_counts(read_json(exp/f'results/control/0-{g}.json', {}).get('methods', [])) for g in groups}
+        summary['selection_anchor'] = {g:selection_counts(read_json(exp/f'results/{raw_folder(g,config,imported)}/0-{g}.json', {}).get('methods', [])) for g in groups}
         summary.update(execution='batch', coverage_scope=universe, ignored_settings=['survival.flaky_rerun','survival.environment_errors'])
     summary.update(dev_unmapped_excluded=excluded,notes=notes)
-    if control_counts:
-        summary['control_excluded'] = control_counts
     if generated_exclusions:
         summary['generated_exclusions'] = generated_exclusions
     discovery = read_json(exp/'results/dev-build-discovery.json')

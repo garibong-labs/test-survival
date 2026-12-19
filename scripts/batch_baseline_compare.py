@@ -62,7 +62,7 @@ def run(root, mode, tool):
     command=[sys.executable,'-m','test_survival.cli']
     steps=[('prepare-scope',['run',str(exp),'--until','scope','--no-panel']),
            ('import',['import',str(exp),'--from',str(root/'generated-input'),'--what','generated'])]
-    steps += [(s,['run',str(exp),'--stage',s,'--no-panel']) for s in ('screen','control','survive','cover','report')]
+    steps += [(s,['run',str(exp),'--stage',s,'--no-panel']) for s in ('screen','survive','cover','report')]
     start=time.monotonic(); data=dict(mode=mode,tool_head=subprocess.check_output(['git','-C',str(tool),'rev-parse','HEAD'],text=True).strip(),steps=[])
     for name,args in steps:
         log=root/f'{mode}-{name}.log'; t=time.monotonic()

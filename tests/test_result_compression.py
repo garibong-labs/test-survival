@@ -70,7 +70,7 @@ def test_import_report_progress_and_coverage_accept_both_layouts(experiments, co
     from test_survival.importer import import_experiment
     from test_survival.report.consistency import build
     from test_survival.progress import snapshot
-    from test_survival.stages import control, survive, cover
+    from test_survival.stages import survive, cover
     from test_survival.dev_results import imported_groups
     source,target,calls=experiments
     if compressed:
@@ -79,12 +79,15 @@ def test_import_report_progress_and_coverage_accept_both_layouts(experiments, co
                 io.compress_file(path)
     import_experiment(target,source,'dev-results')
     config=load(target)
-    for stage in (control,survive,cover):stage.run(target,config)
+    for stage in (survive,cover):stage.run(target,config)
     summary=build(target,config)
     assert summary['final_survivors']['dev-all'] == 1
     assert summary['final_survivors']['dev-scope'] == 0
     assert summary['final_verification']['raw_count_matches']
-    assert snapshot(target,'control',config)['done'] >= 3
+    from test_survival.dev_results import imported_file_valid
+    from test_survival.io import read_json
+    provenance=read_json(target/'state/import.json')['dev-results']
+    assert imported_file_valid(target,'results/raw/0-dev-all.json',provenance['files'])
     assert imported_groups(target,config,'cover')
     if compressed:
         assert (target/'results/coverage/0-dev-all.xml.gz').is_file()

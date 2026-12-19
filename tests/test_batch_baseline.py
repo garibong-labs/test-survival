@@ -8,7 +8,7 @@ import pytest
 from test_survival.config import ConfigError, validate, stage_hash, STAGES
 from test_survival.io import read_json, read_csv, write_json, write_csv, resolve_path, result_exists
 from test_survival.adapters.java_maven import JavaMavenAdapter
-from test_survival.stages import batch, control, survive, cover
+from test_survival.stages import batch, survive, cover
 from test_survival.progress import items
 
 
@@ -51,7 +51,7 @@ def setup_worker(monkeypatch, jobs, missing=False):
 def test_batch_scope_projection_carries_and_resume(tmp_path,monkeypatch,workers):
     config=fixture(tmp_path);config['runner']['workers']['survive']=workers
     jobs=[];setup_worker(monkeypatch,jobs)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     assert [j['index'] for j in jobs].count(0)==1 and {j['index'] for j in jobs}=={0,2,4,6}
     assert all(len([t for t in j['methods'] if t['method']=='b'])==1 for j in jobs)
     # `a` fails from index 2 on and is still requested at every evaluated index.
@@ -75,10 +75,10 @@ def test_batch_scope_projection_carries_and_resume(tmp_path,monkeypatch,workers)
     assert not list((tmp_path/'results/raw').glob('1-dev.json'))  # compressed skip marker
     assert read_json(tmp_path/'results/raw/1-dev.json')['status']=='skipped-untouched'
     before=len(jobs)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     assert len(jobs)==before
     complete,total,_=items(tmp_path,'survive',config,{})
-    assert len(complete)==total==6
+    assert len(complete)==total==7  # index 0 (the anchor t) and six commits
     complete,total,_=items(tmp_path,'cover',config,{})
     assert len(complete)==total
     assert batch.stage_complete(tmp_path,config,'survive')
@@ -92,7 +92,7 @@ def test_batch_scope_projection_carries_and_resume(tmp_path,monkeypatch,workers)
 def test_missing_lines_remain_unavailable_and_remeasure_keeps_verdict(tmp_path,monkeypatch):
     config=fixture(tmp_path);config['runner']['workers']['survive']=1
     jobs=[];setup_worker(monkeypatch,jobs,missing=True)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     before=(tmp_path/'results/survival.csv').read_bytes()
     assert read_json(tmp_path/'results/raw-coverage/2-dev.json')['coverage_status']=='missing'
     assert read_json(tmp_path/'results/coverage-consistency.json')['missing']
@@ -105,7 +105,7 @@ def test_missing_lines_remain_unavailable_and_remeasure_keeps_verdict(tmp_path,m
 def test_mode_hash_boundaries_and_historical_raw_fingerprint(tmp_path):
     raw=dict(name='test',anchor='t',project={'repo':str(tmp_path)})
     legacy=validate(raw);changed=validate({**raw,'survival':{'execution':'batch'}})
-    assert [stage_hash(legacy,s)!=stage_hash(changed,s) for s in STAGES]==[False]*4+[True]*4
+    assert [stage_hash(legacy,s)!=stage_hash(changed,s) for s in STAGES]==[False]*4+[True]*3
     a=JavaMavenAdapter(tmp_path,legacy)
     original=deepcopy(legacy);original['survival'].pop('execution')
     assert a.run_fingerprints([])==JavaMavenAdapter(tmp_path,original).run_fingerprints([])
@@ -114,11 +114,12 @@ def test_mode_hash_boundaries_and_historical_raw_fingerprint(tmp_path):
 
 def test_frozen_helper_addition_stops_batch(tmp_path,monkeypatch):
     config=fixture(tmp_path);jobs=[];setup_worker(monkeypatch,jobs)
-    control.run(tmp_path,config)
+    survive.run(tmp_path,config)
+    measured=len(jobs)
     (tmp_path/'dev/src-test-t/java/Helper.java').write_text('class Helper {}')
     with pytest.raises(RuntimeError, match='added java/Helper.java'):
-        control.run(tmp_path,config)
-    assert len(jobs)==1
+        survive.run(tmp_path,config)
+    assert len(jobs)==measured
 
 
 from test_junit4 import java_environment
@@ -134,29 +135,29 @@ def test_jit_profile_is_part_of_every_batch_row_and_never_resumes_the_other(tmp_
     monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
     config = fixture(tmp_path)
     jobs = []; setup_worker(monkeypatch, jobs)
-    control.run(tmp_path, config); survive.run(tmp_path, config)
+    survive.run(tmp_path, config)
     default_jobs = len(jobs)
     published = {i: read_json(tmp_path/f'results/baseline-batches/{i}.json') for i in (0, 2, 4, 6)}
     assert all('test_jvm_tiers' not in row for row in published.values())
-    assert batch.stage_complete(tmp_path, config, 'control') and batch.stage_complete(tmp_path, config, 'survive')
+    assert batch.stage_complete(tmp_path, config, 'survive')
     # Opting in: nothing measured under the default profile counts as measured.
     monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
-    assert not batch.stage_complete(tmp_path, config, 'control') and not batch.stage_complete(tmp_path, config, 'survive')
+    assert not batch.stage_complete(tmp_path, config, 'survive')
     assert batch.Measurements(tmp_path, config, 'survive', record=False).cached(0, 't') is None
-    control.run(tmp_path, config); survive.run(tmp_path, config)
+    survive.run(tmp_path, config)
     assert sorted(j['index'] for j in jobs[default_jobs:]) == sorted(j['index'] for j in jobs[:default_jobs]) == [0, 2, 4, 6]
     first = {i: read_json(tmp_path/f'results/baseline-batches/{i}.json') for i in (0, 2, 4, 6)}
     assert all(row['test_jvm_tiers'] == 'first' and row['input_sha256'] != published[i]['input_sha256'] for i, row in first.items())
     assert len({row['input_sha256'] for row in first.values()}) == 1
-    assert batch.stage_complete(tmp_path, config, 'control') and batch.stage_complete(tmp_path, config, 'survive')
+    assert batch.stage_complete(tmp_path, config, 'survive')
     before = len(jobs)
-    control.run(tmp_path, config); survive.run(tmp_path, config)
+    survive.run(tmp_path, config)
     assert len(jobs) == before
     # Leaving the profile: the first-tier rows are not default rows either.
     monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
-    assert not batch.stage_complete(tmp_path, config, 'control') and not batch.stage_complete(tmp_path, config, 'survive')
+    assert not batch.stage_complete(tmp_path, config, 'survive')
     # A default row keeps the identity it was published with.
-    assert batch.Measurements(tmp_path, config, 'control', record=False).digest == published[0]['input_sha256']
+    assert batch.Measurements(tmp_path, config, 'survive', record=False).digest == published[0]['input_sha256']
 
 
 def test_single_stage_runs_refuse_batch_rows_of_the_other_jit_profile(tmp_path, monkeypatch):
@@ -165,28 +166,23 @@ def test_single_stage_runs_refuse_batch_rows_of_the_other_jit_profile(tmp_path, 
     monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
     config = fixture(tmp_path)
     jobs = []; setup_worker(monkeypatch, jobs)
-    for stage in STAGES[:STAGES.index('control')]:
+    for stage in STAGES[:STAGES.index('survive')]:
         write_json(tmp_path/f'state/{stage}.json', dict(status='completed', config_hash=stage_hash(config, stage)))
     run = lambda stage: pipeline.run(tmp_path, config, stage=stage, no_panel=True, no_progress=True)
     rows = lambda: {i: read_json(tmp_path/f'results/baseline-batches/{i}.json').get('test_jvm_tiers', 'default') for i in (0, 2, 4, 6)}
-    run('control'); run('survive'); run('cover')
+    run('survive'); run('cover')
     assert rows() == dict.fromkeys((0, 2, 4, 6), 'default')
     measured = len(jobs)
     monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
-    for stage in ('survive', 'cover', 'report'):
-        with pytest.raises(pipeline.PipelineError, match=f'{stage} requires completed, current stage control: its batch records are not of the current measurement'):
+    for stage in ('cover', 'report'):
+        with pytest.raises(pipeline.PipelineError, match=f'{stage} requires completed, current stage survive: its batch records are not of the current measurement'):
             run(stage)
     assert len(jobs) == measured and rows() == dict.fromkeys((0, 2, 4, 6), 'default')
-    run('control')
-    assert [j['index'] for j in jobs[measured:]] == [0] and rows()[0] == 'first'
-    # The anchor is of this profile now; the commits after it are not yet.
-    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage survive'):
-        run('cover')
     run('survive'); run('cover')
     assert sorted(j['index'] for j in jobs[measured:]) == [0, 2, 4, 6] and rows() == dict.fromkeys((0, 2, 4, 6), 'first')
     monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
-    with pytest.raises(pipeline.PipelineError, match='survive requires completed, current stage control'):
-        run('survive')
+    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage survive'):
+        run('cover')
     assert rows() == dict.fromkeys((0, 2, 4, 6), 'first')
 
 
@@ -201,10 +197,10 @@ def test_single_stage_runs_build_on_current_rows_whose_coverage_is_unavailable(t
         monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS', raising=False)
     config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
     jobs = []; setup_worker(monkeypatch, jobs, missing=True)
-    for stage in STAGES[:STAGES.index('control')]:
+    for stage in STAGES[:STAGES.index('survive')]:
         write_json(tmp_path/f'state/{stage}.json', dict(status='completed', config_hash=stage_hash(config, stage)))
     run = lambda stage: pipeline.run(tmp_path, config, stage=stage, no_panel=True, no_progress=True)
-    run('control'); run('survive')
+    run('survive')
     # The repair predicate still asks for these rows again; the prerequisite does not.
     assert not batch.stage_complete(tmp_path, config, 'survive') and batch.stage_evidence_current(tmp_path, config, 'survive')
     measured = len(jobs)
@@ -224,7 +220,7 @@ def test_single_stage_runs_build_on_current_rows_whose_coverage_is_unavailable(t
         monkeypatch.delenv('SURVIVAL_JVM_TEST_TIERS')
     else:
         monkeypatch.setenv('SURVIVAL_JVM_TEST_TIERS', 'first')
-    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage control: its batch records are not of the current measurement'):
+    with pytest.raises(pipeline.PipelineError, match='cover requires completed, current stage survive: its batch records are not of the current measurement'):
         run('cover')
 
 
@@ -317,11 +313,11 @@ def test_local_children_inherit_imported_batch_parent(tmp_path, monkeypatch, wit
         (exp/'experiment.yaml').write_text(yaml.safe_dump(dict(name='fixture', anchor='t',
             project=c['project'], survival={'execution':'batch'}, range={'skip_untouched':'main-sources'}, dev={'groups':c['dev']['groups']})))
         configs[exp] = c
-    control.run(source,configs[source]); survive.run(source,configs[source]); cover.run(source,configs[source])
+    survive.run(source,configs[source]); cover.run(source,configs[source])
     if selection_evidence != 'tagged':
         from test_survival.io import logical_glob
         from test_survival.selection import FIELDS
-        for folder in ('raw','control','baseline-batches'):
+        for folder in ('raw','baseline-batches'):
             for path in logical_glob(source/'results'/folder, '*.json'):
                 raw=read_json(path)
                 raw.pop('selection_counts',None)
@@ -329,13 +325,12 @@ def test_local_children_inherit_imported_batch_parent(tmp_path, monkeypatch, wit
                     for field in FIELDS:row.pop(field,None)
                     if selection_evidence=='mixed' and raw.get('index')==4 and row['method']=='b':
                         row.update(selection_action='carried',carried_from_index=2,last_executed_index=2,last_executed_sha='2')
-                write_json(path,raw,compress=folder!='control')
+                write_json(path,raw,compress=True)
     source_bytes = {p:p.read_bytes() for p in source.rglob('*') if p.is_file()}
     provenance = import_results(target,source,configs[target])
     write_json(target/'state/import.json', {'dev-results':provenance})
     sessions=[]
     monkeypatch.setattr(batch,'measurement_session',lambda adapter,phase,enabled:sessions.append(enabled) or nullcontext())
-    control.run(target,configs[target])
     jobs.clear()
     original = JavaMavenAdapter.worker
     def disagree(self,job):
@@ -350,12 +345,12 @@ def test_local_children_inherit_imported_batch_parent(tmp_path, monkeypatch, wit
     carried=int(selection_evidence=='mixed')
     # `a` fails from index 2 on and is executed at 2, 4 and 6 all the same.
     assert summary['selection_totals']['dev']==dict(executed=6-carried,carried=carried)
-    assert summary['selection_control']['dev']==dict(executed=2,carried=0)
+    assert summary['selection_anchor']['dev']==dict(executed=2,carried=0)
     for g in ('child','leaf'):
         assert summary['selection_totals'][g]==dict(executed=3-carried,carried=carried)
-        assert summary['selection_control'][g]==dict(executed=1,carried=0)
+        assert summary['selection_anchor'][g]==dict(executed=1,carried=0)
     assert bool(jobs)==with_generator
-    assert sessions==[with_generator,with_generator]
+    assert sessions==[with_generator]
     assert all(t['method']=='c' for j in jobs for t in j['methods'])
     for index in (2,4,6):
         parent = read_json(target/f'results/raw/{index}-dev.json')
@@ -378,7 +373,7 @@ def test_local_children_inherit_imported_batch_parent(tmp_path, monkeypatch, wit
 def test_nonexecuting_coverage_repair_is_retried(tmp_path,monkeypatch,repair_state):
     config=fixture(tmp_path);config['runner']['workers']['survive']=1
     jobs=[];setup_worker(monkeypatch,jobs,missing=True)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     before=(tmp_path/'results/survival.csv').read_bytes()
     setup_worker(monkeypatch,jobs)
     original=JavaMavenAdapter.worker
@@ -412,7 +407,7 @@ def test_a_non_running_verdict_without_lines_is_zero_coverage(tmp_path,monkeypat
             if job['index'] and t['method']=='a':t['state']=first;t.pop('lines')
         return raw
     monkeypatch.setattr(JavaMavenAdapter,'worker',degraded)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     coverage={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
     assert batch.stage_complete(tmp_path,config,'survive')==(not ran)
     # Only `b` ran a changed line. With a lineless `fail` the group's value is unavailable.
@@ -468,7 +463,7 @@ def test_cover_is_projected_again_for_records_an_earlier_tool_read_as_unavailabl
     jobs=[];setup_worker(monkeypatch,jobs);lineless_absent(monkeypatch)
     with monkeypatch.context() as earlier:
         earlier_rule(earlier)
-        control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+        survive.run(tmp_path,config);cover.run(tmp_path,config)
         assert not batch.stage_complete(tmp_path,config,'survive')
         assert cover.projections_current(tmp_path,config)  # nothing to project while the row is unavailable
     blank={int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
@@ -490,7 +485,7 @@ def test_a_failed_build_is_not_an_absent_projection(tmp_path,monkeypatch):
     build. Cover does not project a failed build, so the gate must not ask for it."""
     config=fixture(tmp_path);config['runner']['workers']['survive']=1
     jobs=[];setup_worker(monkeypatch,jobs)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     assert cover.projections_current(tmp_path,config)
     write_json(tmp_path/'results/builds/4.json',dict(sha='4',build='fail'))
     for g in ('dev','child','o'):
@@ -509,7 +504,7 @@ def test_cover_projects_an_absent_line_map_the_changed_line_report_does_not_use(
     jobs=[];setup_worker(monkeypatch,jobs);lineless_absent(monkeypatch)
     with monkeypatch.context() as earlier:
         earlier_rule(earlier)
-        control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+        survive.run(tmp_path,config);cover.run(tmp_path,config)
     assert read_json(tmp_path/'results/coverage-consistency.json')['missing']==[]
     assert read_json(tmp_path/'results/raw-coverage/2-dev.json')['status']=='coverage-missing'
     assert batch.stage_complete(tmp_path,config,'survive') and not cover.projections_current(tmp_path,config)
@@ -524,7 +519,7 @@ def test_empty_local_populations_still_measure_scope_universe(tmp_path,monkeypat
     config=fixture(tmp_path)
     write_json(tmp_path/'results/frozen-denominators.json', {g:[] for g in ('dev','child','o')})
     jobs=[];setup_worker(monkeypatch,jobs)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     assert {j['index'] for j in jobs}=={0,2,4,6}
     assert all(j['methods']==[] for j in jobs)
     lines=read_csv(tmp_path/'results/coverage/2-child-lines.csv')
@@ -537,7 +532,6 @@ def test_batch_projection_memo_is_display_only(tmp_path, monkeypatch):
     from test_survival.progress_evidence import FileMemo
     config = fixture(tmp_path)
     setup_worker(monkeypatch, [])
-    control.run(tmp_path, config)
     survive.run(tmp_path, config)
     paths = [tmp_path/f'results/raw/{i}-dev.json' for i in (1, 2)]
     reads = []
@@ -547,16 +541,16 @@ def test_batch_projection_memo_is_display_only(tmp_path, monkeypatch):
         return read_json(path, default)
     monkeypatch.setattr(batch, 'read_json', counted)
     monkeypatch.setattr(progress, '_batch_projections', FileMemo())
-    assert len(items(tmp_path, 'survive', config, {})[0]) == 6
+    assert len(items(tmp_path, 'survive', config, {})[0]) == 7
     assert reads == paths
     reads.clear()
-    assert len(items(tmp_path, 'survive', config, {})[0]) == 6
+    assert len(items(tmp_path, 'survive', config, {})[0]) == 7
     assert not reads
     assert batch.stage_complete(tmp_path, config, 'survive')
     assert reads == paths
     reads.clear()
     write_json(paths[1], {}, compress=True)
-    assert len(items(tmp_path, 'survive', config, {})[0]) == 5
+    assert len(items(tmp_path, 'survive', config, {})[0]) == 6
     assert reads == paths[1:]
 
 
@@ -566,7 +560,7 @@ def test_batch_progress_matches_resume_and_is_read_only(tmp_path, monkeypatch, d
     from test_survival.io import resolve_path
     config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
     jobs = []; setup_worker(monkeypatch, jobs)
-    control.run(tmp_path, config); survive.run(tmp_path, config)
+    survive.run(tmp_path, config)
     path = tmp_path/'results/baseline-batches/2.json'
     raw = read_json(path)
     if damage == 'projection':
@@ -583,96 +577,70 @@ def test_batch_progress_matches_resume_and_is_read_only(tmp_path, monkeypatch, d
     before_jobs = len(jobs)
     assert not batch.stage_complete(tmp_path, config, 'survive')
     completed, total, unit = items(tmp_path, 'survive', config, {})
-    assert total == 6 and unit == 'commits' and len(completed) < total
+    assert total == 7 and unit == 'commits' and len(completed) < total
     if damage != 'identity':
-        assert len(completed) == 5  # Death verdict still proves later dead omissions.
+        assert len(completed) == 6  # Death verdict still proves later dead omissions.
     assert panel_items(tmp_path, 'survive', config, {})[:3] == (completed, total, unit)
-    assert f'{len(completed)}/6 commits' in describe(tmp_path, 'survive', config)
+    assert f'{len(completed)}/7 commits' in describe(tmp_path, 'survive', config)
     assert before == {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
     assert len(jobs) == before_jobs
     survive.run(tmp_path, config)
     assert batch.stage_complete(tmp_path, config, 'survive')
-    assert len(items(tmp_path, 'survive', config, {})[0]) == 6
+    assert len(items(tmp_path, 'survive', config, {})[0]) == 7
     if damage == 'projection':
         assert len(jobs) == before_jobs
     elif damage != 'identity':
         assert [(j['index'], [t['method'] for t in j['methods']]) for j in jobs[before_jobs:]] == [(2, ['a'])]
 
 
-def test_batch_control_progress_requires_reusable_measurement(tmp_path, monkeypatch):
+def test_survive_remeasures_an_anchor_row_without_lines(tmp_path, monkeypatch):
+    # A batch JVM fallback can leave an anchor row without lines. Index 0 is
+    # survive's first index: the measurement is not reused or counted complete,
+    # and only that row runs again.
     from test_survival.progress import panel_items
-    config = fixture(tmp_path)
+    config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
     jobs = []; setup_worker(monkeypatch, jobs)
-    control.run(tmp_path, config)
-    path = tmp_path/'results/baseline-batches/0.json'
-    raw = read_json(path); raw['methods'][0].pop('lines')
-    write_json(path, raw, compress=True)
-    assert not batch.stage_complete(tmp_path, config, 'control')
-    assert items(tmp_path, 'control', config, {'status':'completed'})[:2] == ([], 1)
-    assert panel_items(tmp_path, 'control', config, {})[:3] == ([], 4, 'methods')
-    control.run(tmp_path, config)
-    assert batch.stage_complete(tmp_path, config, 'control')
-    completed, total, _, _ = panel_items(tmp_path, 'control', config, {})
-    assert len(completed) == total == 4
-
-
-
-@pytest.mark.parametrize('failures', ['stop', 'exclude'])
-def test_control_remeasures_a_retained_passing_row_without_lines(tmp_path, monkeypatch, failures):
-    # A batch JVM fallback can leave a passing anchor row without lines. Control
-    # keeps a passing row in the denominator whatever `control_failures` says, so
-    # neither setting may reuse that measurement or count the stage complete.
-    config = fixture(tmp_path); config['survival']['control_failures'] = failures
-    jobs = []; setup_worker(monkeypatch, jobs)
-    control.run(tmp_path, config)
+    survive.run(tmp_path, config)
     path = tmp_path/'results/baseline-batches/0.json'
     raw = read_json(path); lost = raw['methods'][0]; lost.pop('lines')
-    assert lost['state'] == 'pass'
     write_json(path, raw, compress=True)
-    assert not batch.stage_complete(tmp_path, config, 'control')
+    assert not batch.stage_complete(tmp_path, config, 'survive')
+    completed, total, _ = items(tmp_path, 'survive', config, {'status':'completed'})
+    assert (len(completed), total) == (6, 7)
+    assert panel_items(tmp_path, 'survive', config, {})[:3] == (completed, 7, 'commits')
     before = len(jobs)
-    control.run(tmp_path, config)
-    assert len(jobs) == before+1
-    assert [(t['class'], t['method']) for t in jobs[-1]['methods']] == [(lost['class'], lost['method'])]
-    assert batch.stage_complete(tmp_path, config, 'control')
+    survive.run(tmp_path, config)
+    assert [(j['index'], [(t['class'], t['method']) for t in j['methods']]) for j in jobs[before:]] == [(0, [(lost['class'], lost['method'])])]
+    assert batch.stage_complete(tmp_path, config, 'survive')
     assert read_json(tmp_path/'results/raw-coverage/0-dev.json')['coverage_status'] == 'complete'
 
 
-@pytest.mark.parametrize('failures', ['stop', 'exclude'])
-def test_control_repair_leaves_excluded_failures_unexecuted(tmp_path, monkeypatch, failures):
-    # A fallback can leave a retained pass and an excluded failure both without
-    # lines. Exclusion keeps the saved failure verdict and repairs only the pass;
-    # `stop` needs the lines of every row and repairs both.
-    config = fixture(tmp_path); config['survival']['control_failures'] = failures
+def test_failures_at_the_anchor_are_broken_at_index_0(tmp_path, monkeypatch):
+    """No method leaves the denominator after screen: one that does not pass at t
+    is broken at index 0, runs again at every evaluated commit and can recover."""
+    config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
+    original = (tmp_path/'results/frozen-denominators.json').read_bytes()
     jobs = []; setup_worker(monkeypatch, jobs)
-    control.run(tmp_path, config)
-    path = tmp_path/'results/baseline-batches/0.json'
-    raw = read_json(path); passing, failing = raw['methods'][:2]
-    passing.pop('lines'); failing.pop('lines'); failing.update(state='fail', message='saved failure')
-    write_json(path, raw, compress=True)
-    before = len(jobs)
-    if failures == 'stop':
-        with pytest.raises(RuntimeError, match='Frozen methods failed the control at t'):
-            control.run(tmp_path, config)
-        assert {(t['class'], t['method']) for t in jobs[-1]['methods']} == {(r['class'], r['method']) for r in (passing, failing)}
-        return
-    control.run(tmp_path, config)
-    assert len(jobs) == before+1
-    assert [(t['class'], t['method']) for t in jobs[-1]['methods']] == [(passing['class'], passing['method'])]
-    rows = {(t['class'], t['method']):t for t in read_json(path)['methods']}
-    assert 'lines' in rows[passing['class'], passing['method']]
-    kept = rows[failing['class'], failing['method']]
-    assert kept['state'] == 'fail' and kept['message'] == 'saved failure' and 'lines' not in kept
-    assert batch.stage_complete(tmp_path, config, 'control')
-
-
-def test_excluded_control_failures_need_no_lines():
-    rows = [dict(state='pass', lines=[]), dict(state='fail'), dict(state='absent')]
-    assert batch.complete_lines(dict(methods=rows), retained_only=True)
-    assert not batch.complete_lines(dict(methods=rows))
-    assert not batch.complete_lines(dict(methods=[*rows, dict(state='pass')]), retained_only=True)
-    assert batch.control_lines(dict(survival={'control_failures':'exclude'})) == 'retained'
-    assert batch.control_lines(dict(survival={'control_failures':'stop'})) is True
+    worker = JavaMavenAdapter.worker
+    def fail_b_at_anchor(self, job):
+        raw = worker(self, job)
+        if job['index'] == 0:
+            for t in raw['methods']:
+                if t['method'] == 'b': t.update(state='error', message='first line')
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter, 'worker', fail_b_at_anchor)
+    survive.run(tmp_path, config); cover.run(tmp_path, config)
+    assert all(len(j['methods']) == 3 for j in jobs)
+    rows = read_csv(tmp_path/'results/survival.csv')
+    assert [(r['dev_alive'], r['dev_broken'], r['dev_recovered']) for r in rows[:3]] == [('1','1','0'), ('1','0','0'), ('1','1','1')]
+    assert [(r['child_alive'], r['child_broken']) for r in rows[:3]] == [('0','1'), ('0','0'), ('1','0')]
+    changes = [(r['index'], r['group'], r['id'].rsplit('|',1)[-1], r['change']) for r in read_csv(tmp_path/'results/state-changes.csv')]
+    assert changes[:2] == [('0','dev','b','broke'), ('0','child','b','broke')]
+    assert read_json(tmp_path/'results/survival-consistency.json')['index_zero_from_anchor']
+    assert (tmp_path/'results/frozen-denominators.json').read_bytes() == original
+    assert read_json(tmp_path/'results/denominators.json') == {'dev':2, 'child':1, 'o':1}
+    assert not (tmp_path/'results/control').exists() and not (tmp_path/'results/control-at-t.json').exists()
+    assert read_json(tmp_path/'results/raw/0-dev.json')['phase'] == 'A'
 
 
 def test_status_labels_counts_of_the_removed_cumulative_rule(tmp_path):
@@ -706,8 +674,6 @@ def test_batch_status_before_screening(tmp_path, monkeypatch, capsys, checkpoint
     assert all(f'{stage:10} pending' in text for stage in STAGES)
     for stage in STAGES:
         assert snapshot(tmp_path, stage, config)['status'] == 'pending'
-    assert snapshot(tmp_path, 'control', config)['total'] is None
-    assert not batch.stage_complete(tmp_path, config, 'control')
     assert not batch.stage_complete(tmp_path, config, 'survive')
     assert main(['status', str(tmp_path), '--no-panel']) == 0
     assert 'survive    pending' in capsys.readouterr().out
@@ -734,7 +700,7 @@ def test_batch_audits_are_read_only(tmp_path, monkeypatch, summary_present, deny
     (tmp_path/candidate).write_text('class Rejected {}')
     write_json(tmp_path/'generated/o/round1/validation/0.json', {'file':candidate, 'methods':[]})
     jobs = []; setup_worker(monkeypatch, jobs)
-    control.run(tmp_path, config); survive.run(tmp_path, config)
+    survive.run(tmp_path, config)
     summary = tmp_path/'results/policy/excluded-sources.json'
     assert read_json(summary) == {'o/t':{'kept':1, 'rejected':1, 'scratch':0}}
     assert all(j['excluded_files'] == [candidate] for j in jobs)
@@ -754,13 +720,11 @@ def test_batch_audits_are_read_only(tmp_path, monkeypatch, summary_present, deny
     if deny_writes:
         monkeypatch.setattr(os, 'open', read_only)
     monkeypatch.setattr(batch, 'measurement_session', lambda *_: pytest.fail('audit opened a measurement session'))
-    for stage, total in [('control',1), ('survive',6)]:
-        assert batch.stage_complete(tmp_path, config, stage)
-        assert len(items(tmp_path, stage, config, {})[0]) == total
-    assert snapshot(tmp_path, 'control', config)['done'] == 4
-    assert snapshot(tmp_path, 'survive', config)['done'] == 6
-    assert '6/6 commits' in describe(tmp_path, 'survive', config)
-    assert '6/6 commits' in status(tmp_path, config)
+    assert batch.stage_complete(tmp_path, config, 'survive')
+    assert len(items(tmp_path, 'survive', config, {})[0]) == 7
+    assert snapshot(tmp_path, 'survive', config)['done'] == 7
+    assert '7/7 commits' in describe(tmp_path, 'survive', config)
+    assert '7/7 commits' in status(tmp_path, config)
     assert not attempts
     assert tree() == before  # Include inode/timestamps: rewriting identical bytes is a mutation.
 
@@ -768,7 +732,7 @@ def test_batch_audits_are_read_only(tmp_path, monkeypatch, summary_present, deny
 def test_batch_summary_excludes_unevaluated_rows_even_with_observations(tmp_path,monkeypatch):
     from test_survival.report.consistency import build
     config=fixture(tmp_path);setup_worker(monkeypatch,[])
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     original=build(tmp_path,config)
     for index in (1,3,5):
         for group,folder in [('dev','raw'),('child','raw-derived'),('o','raw')]:
@@ -776,7 +740,7 @@ def test_batch_summary_excludes_unevaluated_rows_even_with_observations(tmp_path
             write_json(path,dict(status='skipped-untouched',methods=[dict(id='stale',state='pass',selection_action='executed')]),compress=True)
     summary=build(tmp_path,config)
     assert summary['selection_totals']==original['selection_totals']
-    assert summary['selection_control']==original['selection_control']
+    assert summary['selection_anchor']==original['selection_anchor']
 
 
 @pytest.mark.java_integration

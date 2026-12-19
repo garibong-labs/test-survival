@@ -10,7 +10,10 @@ import re
 
 import yaml
 
-STAGES = ('prepare', 'scope', 'generate', 'screen', 'control', 'survive', 'cover', 'report')
+STAGES = ('prepare', 'scope', 'generate', 'screen', 'survive', 'cover', 'report')
+# Stage positions of the configuration fingerprints. The removed control stage
+# keeps its slot, so the hash inputs of the stages after it keep their shape.
+HASH_ORDER = ('prepare', 'scope', 'generate', 'screen', 'control', 'survive', 'cover', 'report')
 MISSING = object()
 
 
@@ -224,7 +227,7 @@ SCHEMA = {
     'generators': Field(list, []),
     'screen': {'stable_runs': integer(3), 'dedup': enum('exact-body', 'exact-body'),
                'matching': enum('none', 'none', 'subsample-to-dev'), 'exclude': Field(dict, {})},
-    'survival': {'control_failures': enum('stop', 'stop', 'exclude'), 'selection': enum('all', 'all', 'affected'), 'execution': enum('legacy', 'legacy', 'batch'), 'definition': enum('per-commit-fixed-denominator', 'per-commit-fixed-denominator'),
+    'survival': {'selection': enum('all', 'all', 'affected'), 'execution': enum('legacy', 'legacy', 'batch'), 'definition': enum('per-commit-fixed-denominator', 'per-commit-fixed-denominator'),
                  'flaky_rerun': integer(1, 0), 'build_fail': enum('carry-over', 'carry-over'),
                  'environment_errors': {'patterns': Field(list, []), 'max_reruns': integer(3, 0),
                                         'backoff_seconds': Field(float, 5, minimum=0)}},
@@ -388,6 +391,10 @@ REMOVED_VALUES = {('survival', 'definition'): ('cumulative-fixed-denominator', '
 LAST_CUMULATIVE_COMMIT = 'b1174d6'
 # Part of the identity of survive, cover and report (see stage_inputs).
 SURVIVAL_RULE = 'per-commit'
+# Survive measures the anchor t as its first index and counts a method that
+# does not pass there as broken at index 0. Part of the same identity.
+ANCHOR_RULE = 'measured-in-survive'
+LAST_CONTROL_COMMIT = '4cc0b43'
 
 
 def validate(data):
@@ -397,6 +404,11 @@ def validate(data):
         if isinstance(data, dict) and isinstance(data.get(section), dict) and data[section].get(key) == removed:
             raise ConfigError(f'{section}.{key}: {removed} was removed; this tool judges every method at every evaluated commit '
                               f'({section}.{key}: {current}). The last tool commit supporting {removed} is {LAST_CUMULATIVE_COMMIT}')
+    if isinstance(data, dict) and isinstance(data.get('survival'), dict) and 'control_failures' in data['survival']:
+        raise ConfigError('survival.control_failures was removed with the control stage: screen (generated tests) and '
+                          'prepare (developer tests) keep only methods that pass at t, and survive measures t as index 0, '
+                          'where a method that does not pass counts as broken. Delete the key. The last tool commit '
+                          f'supporting it is {LAST_CONTROL_COMMIT}')
     c = _validate(data, SCHEMA)
     # Scope is the historical wire format, including when requested explicitly.
     if c['coverage']['universe'] == 'scope':
@@ -487,8 +499,6 @@ def validate(data):
                 raise ConfigError(prefix + 'params.prompts: allowed values: ZSL, FSL, CoT, ToT, GToT; list must be nonempty')
         generators.append(g)
     c['generators'] = generators
-    if 'control_failures' not in data.get('survival', {}):
-        c['survival'].pop('control_failures', None)
     if 'exclude' not in data.get('screen', {}):
         c['screen'].pop('exclude')
     else:
@@ -626,8 +636,6 @@ def record_runner_inputs(runner):
 def survival_inputs(config):
     """Resolved measurement settings with the historical legacy shape."""
     result = dict(config['survival'])
-    # Admission after control does not change a method's measurement.
-    result.pop('control_failures', None)
     if result.get('selection') == 'all': result.pop('selection', None)
     if result.get('execution', 'legacy') == 'legacy':
         result.pop('execution', None)
@@ -680,7 +688,7 @@ def result_inputs(config):
 def stage_inputs(c, stage, group=None, *, legacy=False):
     if stage not in STAGES:
         raise ConfigError(f'stage: allowed values: {", ".join(STAGES)}')
-    index = STAGES.index(stage)
+    index = HASH_ORDER.index(stage)
     c = _written_hash_inputs(c) if legacy else result_inputs(c)
     for g in c.get('dev', {}).get('groups', []):
         if index <= 3 or g.get('frozen', True):
@@ -721,7 +729,7 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
     if index >= 5:
         # The rule is a default the YAML may omit, so the written keys alone
         # cannot tell these results from ones measured under the removed rule.
-        data = {**data, 'survival_rule': SURVIVAL_RULE}
+        data = {**data, 'survival_rule': SURVIVAL_RULE, 'anchor_rule': ANCHOR_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
     return data

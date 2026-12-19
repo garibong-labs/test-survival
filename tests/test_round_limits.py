@@ -75,11 +75,11 @@ def archived(tmp_path, monkeypatch):
 def test_lower_and_raise_reuse_archives_without_calls_or_credentials(archived):
     exp,old,screened=archived
     c=deepcopy(old);c['generators'][1]['rounds']['max']=1
-    assert [stage_hash(old,s)!=stage_hash(c,s) for s in STAGES] == [False,False,True,True,True,True,True,True]
+    assert [stage_hash(old,s)!=stage_hash(c,s) for s in STAGES] == [False,False,True,True,True,True,True]
     assert stage_hash(old,'generate','ktester')==stage_hash(c,'generate','ktester')
     assert stage_hash(old,'generate','ouedraogo')!=stage_hash(c,'generate','ouedraogo')
     higher=exp/'generated/ouedraogo/round2'; before=snapshot(higher)
-    write_json(exp/'state/control.json', dict(status='failed',config_hash=stage_hash(old,'control')))
+    write_json(exp/'state/survive.json', dict(status='failed',config_hash=stage_hash(old,'survive')))
     _run(exp,c,selected=['generate','screen'])
     assert screened and set(screened)=={'round1'}
     manifest=read_json(exp/'generated/ouedraogo/rounds.json')

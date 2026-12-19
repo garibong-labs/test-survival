@@ -155,8 +155,8 @@ def run_group(adapter, index, group, rows, label, *, coverage=True, production=N
 
 
 def frozen_rows(exp, config):
-    from ..denominators import frozen_after_control
-    frozen = frozen_after_control(exp, config)
+    from ..denominators import frozen_population
+    frozen = frozen_population(exp, config)
     return {g: frozen[g] for g in group_names(config)}
 
 

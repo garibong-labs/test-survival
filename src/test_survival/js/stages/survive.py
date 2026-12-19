@@ -1,10 +1,10 @@
-"""survive for JavaScript: judge every frozen test at every evaluated commit."""
+"""survive for JavaScript: judge every frozen test at t and at every evaluated commit."""
 from ...config import group_names
 from ...io import read_csv, read_json, result_exists, write_csv, write_json
 from ...pipeline import log
 from ...runner.dispatch import dispatch
 from ...stages.survive import aggregate, skipped_commits
-from ..common import adapter as make_adapter, frozen_rows, measurement_key, run_group
+from ..common import adapter as make_adapter, anchor_sha, frozen_rows, measurement_key, run_group
 
 
 def run(exp, config):
@@ -20,7 +20,10 @@ def run(exp, config):
             for group in groups:
                 write_json(exp/f'results/raw/{row["index"]}-{group}.json', dict(index=int(row['index']), sha=row['sha'], group=group,
                                                                                   phase='A', status='skipped-untouched'), compress=True)
-    evaluated = [r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build'] == 'ok']
+    # The anchor t is the first measured index: a test that does not pass
+    # there counts as broken at index 0 (stages/survive.py aggregate).
+    evaluated = [dict(index='0', sha=anchor_sha(exp)),
+                 *(r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build'] == 'ok')]
 
     shas = {int(r['index']): r['sha'] for r in evaluated}
     keys = {}

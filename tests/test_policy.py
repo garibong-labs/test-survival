@@ -129,6 +129,7 @@ def baseline(tmp_path):
     write_json(root/'population/scope.json',dict(classes=[dict(file='src/main/java/A.java',**{'class':'A'})]))
     write_csv(root/'results/commits.csv',commits,list(commits[0]))
     curves = [dict(index=0,sha=anchor,date='2026-01-01',subject='anchor',evaluated='yes',**{'dev-scope_alive':1,'dev-scope_broken':0,'dev-scope_recovered':0,'dev-scope_never_failed':1})]
+    write_json(root/'results/raw/0-dev-scope.json',dict(status='evaluated',methods=[dict(t,state='pass')]))
     for r in commits:
         curves.append(dict(r,evaluated='yes',**{'dev-scope_alive':int(r['index']<2),'dev-scope_broken':int(r['index']==2),'dev-scope_recovered':0,'dev-scope_never_failed':int(r['index']<2)}))
         write_json(root/f'results/raw/{r["index"]}-dev-scope.json',dict(status='evaluated',methods=[dict(t,state='pass' if r['index']<2 else 'fail')]))

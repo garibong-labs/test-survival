@@ -8,7 +8,7 @@ import shutil
 
 import yaml
 
-from .denominators import frozen_after_control
+from .denominators import frozen_population
 from .config import survival_inputs, MISSING, ConfigError, UniqueLoader, canonical_hash, runner_inputs, validate, execution_groups
 from .io import compressed_result, logical_glob, open_result, resolve_path, result_exists, result_hash, now, read_csv, read_json, write_json
 from .pipeline import PipelineError, invalidate
@@ -158,7 +158,6 @@ def identity(exp, config):
                 dev_tree_sha256=tree_hash(exp/'dev/src-test-t'),
                 measurement_settings=dict(project={k: v for k, v in config['project'].items() if k != 'repo'},
                                           runner=runner_inputs(config['runner']), survival=survival_inputs(config),
-                                          control_failures=config['survival'].get('control_failures', 'stop'),
                                           stable_runs=config['dev']['stable_runs'], unmapped=config['dev']['unmapped'], discovery=config['dev'].get('discovery', 'source'),
                                           coverage=config['coverage']))
     if config['survival'].get('execution') == 'batch':
@@ -179,7 +178,9 @@ def _divergence(actual, expected, prefix=''):
 
 
 def check_identity(actual, expected, *, advice=''):
-    # Manifests written before dev.unmapped used the default error policy.
+    # Manifests written before dev.unmapped used the default error policy. A
+    # source measured with the removed `survival.control_failures: exclude`
+    # surveyed fewer methods than it froze and is refused.
     actual = {**actual, 'measurement_settings': {'unmapped': 'error', 'discovery': 'source', 'control_failures': 'stop', **actual.get('measurement_settings', {})}}
     expected = {**expected, 'measurement_settings': {'unmapped': 'error', 'discovery': 'source', 'control_failures': 'stop', **expected.get('measurement_settings', {})}}
     labels = dict(project_repo='project repo', anchor_sha='anchor sha', commit_shas='commit sha sequence',
@@ -207,8 +208,7 @@ def import_results(exp, source, config):
                and g['denominator'] == source_groups[g['name']][1]['denominator']]
     if not matched:
         raise PipelineError('dev-results: no Dev groups have matching names and denominator rules')
-    frozen = frozen_after_control(source, source_config, {})
-    screened = read_json(source/'results/frozen-denominators.json', {})
+    frozen = frozen_population(source, source_config, {})
     plan, groups = {}, {}
     last = len(source_identity['commit_shas'])
     if config['dev'].get('discovery', 'source') == 'build':
@@ -235,6 +235,8 @@ def import_results(exp, source, config):
         group_paths = []
         pattern = re.compile(r'(\d+)-'+re.escape(name)+r'(?:\.[^/]+|-lines\.csv)$')
         for folder in ('raw', 'raw-derived', 'coverage', 'raw-coverage', 'control'):
+            # `control` holds the anchor record of a source measured while
+            # control was a stage of its own (see below).
             for path in logical_glob(source/'results'/folder):
                 found = pattern.fullmatch(path.name)
                 # A record beyond the last commit is left over from a longer range:
@@ -255,12 +257,19 @@ def import_results(exp, source, config):
                     group_paths[position] = target
         check_source_rule(source, name, group_paths, plan, {m['id'] for m in frozen[name]},
                           batch=source_config['survival'].get('execution') == 'batch')
-        control = f'results/control/0-{name}.json'
-        if control not in plan:
-            raise PipelineError(f'dev-results: missing control result for {name} in {source}')
+        anchor = f'results/{target_folder}/0-{name}.json'
+        legacy = f'results/control/0-{name}.json'
+        if legacy in plan:
+            # The anchor t is index 0 of survive. Earlier sources measured it in
+            # a control stage of its own, with the same verdicts and lines.
+            position = group_paths.index(legacy)
+            if anchor in plan:
+                plan.pop(legacy); group_paths.pop(position)
+            else:
+                plan[anchor] = plan.pop(legacy); group_paths[position] = anchor
+        if anchor not in plan:
+            raise PipelineError(f'dev-results: missing anchor survival result (index 0) for {name} in {source}')
         groups[name] = dict(denominator=group['denominator'], frozen=frozen[name], files=group_paths, raw_folder=target_folder)
-        if screened[name] != frozen[name]:
-            groups[name]['screened'] = screened[name]
     for target, path in plan.items():
         if not result_exists(path):
             raise PipelineError(f'dev-results: missing source file {path}')
@@ -281,7 +290,7 @@ def import_results(exp, source, config):
         (exp/UNMAPPED_AUDIT).unlink(missing_ok=True)
     refresh_unmapped_metadata(exp)
     destination_frozen = read_json(exp/'results/frozen-denominators.json', {})
-    destination_frozen.update({name: record.get('screened', record['frozen']) for name, record in groups.items()})
+    destination_frozen.update({name: record['frozen'] for name, record in groups.items()})
     write_json(exp/'results/frozen-denominators.json', destination_frozen)
     counts = read_json(exp/'results/denominators.json', {})
     counts.update({name: len(record['frozen']) for name, record in groups.items()})
@@ -312,20 +321,18 @@ def imported_groups(exp, config, stage=None, *, provenance=None):
         return {}
     check_identity(identity(exp, config), record['compatibility'], advice=DETACH)
     check_unmapped_audit(exp, record)
-    frozen = (read_json(exp/'results/frozen-denominators.json', {}) if stage == 'control'
-              else frozen_after_control(exp, config, {}))
+    frozen = frozen_population(exp, config, {})
     for name, item in groups.items():
         if current[name]['denominator'] != item['denominator']:
             raise PipelineError(f'dev-results refused: denominator rule changed for {name}')
-        expected = item.get('screened', item['frozen']) if stage == 'control' else item['frozen']
-        if stage and frozen.get(name) != expected:
+        if stage and frozen.get(name) != item['frozen']:
             raise PipelineError(f'dev-results refused: frozen denominator changed for {name}; rerun screen')
         if stage:
-            folders = {'control': ('control',), 'survive': ('raw', 'raw-derived'),
+            folders = {'survive': ('raw', 'raw-derived'),
                        'cover': ('raw-coverage', 'coverage')}[stage]
             for path in item['files']:
                 if Path(path).parts[1] in folders:
-                    if stage != 'control' and record.get('survival_rule') != SURVIVAL_RULE:
+                    if record.get('survival_rule') != SURVIVAL_RULE:
                         raise PipelineError(f'dev-results refused: imported records of {name} were {OLD_RULE}{DETACH}')
                     require_record(exp, record, path)
     return groups

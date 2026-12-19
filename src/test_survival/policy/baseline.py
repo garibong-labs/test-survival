@@ -1,5 +1,5 @@
 """Read-only baseline access, including pre-framework evidence."""
-from ..denominators import frozen_after_control
+from ..denominators import frozen_population
 from pathlib import Path
 from shlex import quote
 import subprocess
@@ -50,14 +50,9 @@ class Baseline:
             raise ConfigError(f'Baseline was measured with SURVIVAL_JVM_TEST_TIERS={measured}; run its policies with the same value')
         self.repo = Path(self.config['project']['repo']).expanduser().resolve()
         self.groups = self.options['groups']
-        self.frozen = frozen_after_control(self.path, self.config)
+        self.frozen = frozen_population(self.path, self.config)
         if self.frozen is None or set(self.groups) - self.frozen.keys():
             raise ConfigError('policies.groups must be frozen-denominators.json keys')
-        screened = read_json(self.path/'results/frozen-denominators.json')
-        retained = {g: {t['id'] for t in rows} for g, rows in self.frozen.items()}
-        self.control_exclusions = {g: {(t['class'], t['method']) for t in rows
-                                      if t['id'] not in retained[g]}
-                                   for g, rows in screened.items()}
         self.commits = read_csv(self.path/'results/commits.csv')
         self.curves = read_csv(self.path/'results/survival.csv')
         self.anchor = read_json(self.path/'results/anchor.json')
@@ -130,7 +125,9 @@ class Baseline:
         return subprocess.check_output(['git', '-C', str(self.repo), *args], text=True).strip()
 
     def raw_path(self, index, group):
-        for folder in ('raw-derived', 'raw'):
+        # A baseline measured while control was a stage of its own keeps its
+        # anchor record (index 0) in results/control.
+        for folder in ('raw-derived', 'raw', *(('control',) if index == 0 else ())):
             path = self.path/f'results/{folder}/{index}-{group}.json'
             if result_exists(path):
                 return path

@@ -1,4 +1,4 @@
-"""cover for JavaScript: line maps from the per-test lines that survive and control saved.
+"""cover for JavaScript: line maps from the per-test lines that survive saved.
 
 No test runs here. At each coverage index the executable line universe is
 computed from the source text (statement start lines of the scope files, or of
@@ -22,7 +22,7 @@ def line_maps(exp, config, adapter, index, files, groups):
     coordinates = sorted((file, line) for file, info in universe['files'].items() for line in info['lines'])
     known = set(coordinates)
     for group in groups:
-        raw = read_json(exp/(f'results/control/0-{group}.json' if index == 0 else f'results/raw/{index}-{group}.json'))
+        raw = read_json(exp/f'results/raw/{index}-{group}.json')
         covered, passing = set(), set()
         for method in raw['methods']:
             if method['state'] in NOT_RUN:
@@ -69,7 +69,7 @@ def run(exp, config):
     for i in sorted(indices):
         if i and read_json(exp/f'results/builds/{i}.json', {}).get('build') != 'ok':
             continue
-        if not all(result_exists(exp/(f'results/control/0-{g}.json' if i == 0 else f'results/raw/{i}-{g}.json')) for g in groups):
+        if not all(result_exists(exp/f'results/raw/{i}-{g}.json') for g in groups):
             continue
         root = adapter.root(i)
         files = adapter.production_files(root) if production else [f for f in scope_files if (root/f).is_file()]

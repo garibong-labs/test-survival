@@ -7,7 +7,7 @@ from test_batch_baseline import fixture, setup_worker
 from test_survival.adapters.java_maven import JavaMavenAdapter
 from test_survival.io import read_csv, read_json, resolve_path, write_csv, write_json
 from test_survival.report import per_test, tables
-from test_survival.stages import control, cover, survive
+from test_survival.stages import cover, survive
 
 A = 'src/main/java/A.java'
 # `a` covers line 1 and `b` line 2 of the two changed lines; `c` (group o) covers none.
@@ -28,7 +28,7 @@ def measured(tmp_path, monkeypatch):
         return dict(index=job['index'], sha=job['sha'], status='evaluated', coverage_version=3, coverage_status='complete',
                     coverage_reason='', universe=[[A,1],[A,2]], files=[], compile=[], runs=[], methods=methods)
     monkeypatch.setattr(JavaMavenAdapter, 'worker', worker)
-    control.run(tmp_path, config); survive.run(tmp_path, config); cover.run(tmp_path, config)
+    survive.run(tmp_path, config); cover.run(tmp_path, config)
     return config, jobs
 
 

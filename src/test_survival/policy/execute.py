@@ -351,7 +351,7 @@ def survive(b, plan, pools, step):
         # baseline raw records and never reads them.
         return {key(t) for p in policies for s in current[p].values() if s['segment'] > 1 for t in s['tests']}
     for commit in b.curves:
-        index = int(commit['index']); evaluable = index > 0 and b.evaluable(index)
+        index = int(commit['index']); evaluable = b.evaluable(index)
         if index > prefetched_until:
             end = next((i for i in boundaries if i >= index),int(b.curves[-1]['index']))
             window_digests = {execution_id(t) for gs in current.values() for s in gs.values() if s['segment'] > 1 for t in s['tests']}

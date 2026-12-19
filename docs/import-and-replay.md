@@ -71,8 +71,8 @@ or the import is detached.
 Every Dev group with the same name and denominator rule is reused. The import
 retains the already-identical frozen test tree, copies shared baselines, maps each
 matching group's denominator by name, and copies its raw survival, derived survival, coverage XML/line maps,
-raw coverage, and control records. Unmatched groups retain their denominators.
-Scope and screen retain the imported frozen populations. Control, survive, and
+raw coverage, and anchor records (`results/raw/0-<group>.json`; a source measured with the removed `control` stage keeps them in `results/control/`, and the import moves them). Unmatched groups retain their denominators.
+Scope and screen retain the imported frozen populations. Survive and
 cover skip imported Dev groups and run the remaining groups; report recomputes
 aggregates from both imported and newly measured records.
 

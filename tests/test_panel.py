@@ -198,19 +198,10 @@ def test_watch_ctrl_c_restores_terminal(tmp_path, config, monkeypatch):
     assert read_json(tmp_path/'state/run.json')['status'] == 'running'
 
 
-def test_control_counts_methods_and_report_counts_fresh_tables(tmp_path, config):
-    from test_survival.adapters.java_maven import JavaMavenAdapter
-    adapter = JavaMavenAdapter(tmp_path, config)
-    (tmp_path/'T.java').write_text('class T {}')
-    methods = [{'id': 'one', 'file': 'T.java'}, {'id': 'two', 'file': 'T.java'}]
-    write_json(tmp_path/'results/frozen-denominators.json', {'dev': methods})
-    write_json(tmp_path/'results/anchor.json', {'sha': 'anchor'})
-    write_json(tmp_path/'results/control/0-dev.json', {'sha': 'anchor', 'input_sha256': adapter.run_fingerprint(methods),
-               'runner_sha256': adapter.provenance(), 'methods': [{'state': 'pass'}, {'state': 'fail'}]})
-    p = snapshot(tmp_path, 'control', config)
-    assert (p['done'], p['total'], p['unit']) == (2, 2, 'methods')
+def test_report_counts_fresh_tables(tmp_path, config):
     start = datetime.now(timezone.utc)-timedelta(seconds=10)
     write_json(tmp_path/'state/report.json', {'status': 'running', 'started': start.isoformat()})
+    (tmp_path/'results').mkdir()
     (tmp_path/'results/table1-survival-by-event.md').write_text('table')
     p = snapshot(tmp_path, 'report', config)
     assert (p['done'], p['total'], p['unit']) == (1, 6, 'tables')  # Tables 1 to 5 and coverage at t
@@ -381,30 +372,6 @@ def test_stale_completed_stage_is_distinct_from_pending(tmp_path, config):
     write_json(tmp_path/'state/prepare.json', {'status': 'completed', 'config_hash': 'old'})
     _, stages = panel_lines(tmp_path, config)
     assert '~prepare' in stages and '-scope' in stages
-
-
-def test_control_reuses_provenance_and_anchor_for_all_groups(tmp_path, config, monkeypatch):
-    import test_survival.progress as module
-    from test_survival.adapters.java_maven import JavaMavenAdapter
-    write_json(tmp_path/'results/frozen-denominators.json', {'dev': [], 'k': []})
-    write_json(tmp_path/'results/anchor.json', {'sha': 'anchor'})
-    adapter = JavaMavenAdapter(tmp_path, config)
-    for group in ('dev', 'k'):
-        write_json(tmp_path/f'results/control/0-{group}.json', {'sha': 'anchor', 'methods': [],
-                   'input_sha256': adapter.run_fingerprint([]), 'runner_sha256': adapter.provenance()})
-    reads, hashes = [], []
-    original_read, original_provenance = module.read_json, JavaMavenAdapter.provenance
-    def read(path, *args):
-        if path.name == 'anchor.json':
-            reads.append(path)
-        return original_read(path, *args)
-    def provenance(self):
-        hashes.append(True)
-        return original_provenance(self)
-    monkeypatch.setattr(module, 'read_json', read)
-    monkeypatch.setattr(JavaMavenAdapter, 'provenance', provenance)
-    assert snapshot(tmp_path, 'control', config)['total'] == 0
-    assert len(reads) == len(hashes) == 1
 
 
 def test_terminal_write_and_cleanup_errors_do_not_change_run_result(tmp_path, config, monkeypatch):

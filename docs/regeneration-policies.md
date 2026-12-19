@@ -324,12 +324,11 @@ The default is `true`. Selection-only groups still drive Maven baseline and
 per-method scope selection at t. This setting leaves prepare, scope, generate,
 and screen hashes unchanged. Later stages filter old frozen-denominator artifacts
 at read time, so screen need not run again. A scoped child of a selection-only
-parent executes its selected methods directly in control, survive, and cover.
+parent executes its selected methods directly in survive and cover.
 The whole frozen developer test tree is still compiled, including helpers loaded
 only by reflection, method-provider strings, or service loading. A sourcepath
 alone would not compile those helpers. It keeps its existing
-selection and denominator, and no longer needs parent raw records. Control,
-survival, coverage, and report outputs omit the selection-only group. Imported
+selection and denominator, and no longer needs parent raw records. Survival, coverage, and report outputs omit the selection-only group. Imported
 developer observations use their recorded raw/raw-derived provenance even after
 the parent becomes selection-only. New imports record the effective destination
 folder. Measurement stages exclude selection-only imports before validating or

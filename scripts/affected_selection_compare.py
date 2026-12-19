@@ -102,7 +102,7 @@ def run(root,mode,tool,policy=False,*,prepare_tool=None,resume=False,resume_from
     else:
         steps=[('prepare-scope',['run',str(exp),'--until','scope','--no-panel']),
                ('import',['import',str(exp),'--from',str(root/'generated-input'),'--what','generated'])]
-        steps += [(s,['run',str(exp),'--stage',s,'--no-panel']) for s in ('screen','control','survive','cover','report')]
+        steps += [(s,['run',str(exp),'--stage',s,'--no-panel']) for s in ('screen','survive','cover','report')]
     start=time.monotonic();retained=0
     data=dict(mode=mode,policy=policy,tool_head=subprocess.check_output(['git','-C',str(tool),'rev-parse','HEAD'],text=True).strip(),steps=[])
     previous={s['stage']:s for s in prior.get('steps',[])} if resume else {}
@@ -223,7 +223,8 @@ def compare(root,policy=False):
             for group in groups:
                 observed={}
                 for mode,exp in exps.items():
-                    path=exp/f'results/{"raw" if index else "control"}/{index}-{group}.json'
+                    path=exp/f'results/raw/{index}-{group}.json'
+                    if not index and not result_exists(path):path=exp/f'results/control/0-{group}.json'
                     derived=exp/f'results/raw-derived/{index}-{group}.json'
                     if index and result_exists(derived):path=derived
                     observed[mode]={t['id']:t for t in read_json(path)['methods']}
@@ -258,7 +259,7 @@ if __name__=='__main__':
     p.add_argument('--tool',type=Path,default=Path(__file__).resolve().parents[1])
     p.add_argument('--prepare-tool',type=Path,help='Optional pinned tool for reusable preparation/scope evidence')
     p.add_argument('--resume',action='store_true',help='Keep successfully timed steps of an interrupted run')
-    p.add_argument('--resume-from',choices=['prepare-scope','import','screen','control','survive','cover','report','plan','run'],
+    p.add_argument('--resume-from',choices=['prepare-scope','import','screen','survive','cover','report','plan','run'],
                    help='Resume an unfinished comparison from this stage, archiving earlier attempts')
     a=p.parse_args();a.root.mkdir(parents=True,exist_ok=True)
     if a.action=='setup':setup(a.root,a.project)

@@ -182,7 +182,7 @@ def test_selection_only_preserves_completed_stage_hashes(tmp_path):
     before=validate(raw);raw['dev']['groups'][0]['frozen']=False;after=validate(raw)
     for stage in ('prepare','scope','generate','screen'):
         assert stage_hash(before,stage)==stage_hash(after,stage)
-    for stage in ('control','survive','cover'):
+    for stage in ('survive','cover'):
         assert stage_hash(before,stage)!=stage_hash(after,stage)
 
 
@@ -214,9 +214,9 @@ def test_baseline_accepts_selection_only_parent_without_raw_records(baseline):
     assert Baseline(exp,config).raw(1,'dev-scope')['methods'][0]['state']=='pass'
 
 
-def test_selection_only_parent_is_skipped_by_control_survive_cover_and_report(tmp_path,monkeypatch):
+def test_selection_only_parent_is_skipped_by_survive_cover_and_report(tmp_path,monkeypatch):
     from contextlib import nullcontext
-    from test_survival.stages import control, survive, cover
+    from test_survival.stages import survive, cover
     from test_survival.report import tables, consistency, figures
     from test_survival.dashboard.build import unified
     config=validate(dict(name='fixture',anchor='t',project=dict(repo=str(tmp_path)),
@@ -246,9 +246,8 @@ def test_selection_only_parent_is_skipped_by_control_survive_cover_and_report(tm
             calls.append(('B',index,group));assert group=='dev-scope'
             write_csv(tmp_path/f'results/coverage/{index}-{group}-lines.csv',[dict(file='src/main/java/A.java',line=1,covered='yes')],['file','line','covered'])
             return dict(status='evaluated')
-    for stage in (control,survive,cover):monkeypatch.setattr(stage,'JavaMavenAdapter',Adapter)
-    control.run(tmp_path,config);survive.run(tmp_path,config);cover.run(tmp_path,config)
-    assert read_json(tmp_path/'results/control-at-t.json').keys()=={'dev-scope'}
+    for stage in (survive,cover):monkeypatch.setattr(stage,'JavaMavenAdapter',Adapter)
+    survive.run(tmp_path,config);cover.run(tmp_path,config)
     assert 'dev_alive' not in read_csv(tmp_path/'results/survival.csv')[0]
     assert not (tmp_path/'results/raw-derived/1-dev-scope.json').exists()
     assert 'scope_dev_covered' not in read_csv(tmp_path/'results/changed-lines.csv')[0]
@@ -257,7 +256,7 @@ def test_selection_only_parent_is_skipped_by_control_survive_cover_and_report(tm
     assert unified(tmp_path)['denominators']=={'dev-scope':1}
     summary=consistency.build(tmp_path,config)
     assert summary['denominators']=={'dev-scope':1}
-    assert set(calls)=={('control',0,'dev-scope'),('A',1,'dev-scope'),('B',0,'dev-scope'),('B',1,'dev-scope')}
+    assert set(calls)=={('A',0,'dev-scope'),('A',1,'dev-scope'),('B',0,'dev-scope'),('B',1,'dev-scope')}
 
 
 def test_screening_exclusions_keep_helpers_without_modifying_pool(tmp_path):

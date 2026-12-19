@@ -231,6 +231,12 @@ _FROZEN_TREE_EQUIVALENT = {
     # repairs keeps the verdicts the previous revision recorded.
     'd78cfeda748983c0ec46ee5eb9434c8839360fe289e2a1fe2d27834fb77428b8':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
+    # batch.py measuring the anchor (index 0) in the survive stage, after the
+    # control stage was removed. The anchor job sends the same methods, sha and
+    # options as control did, and every later index is measured as before; the
+    # anchor row is now audited for usable lines like every other row.
+    '542dd173be573a5b77daf725863b361e6b545b9223b23728359a0d4bdb70a4c2':
+        'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':
         '6cbf7d5dcaa136f148e63dedb04f47618ab3ee4354e630e20b20dc36a1876997',

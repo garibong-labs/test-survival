@@ -106,7 +106,7 @@ runs the project's offline Maven test phase and limits developer candidates to
 source methods with at least one executed, non-skipped Surefire invocation. The
 same rule applies to developer regeneration pools. Omitted settings retain
 `source` discovery. Exclusions and unmapped report entries are audited separately;
-control, survival, and policy execution still use the tool's test runner.
+survival and policy execution still use the tool's test runner.
 Each discovery/stability run requires XML evidence in the configured module's
 `target/surefire-reports`; unsupported report locations or missing reports stop
 preparation instead of accepting an empty population.
@@ -177,31 +177,16 @@ With `dev.discovery: source`, `prepare` stops by default when a baseline test ca
 
 Use `range.skip_untouched` to skip irrelevant commits for every group while retaining commit indices. Use `survival.environment_errors` to retry failures whose messages match configured patterns.
 
-## Control failures
+## Failures at the anchor
 
-Use `survival.control_failures: exclude` to drop methods that fail the control
-at the anchor instead of stopping the experiment:
-
-```yaml
-survival:
-  control_failures: exclude     # stop (default) | exclude
-```
-
-Control still measures every frozen method and preserves its full observations
-in `results/control-at-t.json`. Exclusion writes `results/control-excluded.json`
-(group to method IDs, including empty groups) and `results/control-excluded.csv`
-(group, class, method, file, state, first message line). `control-at-t.md` and the
-report disclose each group's excluded count and denominator used. The screen
-artifact `results/frozen-denominators.json` stays unchanged; subsequent survival,
-coverage, reports, progress, Dev result imports and policy baseline snapshots use
-the filtered population. Policy runs reuse baseline control rather than running
-another control; regeneration pools also omit its excluded class/method pairs.
-
-Omitting this key keeps the validated configuration and every stage hash unchanged.
-Writing it changes survive, cover and report hashes, leaving control and all earlier
-hashes unchanged. With `exclude`, a failed batch control resumes from its compatible
-saved anchor measurement without re-executing methods, including failures without
-coverage lines. The default `stop` still raises when any frozen method fails.
+`survive` measures every frozen method at the anchor `t` as row `#0`. A method that
+does not pass there counts as broken at `#0`; it stays in the denominator and counts
+again once it passes at a later commit. Earlier versions had a separate `control`
+stage that ran every frozen method once more at `t` and either stopped or, with
+`survival.control_failures: exclude`, removed the failing methods from the
+denominator. Both the stage and the setting were removed; a configuration that
+still writes the setting fails validation. The last tool commit supporting them
+is `4cc0b43`.
 
 ## Batch execution
 
@@ -215,7 +200,7 @@ survival: {execution: batch}
 ```
 
 `survival.execution` defaults to `legacy`; omitted settings keep existing result
-fingerprints. Batch measures control at t and each evaluable index with the
+fingerprints. Batch measures `t` and each evaluable index with the
 shared policy worker: the developer source root compiles once on the successful path,
 each generated test file compiles apart from the other test files of its folder, and tests run in bounded JVM chunks. Survival and per-test **scope** line hits
 come from the same pass. `cover` only aggregates these records; it does not run
@@ -251,7 +236,7 @@ resources change, its resolved third-party classpath changes, or relevant compil
 settings in any repository POM change. A method that did not pass at its most
 recent execution is rerun at every evaluated commit until it passes, so an
 earlier pass is never carried over a failure. Missing or unbounded evidence
-executes conservatively. Control at t can seed the first segment. Carried methods retain
+executes conservatively. Carried methods retain
 state and scope lines, with their actual execution index recorded in raw results.
 
 Affected commit indices run in order. Within each index, the worker compiles
@@ -287,7 +272,7 @@ survival run /absolute/path/to/target-fork/experiments/first-run --background
 The command prints the process ID and background log path. Stages run in this order:
 
 ```text
-prepare → scope → generate → screen → control → survive → cover → report
+prepare → scope → generate → screen → survive → cover → report
 ```
 
 Screening keeps methods that pass every configured anchor run and removes exact whitespace-stripped duplicate bodies.
@@ -296,7 +281,7 @@ Screening keeps methods that pass every configured anchor run and removes exact 
 
 Survival uses a fixed denominator and judges every method at every evaluated commit. A group's survival at a commit is the number of its methods passing there. A method that does not pass is run again at the next evaluated commit and counts again once it passes, so the curve can rise as well as fall. Build failures and skipped commits carry the counts forward. `survival.csv` holds `<group>_alive` (passing), `<group>_broken` (newly broken), `<group>_recovered` and the check column `<group>_never_failed`; `state-changes.csv` lists every break and recovery, and `test-outcomes.csv` classifies each method as `always-pass`, `recovered` or `broken-at-end`.
 
-This rule (`survival.definition: per-commit-fixed-denominator`) replaced the earlier cumulative rule, under which a method that failed once stayed lost. A configuration that still writes `survival.definition: cumulative-fixed-denominator` or `coverage.groups: alive-entering` fails validation; the last tool commit supporting them is `b1174d6`. Survival values measured under the two rules are not comparable. Generated tests and developer baselines of earlier experiments stay importable (`survival import --what generated,dev-baseline`), because the prepare, scope, generate, screen and control hashes did not change; developer results (`--what dev-results`) measured under the cumulative rule are refused. Survival and coverage are checked separately: a source whose survival was measured again but whose cover stage has not completed since, or whose coverage records do not hold every method of the group, is refused before anything is copied; so is a batch source whose line maps lack the `covered_passing` column. Records beyond the last commit of the source's range, left over from a longer range, are neither checked nor copied.
+This rule (`survival.definition: per-commit-fixed-denominator`) replaced the earlier cumulative rule, under which a method that failed once stayed lost. A configuration that still writes `survival.definition: cumulative-fixed-denominator` or `coverage.groups: alive-entering` fails validation; the last tool commit supporting them is `b1174d6`. Survival values measured under the two rules are not comparable. Generated tests and developer baselines of earlier experiments stay importable (`survival import --what generated,dev-baseline`), because the prepare, scope, generate and screen hashes did not change; developer results (`--what dev-results`) measured under the cumulative rule are refused. Survival and coverage are checked separately: a source whose survival was measured again but whose cover stage has not completed since, or whose coverage records do not hold every method of the group, is refused before anything is copied; so is a batch source whose line maps lack the `covered_passing` column. Records beyond the last commit of the source's range, left over from a longer range, are neither checked nor copied.
 
 Coverage at an index is the union over every group method executed there, passing or failing; a method that did not compile or is absent contributes nothing. It measures changed production commits and their predecessors. With batch execution, `changed-lines.csv` also holds `<partition>_<group>_covered_passing` (the union restricted to methods passing at the index), and `cover` writes per-test changed-line coverage (`per-test-changed-lines*.csv`, Table 6); legacy execution leaves that column empty and writes no per-test files.
 

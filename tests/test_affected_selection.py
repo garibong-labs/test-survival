@@ -425,9 +425,9 @@ def test_outdated_policy_carry_does_not_preserve_an_unobserved_pass(tmp_path):
     assert rows[0]['state']=='fail' and 'remeasured_state' not in rows[0]
 
 
-def test_baseline_control_carries_lines_and_resume_validates_origin(tmp_path, monkeypatch):
+def test_baseline_anchor_carries_lines_and_resume_validates_origin(tmp_path, monkeypatch):
     from test_batch_baseline import fixture, setup_worker
-    from test_survival.stages import batch, control, survive
+    from test_survival.stages import batch, survive
     from test_survival.adapters.java_maven import JavaMavenAdapter
     from test_survival.io import resolve_path
     config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=3
@@ -442,11 +442,11 @@ def test_baseline_control_carries_lines_and_resume_validates_origin(tmp_path, mo
     monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
     monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
     monkeypatch.setattr(Selector,'interval',lambda *args:([],False))
-    control.run(tmp_path,config);survive.run(tmp_path,config)
+    survive.run(tmp_path,config)
     assert all(not j['methods'] for j in jobs if j['index'] > 0)
     row=read_json(tmp_path/'results/raw/6-dev.json')['methods'][0]
     assert row['selection_action']=='carried' and row['carried_from_index']==0
-    assert row['lines']==read_json(tmp_path/'results/control/0-dev.json')['methods'][0]['lines']
+    assert row['lines']==read_json(tmp_path/'results/raw/0-dev.json')['methods'][0]['lines']
     assert batch.stage_complete(tmp_path,config,'survive')
     before=len(jobs);survive.run(tmp_path,config);assert len(jobs)==before
     raw=read_json(tmp_path/'results/baseline-batches/0.json');raw['methods'][0]['lines']=[]
@@ -732,7 +732,7 @@ def test_baseline_never_carries_a_pass_over_a_failure(tmp_path, monkeypatch):
     """Only index 2 touches a dependency. `a` fails there, so index 4 requests it
     again although nothing it depends on changed; the passing methods are carried."""
     from test_batch_baseline import fixture, setup_worker
-    from test_survival.stages import batch, control, survive
+    from test_survival.stages import batch, survive
     from test_survival.adapters.java_maven import JavaMavenAdapter
     from test_survival.io import read_csv
     config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=1
@@ -747,7 +747,7 @@ def test_baseline_never_carries_a_pass_over_a_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
     monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
     monkeypatch.setattr(Selector,'interval',lambda self,old,new:(['src/main/java/A.java'] if new=='2' else [],False))
-    control.run(tmp_path,config);survive.run(tmp_path,config)
+    survive.run(tmp_path,config)
     requested={j['index']:sorted(t['method'] for t in j['methods']) for j in jobs}
     assert requested=={0:['a','b','c'],2:['a','b','c'],4:['a'],6:[]}
     rows=read_csv(tmp_path/'results/survival.csv')
@@ -887,7 +887,7 @@ def test_baseline_coverage_repair_keeps_an_execution_recorded_at_the_same_index(
     Repairing 4 makes its pass carriable, but 6 holds its own execution: its
     verdict stays and only its lines are measured again."""
     from test_batch_baseline import fixture, setup_worker
-    from test_survival.stages import control, survive
+    from test_survival.stages import survive
     from test_survival.adapters.java_maven import JavaMavenAdapter
     config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=1
     jobs=[];setup_worker(monkeypatch,jobs)
@@ -907,7 +907,7 @@ def test_baseline_coverage_repair_keeps_an_execution_recorded_at_the_same_index(
     monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
     monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
     monkeypatch.setattr(Selector,'interval',lambda self,old,new:(['src/main/java/A.java'] if new=='4' else [],False))
-    control.run(tmp_path,config);survive.run(tmp_path,config)
+    survive.run(tmp_path,config)
     row=lambda index:{t['method']:t for t in read_json(tmp_path/f'results/raw/{index}-dev.json')['methods']}['a']
     assert [(row(i)['state'],row(i)['selection_action'],'lines' in row(i)) for i in (4,6)]==[('pass','executed',False),('fail','executed',False)]
     first[0]=False; jobs.clear(); survive.run(tmp_path,config)
@@ -921,7 +921,7 @@ def test_baseline_resume_measures_again_a_pass_carried_over_a_recorded_failure(t
     the method's most recent execution did not pass, so it is executed, and the
     rejected carry does not stand in for the verdict of that execution."""
     from test_batch_baseline import fixture, setup_worker
-    from test_survival.stages import control, survive
+    from test_survival.stages import survive
     from test_survival.adapters.java_maven import JavaMavenAdapter
     from test_survival.io import read_csv
     config=fixture(tmp_path);config['survival']['selection']='affected';config['runner']['workers']['survive']=1
@@ -937,7 +937,7 @@ def test_baseline_resume_measures_again_a_pass_carried_over_a_recorded_failure(t
     monkeypatch.setattr(JavaMavenAdapter,'worker',instrumented)
     monkeypatch.setattr(Selector,'context',lambda *args:dict(known=True,entries=[]))
     monkeypatch.setattr(Selector,'interval',lambda *args:([],False))
-    control.run(tmp_path,config);survive.run(tmp_path,config)
+    survive.run(tmp_path,config)
     assert [r['dev_alive'] for r in read_csv(tmp_path/'results/survival.csv')]==['2']*7  # everything carried from t
     # Index 2 is measured again and `a` now fails there. The saved records of
     # indices 4 and 6 still carry the pass from t.

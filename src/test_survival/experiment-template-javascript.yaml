@@ -67,7 +67,6 @@ screen:
 
 survival:
   execution: batch                      # required for JavaScript: one process per group and commit, per-test lines
-  control_failures: exclude
 
 coverage:
   universe: scope                       # scope | production

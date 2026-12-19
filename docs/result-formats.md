@@ -45,9 +45,9 @@ compatibility records and layouts remain unchanged.
 
 `results/llm-<group>-denominator.csv`: `file,class,method,kind,body_hash,round,technique`. `file` is relative to the experiment folder. `technique` is the prompt type for Ouédraogo groups (`ZSL`, `FSL`, `CoT`, `ToT`, `GToT`) and `KTester` for the KTester group.
 
-`results/frozen-denominators.json`: object keyed by group; each value a list of `{class, method, kind, file, id}` with `id` = `<file>|<class>|<method>`. `results/denominators.json`: object keyed by group with integer counts used after control (screen counts until control runs).
+`results/frozen-denominators.json`: object keyed by group; each value a list of `{class, method, kind, file, id}` with `id` = `<file>|<class>|<method>`. `results/denominators.json`: object keyed by group with integer counts of the frozen population.
 
-`results/raw/<index>-<group>.json`: `index`, `sha`, `group`, `phase` (`A`), `status`, `input_sha256`, `runner_sha256` (object of file name to sha of the runner components used), `files` (list of `{file, compile: {command, cwd, exit_code, timeout, seconds, log}, runs: [same shape], methods: [...]}`), `methods` (flat list of `{class, method, kind, file, id, state, message, flaky, initial_state, selector, baseline_states}`), `requested_ids`, `whole_frozen_suite_compile` (Dev only; `{command, cwd, exit_code, timeout, seconds, log, source_count, diagnostics}`), `seconds`. A skipped commit's record is `{index, sha, group, phase: "A", status: "skipped-untouched"}` only.
+`results/raw/<index>-<group>.json` (index 0 is the anchor `t`; experiments measured with the removed `control` stage keep it in `results/control/0-<group>.json`, which policy baselines still read): `index`, `sha`, `group`, `phase` (`A`), `status`, `input_sha256`, `runner_sha256` (object of file name to sha of the runner components used), `files` (list of `{file, compile: {command, cwd, exit_code, timeout, seconds, log}, runs: [same shape], methods: [...]}`), `methods` (flat list of `{class, method, kind, file, id, state, message, flaky, initial_state, selector, baseline_states}`), `requested_ids`, `whole_frozen_suite_compile` (Dev only; `{command, cwd, exit_code, timeout, seconds, log, source_count, diagnostics}`), `seconds`. A skipped commit's record is `{index, sha, group, phase: "A", status: "skipped-untouched"}` only.
 
 Every survival job requests the full frozen denominator at every evaluated
 index, whatever earlier indices reported: a method that did not pass is run
@@ -105,7 +105,7 @@ and report formats, with these explicit differences:
   `coverage_status` is `missing` only when some group's own JVM also failed;
   its methods then come from the fallback and carry no `lines`.
   `<index>-measurement.json` retains the worker's latest measurement evidence.
-- Group raw/control records add `execution: batch`, `batch_input_sha256`,
+- Group raw records add `execution: batch`, `batch_input_sha256`,
   `measurement_source`, `coverage_version`, `coverage_status`, `coverage_reason`,
   and ignored retry settings. Methods retain baseline IDs and add source,
   resource and execution hashes plus `lines: [[file, line], ...]`. Missing
@@ -114,7 +114,7 @@ and report formats, with these explicit differences:
   not run and holds no executed line, with or without `lines` (the JVM-failure
   fallback records none), so it needs no coverage retry. Every frozen method is
   requested at every evaluated index. `coverage_status` in a batch record and
-  in these raw/control records is the status computed when the batch was
+  in these raw records is the status computed when the batch was
   measured; it is not rewritten when a later version reads the same rows as
   complete. The tool decides from the method rows, and the current status of an
   index is the one in `results/raw-coverage/<index>-<group>.json`.
@@ -150,9 +150,9 @@ and report formats, with these explicit differences:
   are empty/unavailable; `scope_*` values are populated where measured. Exposure
   counts and table 4 use pre-images in the configured universe. Skipped predecessors use the existing
   `coverage-index-aliases.json`; build failures remain unavailable.
-- Coverage aggregation and reports never execute Java tests. Index zero's hits
-  come from batch control; other indices' hits come from survival.
-- Batch control and survival publish `results/policy/excluded-sources.json`,
+- Coverage aggregation and reports never execute Java tests. Every index's
+  hits, index zero's included, come from survival.
+- Batch survival publishes `results/policy/excluded-sources.json`,
   the per-tree counts of kept, rejected and scratch sources. Status, progress
   and completed-stage audits calculate exclusions without publishing evidence,
   even when the summary is absent. Audits wait for the resolved scope, anchor,
@@ -293,11 +293,11 @@ The method's stored context always belongs to its last actual execution.
 
 Raw group projections add `selection_counts: {executed, carried}`. Baseline
 `final-summary.json` adds `selection`, post-anchor `selection_totals` per group,
-and separate `selection_control` counts. A selected compile-fail/absent method
+and separate `selection_anchor` counts for index 0. A selected compile-fail/absent method
 counts as executed for scheduling; compile/run evidence still shows whether
 its body actually ran. Repairs do not increase the logical method/index count.
 Imported pre-selection batch observations without `selection_action` use the
-same rule for summary totals, control counts, and local derived-group counts:
+same rule for summary totals, anchor counts, and local derived-group counts:
 actual pass/failure observations count as executed, explicit actions are
 preserved, and not-selected markers are excluded. Summary totals include
 only evaluable indices. Counting does not add tags to imported rows or rewrite
@@ -495,7 +495,7 @@ A completed loop can have skips. The patched KTester runtime records the class n
 
 When generation encounters an older completed KTester round without full visit evidence, it retains that round's files under `work/generation-history/` and generates fresh output under the configured round rules. The check also applies to regenerated policy pools. Importing generated KTester output requires a verified round record for each active round.
 
-KTester uses the runner’s pinned Mockito core, Jupiter extension, Byte Buddy, Byte Buddy agent and Objenesis for every generation round. It moves project copies of these jars, including `mockito-inline`, `mockito-all` and `byte-buddy-dep`, outside the author launcher’s `libs/*` wildcard in its disposable project copy. Screen, control and survive already put runner jars first at every commit. A project that adds or changes its Mockito dependency later in the measured range therefore continues to run generated tests with the same Mockito version.
+KTester uses the runner’s pinned Mockito core, Jupiter extension, Byte Buddy, Byte Buddy agent and Objenesis for every generation round. It moves project copies of these jars, including `mockito-inline`, `mockito-all` and `byte-buddy-dep`, outside the author launcher’s `libs/*` wildcard in its disposable project copy. Screen and survive already put runner jars first at every commit. A project that adds or changes its Mockito dependency later in the measured range therefore continues to run generated tests with the same Mockito version.
 
 Each round’s `test-classpath.json` records the project, JUnit Platform version, filenames added to the classpath, and a `replaced` entry for every displaced jar. For example, `{"project_jar":"byte-buddy-1.12.21.jar","runner_jar":"byte-buddy-1.17.7.jar"}` records both versions. Where needed, KTester resolves a matching standalone JUnit Platform console into `work/libs`, trying Maven offline first. A project without a JUnit Platform release uses the pinned console. Conflicting project JUnit releases stop setup before model calls.
 
@@ -503,7 +503,7 @@ Before each new round, KTester compiles and runs a small program that mocks a co
 
 For older rounds that supplemented Mockito and omitted Byte Buddy, the adapter checks `generation.log` for a Byte Buddy version failure at Mockito’s `PremainAttachAccess.getInstrumentation`. Confirmed failures are preserved in generation history when the group is regenerated. Other completed rounds retain their existing reuse rules.
 
-The earlier introduction of the post-process visit record changed the KTester group’s generate hash, aggregate generate hash, and screen, control, survive, cover, and report hashes for configurations with KTester. The Mockito classpath check uses saved round evidence and preserves all stage and group configuration hashes.
+The earlier introduction of the post-process visit record changed the KTester group’s generate hash, aggregate generate hash, and screen, survive, cover, and report hashes for configurations with KTester (the removed `control` stage's hash changed too). The Mockito classpath check uses saved round evidence and preserves all stage and group configuration hashes.
 
 ## Dashboard mappings
 
@@ -534,7 +534,7 @@ Command records use `command`, `cwd`, `exit_code`, `timeout`, `seconds`, and `lo
 
 ### Compilation reuse and execution history
 
-Group workers (survival, coverage, control, and per-method coverage) reuse **successful**
+Group workers (survival, coverage, and per-method coverage) reuse **successful**
 compilations in `work/compile-cache/v1/`. Screening and import repair retain their existing
 paths. The key includes the commit, working directory, ordered explicit sources,
 sourcepath tree, ordered classpath contents (including production classes), JDK compiler
@@ -800,11 +800,8 @@ New `dev-results` imports retain `scope_selection` (scope settings, population,
 and selection record) in `state/import.json`. An unchanged scope configuration
 reuses that validated selection without remeasuring imported candidates.
 
-With `survival.control_failures: exclude`, `results/control-excluded.json` maps every
-frozen group to its non-passing control method IDs (empty lists included).
-`results/control-excluded.csv` has columns `group,class,method,file,state,message`;
-`message` is the first line only. Full failure observations stay in
-`results/control-at-t.json`, and `control-at-t.md` adds the excluded count and used
-denominator per execution group. Frozen screen rows are never rewritten by control.
-The same counts appear as `control_excluded` in `results/final-summary.json` and
-in the experiment README and consistency report.
+Experiments measured before the `control` stage was removed may hold
+`results/control-at-t.json`, `results/control-at-t.md` and, with the removed
+`survival.control_failures: exclude`, `results/control-excluded.json` and
+`results/control-excluded.csv`. The current tool neither writes nor reads them:
+failures at `t` are broken at `#0` in `results/survival.csv`.
