@@ -781,3 +781,13 @@ def test_a_declaration_that_moved_since_counting_keeps_its_verdict_and_lines(tmp
     assert counted[0]['line'] == 2 and run['units']['t/a.test.js::A > works']['line'] == 3
     [method] = classify(declared_at(counted, {'t/a.test.js': base/'t/a.test.js'}, 'mocha'), run)
     assert method['state'] == 'pass' and method['lines']
+
+
+def test_tree_sitter_parsing_from_many_threads():
+    pytest.importorskip('tree_sitter_javascript')
+    from concurrent.futures import ThreadPoolExecutor
+    from test_survival.js.generators import jsast
+    text = ''.join(f"describe('s{n}', () => {{ it('t{n}', () => {{ assert.strictEqual({n}, {n}); }}); }});\n" for n in range(2000))
+    with ThreadPoolExecutor(16) as pool:
+        counts = list(pool.map(lambda _: len(jsast.tests(text)), range(64)))
+    assert counts == [2000]*64
