@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from test_survival.config import ConfigError, stage_hash, validate
-from test_survival.io import read_json, write_csv
+from test_survival.io import read_json, write_csv, write_json
 from test_survival.tool_source import ToolSourceError, check, normalize, verify
 
 FORK = 'https://github.com/example/tool-fork'
@@ -201,3 +201,26 @@ def test_another_port_is_another_repository(checkout):
     with pytest.raises(ToolSourceError, match='no remote of the checkout'):
         check(group(checkout, tool_repo='https://git.example.test:8443/org/tool', tool_commit=head, tool_branch=None))
     assert check(group(checkout, tool_repo='https://git.example.test:9443/org/tool', tool_commit=head))['remote'] == 'origin'
+
+
+def test_testpilot_copy_from_uncommitted_changes_is_rebuilt(tmp_path, monkeypatch, checkout):
+    """The source check sees a clean checkout; the copy handed to the runner must be built from it."""
+    from test_survival.js.generators import testpilot
+    (checkout/'src').mkdir()
+    (checkout/'src/chatmodel.ts').write_text('const content = choice.message.content;\n'
+                                             'if (content === null) { completions.add(""); }\n')
+    git(checkout, 'add', 'src')
+    git(checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'chat model')
+    head = check(group(checkout, tool_repo=FORK, tool_commit=git(checkout, 'rev-parse', 'HEAD')))['tool_commit']
+    config = validate({'name': 'js', 'anchor': 'v1', 'survival': {'execution': 'batch'},
+                       'project': {'repo': '/p', 'language': 'javascript', 'build': 'auto'}, 'generators': [group(checkout)]})
+    generator = testpilot.TestPilotJavaScript(tmp_path, config, config['generators'][0])
+    monkeypatch.setattr(generator.adapter, 'execute', lambda *args, **kw: {'exit_code': 0, 'log': 'unused'})
+    target = generator.work/'tool'
+    (target/'benchmark').mkdir(parents=True)
+    (target/'benchmark/run.js').write_text('built from an edit that was later reverted')
+    # Same commit and origin as the clean checkout; only the marker says it was built dirty.
+    write_json(target/'survival-build.json', dict(commit=head, origin='https://github.com/Example/Tool-Fork.git',
+                                                  source_dirty=True))
+    built, marker = generator.tool()
+    assert not (built/'benchmark/run.js').exists() and marker['source_dirty'] is False
