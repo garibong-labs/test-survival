@@ -1,4 +1,15 @@
-"""Stable developer populations; class-name matching follows the archived rule."""
+"""Developer populations; class-name matching follows the archived rule."""
+
+
+def ran(row):
+    """Whether the build ran the method at t in some baseline run, passing or not.
+
+    Every such method enters the denominator: one that does not pass at t is
+    broken at index 0 of survive. Skipped (disabled) and absent methods did
+    not run and stay out.
+    """
+    runs = [v for k, v in row.items() if k.startswith('run') and k[3:].isdigit()]
+    return any(set(str(v).split(',')) - {'absent', 'skipped', ''} for v in runs)
 
 
 def identity(row):
@@ -24,7 +35,7 @@ def denominator(methods, mode, scope, production_names):
                 return True
         return False
     return [identity(r) for r in methods
-            if r['stable']=='yes' and (mode=='project' or targeted(r['class']))]
+            if ran(r) and (mode=='project' or targeted(r['class']))]
 
 
 def coverage_scoped(methods, coverage):
@@ -33,14 +44,15 @@ def coverage_scoped(methods, coverage):
         raise ValueError('Duplicate per-method coverage observation')
     kept,excluded=[],[]
     for row in methods:
-        if row['stable']!='yes':continue
+        if not ran(row):continue
         method=identity(row)
         observation=observations.get((row['class'],row['method']))
         if observation is None:raise ValueError('Missing per-method coverage observation')
         count=int(observation['scope_lines_covered']);status=observation['status']
-        if status=='pass' and count>0:kept.append(method)
-        else:excluded.append({**method,'status':status,'scope_lines_covered':count,
-                              'reason':'failed-alone' if status!='pass' else 'no-scope-line-covered'})
+        # A method that fails alone at t still enters when it reached a scope
+        # line; survive counts it as broken at index 0.
+        if count>0:kept.append(method)
+        else:excluded.append({**method,'status':status,'scope_lines_covered':count,'reason':'no-scope-line-covered'})
     return kept,excluded
 
 

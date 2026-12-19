@@ -4,7 +4,7 @@ from pathlib import Path
 from shlex import quote
 import subprocess
 
-from ..config import ConfigError, as_written, control_stage_hashes, load, stage_hash, test_jvm_tiers, validate
+from ..config import ConfigError, as_written, earlier_stage_hashes, load, stage_hash, test_jvm_tiers, validate
 from ..io import result_exists, read_csv, read_json
 from .config import merge
 
@@ -70,12 +70,13 @@ class Baseline:
         # coverage on disk: it counted only methods alive under the removed rule.
         cover = read_json(self.path/'state/cover.json')
         current = {stage_hash(self.config, 'cover')}
-        # A baseline finished while control measured t as a stage of its own
-        # (its anchor records are in results/control) has the cover hash of
-        # that time; its survival and coverage rules are the current ones.
-        if (any(result_exists(p) for p in (self.path/'results/control').glob('0-*.json'))
-                and not any(result_exists(p) for p in (self.path/'results/raw').glob('0-*.json'))):
-            current |= control_stage_hashes(self.config, 'cover')
+        # A baseline finished while screen (and before that control) was a
+        # stage of its own has the cover hash of that time; its survival and
+        # coverage rules are the current ones, its populations the screened ones.
+        if read_json(self.path/'state/screen.json', {}).get('status') == 'completed':
+            control = (any(result_exists(p) for p in (self.path/'results/control').glob('0-*.json'))
+                       and not any(result_exists(p) for p in (self.path/'results/raw').glob('0-*.json')))
+            current |= earlier_stage_hashes(self.config, 'cover', control=control)
         if cover is not None and (cover.get('status') != 'completed' or cover.get('config_hash') not in current):
             raise ConfigError('Baseline coverage is not current for its survival results; run the baseline through cover and report first')
         changed = read_csv(self.path/'results/changed-lines.csv')

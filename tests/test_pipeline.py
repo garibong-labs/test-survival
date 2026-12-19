@@ -30,8 +30,8 @@ def test_resume_and_changed_hash(tmp_path, config):
     assert run(tmp_path, config, handlers=handlers) == list(STAGES[2:])
     assert run(tmp_path, config, handlers=handlers) == []
     modified = deepcopy(config)
-    modified['screen']['matching'] = 'subsample-to-dev'
-    assert run(tmp_path, modified, handlers=handlers) == list(STAGES[3:])
+    modified['population']['matching'] = 'subsample-to-dev'
+    assert run(tmp_path, modified, handlers=handlers) == list(STAGES[2:])
     assert read_json(tmp_path / 'state/report.json')['status'] == 'completed'
     assert 'report     completed' in status(tmp_path, modified)
 
@@ -39,7 +39,7 @@ def test_resume_and_changed_hash(tmp_path, config):
 def test_stage_prerequisites_force_invalidates_later(tmp_path, config):
     handlers = fake_stages([])
     with pytest.raises(PipelineError, match='requires'):
-        run(tmp_path, config, stage='screen', handlers=handlers)
+        run(tmp_path, config, stage='generate', handlers=handlers)
     run(tmp_path, config, handlers=handlers)
     assert run(tmp_path, config, stage='scope', force=True, handlers=handlers) == ['scope']
     assert read_json(tmp_path / 'state/report.json')['status'] == 'pending'

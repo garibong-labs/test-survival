@@ -1,4 +1,4 @@
-"""Independent regeneration pools, using existing generators and screening."""
+"""Independent regeneration pools, using the existing generators and test counting."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections import defaultdict
 from copy import deepcopy
@@ -12,7 +12,7 @@ from ..frozen_tree import copy_frozen_tree, frozen_resource_hash
 from ..io import read_csv, read_json, write_csv, write_json
 from ..rules.dev_denominator import denominator, frozen_method, identity
 from ..stages.generate import run as generate
-from ..stages.screen import screen_round, normalize_funnel
+from ..stages.population import count_round, normalize_funnel
 from ..importer import rounds
 from .artifacts import snapshot
 from .config import active_plan, regenerates
@@ -88,10 +88,10 @@ def build_pool(b, point, dev_target):
         # The baseline round rules consult this file for the matching target.
         write_csv(exp/'dev/dev-denominator.csv', [dict(id=i) for i in range(dev_target)], ['id'])
         if focal:
-            generate(exp, config, group=group)
+            generate(exp, config, group=group, population=False)
         kept = []
         for directory in rounds(exp/'generated'/group, g['rounds']['max']):
-            kept, _ = screen_round(exp, config, g, directory, kept)
+            kept, _ = count_round(exp, config, g, directory, kept)
         from ..stages.generated_exclusions import apply_exclusions
         kept = apply_exclusions(exp, config, g, kept)
         method = g['method']
@@ -118,21 +118,19 @@ def build_pool(b, point, dev_target):
         if b.dev[group]['denominator'] == 'coverage-scoped':
             selected = [t for t in members if any(f in scope_files for f, _ in observed[(t['class'],t['method'])]['lines'])]
         else:
-            chosen = denominator([dict(t, stable='yes') for t in members], b.dev[group]['denominator'], scope,
+            chosen = denominator([dict(t, run1='pass') for t in members], b.dev[group]['denominator'], scope,
                                  {c.rsplit('.',1)[-1] for c in main['classes']})
             ids = {(r['class'],r['method']) for r in chosen}
             selected = [t for t in members if (t['class'],t['method']) in ids]
-        # Every configured screening run must pass; no flaky rescue.
-        record = adapter.worker(dict(action='run', index=0, sha=point['sha'], group=group, phase='policy-screen', methods=selected,
-                                     repeats=config['dev']['stable_runs'], retry=False, environment_retry=False, input_sha256=canonical_hash(selected),
-                                     runner_sha256=adapter.provenance(), output='results/dev-screen.json', work='work/dev-screen'))
+        # Every selected method enters, passing or not: survive judges it from
+        # the regeneration commit like the baseline's developer tests from t.
         seen = set(); kept = []
-        for t in record['methods']:
+        for t in selected:
             key = (t['class'], t['method'], t['body_hash']) if t.get('declaring_class') else t['body_hash']
-            if t['state'] == 'pass' and key not in seen:
+            if key not in seen:
                 kept.append(t); seen.add(key)
         write_json(exp/'per-test-coverage.json', full)
-        write_json(exp/'funnel.json', dict(discovered=len(members), selected=len(selected), stable_runs=config['dev']['stable_runs'], stable_passed=sum(t['state']=='pass' for t in record['methods']), kept=len(kept)))
+        write_json(exp/'funnel.json', dict(discovered=len(members), selected=len(selected), duplicates=len(selected)-len(kept), kept=len(kept)))
     # Sources already live beneath the new experiment; normalize all references to its root.
     prefix = str(exp.relative_to(b.exp))
     pool = snapshot(exp, b.exp, kept, group=group, method=method, scope=b.scope['classes'], prefix=prefix)

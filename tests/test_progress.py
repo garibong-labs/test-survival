@@ -101,22 +101,6 @@ def test_ktester_live_calls_are_not_double_counted_after_archival(tmp_path, conf
     assert '1/1 calls' in describe(tmp_path, 'generate', config, at=AT)
 
 
-def test_screen_uses_files_and_its_own_elapsed_time(tmp_path, config):
-    state(tmp_path, 'screen')
-    root = tmp_path/'generated/o/round1'
-    for name in ('A', 'B'):
-        path = root/f'sources/{name}.java'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('class '+name+' {}')
-    adapter = JavaMavenAdapter(tmp_path, config)
-    record(root/'validation/0.json', dict(file='generated/o/round1/sources/A.java',
-           input_sha256=adapter.screen_fingerprint(root/'sources/A.java', config['screen']['stable_runs'])))
-    record(tmp_path/'results/raw/99-dev.json', {})
-    text = describe(tmp_path, 'screen', config, at=AT)
-    assert '1/2 files' in text
-    assert 'estimated finish 2026-01-01T00:03:20+00:00' in text
-
-
 @pytest.mark.parametrize('stage,unit', [('survive', 'commits'), ('cover', 'indices')])
 def test_commit_progress_waits_for_all_groups_and_handles_failed_builds(tmp_path, config, stage, unit):
     state(tmp_path, stage)
@@ -320,80 +304,6 @@ def test_prepare_validates_skipped_build_decisions(tmp_path, config, change):
     prepare_plan(tmp_path, config, count=1, prefix='new-sha' if change == 'sha' else 'sha',
                  paths=['src/main/java/A.java'] if change == 'paths' else ['README.md'])
     assert '1/2 builds' in describe(tmp_path, 'prepare', config, at=AT)
-
-
-@pytest.mark.parametrize('method', ['ouedraogo', 'ktester'])
-@pytest.mark.parametrize('change', ['repeats', 'source', 'provenance'])
-def test_screen_rejects_stale_validation_like_the_adapter(tmp_path, config, monkeypatch, method, change):
-    config['generators'][0]['method'] = method
-    state(tmp_path, 'screen')
-    root = tmp_path/'generated/o/round1'
-    folder = root/'project/test_classes' if method == 'ktester' else root/'sources'
-    folder.mkdir(parents=True)
-    adapter = JavaMavenAdapter(tmp_path, config)
-    sources = [folder/f'{name}.java' for name in ('A', 'B')]
-    for index, source in enumerate(sources):
-        source.write_text('class '+source.stem+' {}')
-        record(root/f'validation/{index}.json', dict(file=str(source.relative_to(tmp_path)),
-               input_sha256=adapter.screen_fingerprint(source, config['screen']['stable_runs'])), age=-100)
-    assert '2/2 files' in describe(tmp_path, 'screen', config, at=AT)
-    calls = []
-    def screen(job):
-        calls.append(job)
-        return {'file': job['file']}
-    monkeypatch.setattr(adapter, 'worker', screen)
-    adapter.screen_file('o', 'round1', sources[0], config['screen']['stable_runs'], 0)
-    assert not calls
-    if change == 'repeats':
-        config['screen']['stable_runs'] += 1
-    elif change == 'source':
-        for source in sources:
-            source.write_text('class '+source.stem+' { void changed() {} }')
-    else:
-        monkeypatch.setattr(JavaMavenAdapter, 'provenance', lambda self: {'runner': 'changed'})
-    assert '0/2 files; estimated finish unknown' in describe(tmp_path, 'screen', config, at=AT)
-    result = adapter.screen_file('o', 'round1', sources[0], config['screen']['stable_runs'], 0)
-    assert len(calls) == 1
-    record(root/'validation/0.json', result, age=50)
-    text = describe(tmp_path, 'screen', config, at=AT)
-    assert '1/2 files' in text
-    assert 'estimated finish 2026-01-01T00:03:20+00:00' in text
-
-
-def test_screen_log_can_lag_while_status_and_panel_see_validation_changes(tmp_path, config, monkeypatch):
-    from test_survival.progress import snapshot
-    state(tmp_path, 'screen')
-    root = tmp_path/'generated/o/round1'
-    source = root/'sources/A.java'
-    source.parent.mkdir(parents=True)
-    source.write_text('class A {}')
-    adapter = JavaMavenAdapter(tmp_path, config)
-    data = dict(file=str(source.relative_to(tmp_path)),
-                input_sha256=adapter.screen_fingerprint(source, config['screen']['stable_runs']))
-    calls = []
-    fingerprint = JavaMavenAdapter.screen_fingerprint
-    def counted(self, *args, **kwargs):
-        calls.append(args[0])
-        return fingerprint(self, *args, **kwargs)
-    monkeypatch.setattr(JavaMavenAdapter, 'screen_fingerprint', counted)
-    log(tmp_path, 'screen: waiting', config)
-    path = root/'validation/0.json'
-    write_json(path, data)
-    assert '1/1 files' in status(tmp_path, config)
-    assert snapshot(tmp_path, 'screen', config)['done'] == 1
-    assert calls == [source]
-    log(tmp_path, 'screen: saved validation', config)
-    assert '0/1 files' in (tmp_path/'state/log.txt').read_text().splitlines()[-1]
-    write_json(path, {**data, 'input_sha256': 'invalid'})
-    assert snapshot(tmp_path, 'screen', config)['done'] == 0
-    legacy = adapter.screen_fingerprints(source, config['screen']['stable_runs'])[-1]
-    assert legacy != data['input_sha256']
-    write_json(path, {**data, 'input_sha256': legacy})
-    assert snapshot(tmp_path, 'screen', config)['done'] == 1
-    write_json(path, data)
-    assert snapshot(tmp_path, 'screen', config)['done'] == 1
-    source.write_text('class B {}')
-    assert snapshot(tmp_path, 'screen', config)['done'] == 0
 
 
 def test_generation_log_and_panel_share_only_unchanged_ledger_reads(tmp_path, config, monkeypatch):

@@ -72,7 +72,8 @@ class CandidateScreen:
     """Commit the inputs before the worker atomically publishes its single-file result."""
     def __init__(self, adapter, directory, group):
         self.adapter, self.directory, self.group = adapter, directory, group
-        self.repeats = adapter.config['screen']['stable_runs']
+        # TestPilot runs each candidate once to decide whether to refine it.
+        self.repeats = 1
         self.provenance = adapter.provenance()
         exp = adapter.exp
         self.environment = canonical_hash(dict(
@@ -175,7 +176,7 @@ class TestPilotNative:
     def __init__(self, exp, config, generator):
         self.exp, self.group = exp, generator
         self.adapter = JavaMavenAdapter(exp, generator_config(config, generator))
-        # Use the same runner and inputs as the subsequent screen stage, including
+        # Use the same runner and inputs as survive at t, including
         # when the group selected a different image for material extraction.
         self.screen_adapter = JavaMavenAdapter(exp, config)
         self.client = OpenRouter(config['model'], exp=exp)
@@ -228,7 +229,7 @@ class TestPilotNative:
                     candidates.append(candidate)
             jobs.append((row, available, candidates))
         # A changed population or completion count can otherwise leave orphaned
-        # candidates under sources/, where the ordinary screen stage would find them.
+        # candidates under sources/, where the end of generate counts them.
         plan_path = self.directory/'prompts/plan.json'
         plan = dict(commit=sha, candidates=[[c.key, c.id] for _, _, batch in jobs for c in batch])
         if read_json(plan_path, plan) != plan and (self.directory/'runs').exists():

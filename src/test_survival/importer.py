@@ -69,7 +69,7 @@ def import_experiment(exp, source, what, *, display=None):
                             copy(f,dest/f.relative_to(src))
                     entries=[]
                     for ordinal,directory in enumerate(rounds(dest, g['rounds']['max']),1):
-                        from .stages.screen import normalize_funnel
+                        from .stages.population import normalize_funnel
                         funnel=normalize_funnel(read_json(directory/'funnel.json'))
                         if funnel is None:
                             raise FileNotFoundError(directory/'funnel.json')
@@ -79,10 +79,9 @@ def import_experiment(exp, source, what, *, display=None):
                         raise FileNotFoundError(src/'round*')
                     write_json(dest/'rounds.json',dict(source='imported',source_path=str(src),config_hash=stage_hash(config,'generate',name),rounds=entries,stopped='imported'))
                     imported.append(name)
-                if set(imported)!={g['name'] for g in config['generators']}:
-                    # Partial imports are recorded but cannot mark all generation complete.
-                    status='pending'
-                else:status='completed'
+                # The generate stage still fixes the populations: the next run
+                # counts the imported rounds without generating them again.
+                status='pending'
                 invalidate(exp,'generate')
                 write_json(exp/'state/generate.json',dict(status=status,config_hash=stage_hash(config,'generate'),started=now(),finished=now(),notes='Imported groups: '+', '.join(imported),source_hash=canonical_hash(copied),group_hashes={g['name']:stage_hash(config,'generate',g['name']) for g in config['generators'] if g['name'] in imported}))
             else:

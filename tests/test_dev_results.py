@@ -11,7 +11,7 @@ from test_survival.importer import import_experiment
 from test_survival.io import resolve_path, read_bytes, read_csv, read_json, write_csv, write_json
 from test_survival.pipeline import PipelineError
 from test_survival.rules.dev_denominator import denominator_file, frozen_method
-from test_survival.stages import cover, screen, survive
+from test_survival.stages import cover, population, survive
 
 
 @pytest.fixture
@@ -78,7 +78,7 @@ def experiments(tmp_path, monkeypatch):
                           input_sha256='archived-fingerprint', runner_sha256='archived-runner')
             write_json(self.exp/f'results/raw-coverage/{index}-{group}.json', result)
             return result
-    for stage in (survive, cover, screen):
+    for stage in (survive, cover):
         monkeypatch.setattr(stage, 'JavaMavenAdapter', Adapter)
     for stage in (survive, cover):
         stage.run(source, load(source))
@@ -209,12 +209,12 @@ def test_invalidated_import_cannot_silently_skip_measurement(experiments, change
     assert calls == []
 
 
-def test_screen_keeps_imported_frozen_population(experiments, monkeypatch):
+def test_counting_keeps_imported_frozen_population(experiments, monkeypatch):
     source, target, _ = experiments
     import_experiment(target, source, 'dev-results')
     original = read_json(target/'results/frozen-denominators.json')['dev-all']
     write_csv(target/'dev/dev-all-denominator.csv', [], ['class', 'method', 'kind'])
-    screen.run(target, load(target))
+    population.freeze(target, load(target))
     assert read_json(target/'results/frozen-denominators.json')['dev-all'] == original
 
 
@@ -442,7 +442,7 @@ def test_import_invalidates_scope_and_rebuilds_llm_subsampling_and_funnels(exper
     from test_survival.config import STAGES, stage_hash
     source, target, _ = experiments
     settings = yaml.safe_load((target/'experiment.yaml').read_text())
-    settings['screen'] = {'matching': 'subsample-to-dev'}
+    settings['population'] = {'matching': 'subsample-to-dev'}
     (target/'experiment.yaml').write_text(yaml.safe_dump(settings))
     config = load(target)
     for stage in STAGES:
@@ -451,17 +451,12 @@ def test_import_invalidates_scope_and_rebuilds_llm_subsampling_and_funnels(exper
     root = target/'generated/llm/round1'
     java = root/'sources/ZSL/L.java'
     java.parent.mkdir(parents=True)
-    java.write_text('class L {}')
+    java.write_text('class L { @Test void one() { one(); } @Test void two() { two(); } }')
     write_json(root/'funnel.json', {'developer_denominator': 0, 'ratio_to_dev': None})
-    def screen_file(self, group, round_name, source_file, repeats, number):
-        methods = [dict(file=str(source_file.relative_to(target)), **{'class': 'L'}, method=m,
-                        kind='plain', id=m, body_hash=m, round='round1', technique='ZSL', state='pass') for m in ('one', 'two')]
-        return {'compile': {'exit_code': 0}, 'methods': methods, 'file': str(source_file.relative_to(target))}
-    monkeypatch.setattr(screen.JavaMavenAdapter, 'screen_file', screen_file, raising=False)
     import_experiment(target, source, 'dev-results')
     assert read_json(target/'state/prepare.json')['status'] == 'completed'
     assert all(read_json(target/f'state/{s}.json')['status'] == 'pending' for s in STAGES[1:])
-    screen.run(target, config)
+    population.freeze(target, config)
     assert len(read_json(target/'results/frozen-denominators.json')['llm']) == 1
     funnel = read_json(root/'funnel.json')
     assert funnel['developer_denominator'] == 1 and funnel['ratio_to_dev'] == 2
@@ -656,7 +651,7 @@ def test_import_preserves_unmapped_audit_and_refreshes_disclosures(experiments, 
     assert anchor['dev_unmapped_excluded'] == (source_count or 0)
     assert anchor['deviations'] == ['unrelated deviation'] + ([unmapped_note(1)] if source_count else [])
     # A normal resume can skip prepare; funnels must already see the new count.
-    _, funnel = screen.screen_round(target, load(target), load(target)['generators'][0], target/'generated/llm/round1')
+    _, funnel = population.count_round(target, load(target), load(target)['generators'][0], target/'generated/llm/round1')
     assert funnel['dev_unmapped_excluded'] == (source_count or 0)
     assert funnel['notes'] == ([unmapped_note(1)] if source_count else [])
     # Explicit preparation must preserve the imported count without rerunning tests.

@@ -37,7 +37,7 @@ scope:
 dev:
   groups:
     - {name: dev, denominator: project}  # project | scope-targeted (test files named after scope modules)
-  stable_runs: 3
+  stable_runs: 1                # runs at t; every unit the suite runs enters, passing or not
 
 model:
   provider: openrouter
@@ -61,9 +61,6 @@ generators:
     impl: author-tool                   # testpilot2, copied and built inside the experiment
     tool_path: /absolute/path/to/testpilot2
     params: {temperature: 0, completions: 1, max_snippets: 3, snippet_lines: 20, max_tokens: 16384}
-
-screen:
-  stable_runs: 3
 
 survival:
   execution: batch                      # required for JavaScript: one process per group and commit, per-test lines

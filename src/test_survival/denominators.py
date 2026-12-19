@@ -1,10 +1,10 @@
-"""The frozen population: the screened generated tests and the developer tests."""
+"""The frozen population: every counted generated test and every developer test the build ran at t."""
 from .io import read_json
 
 
 def frozen_population(exp, config=None, default=None):
-    """Each group's frozen methods. Survive measures them at t as index 0;
-    no method leaves the denominator after screen."""
+    """Each group's frozen methods, fixed at the end of generate. Survive
+    measures them at t as index 0; no method ever leaves the denominator."""
     return read_json(exp/'results/frozen-denominators.json', default)
 
 

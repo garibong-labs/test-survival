@@ -10,9 +10,11 @@ import re
 
 import yaml
 
-STAGES = ('prepare', 'scope', 'generate', 'screen', 'survive', 'cover', 'report')
-# Stage positions of the configuration fingerprints. The removed control stage
-# keeps its slot, so the hash inputs of the stages after it keep their shape.
+STAGES = ('prepare', 'scope', 'generate', 'survive', 'cover', 'report')
+# Stage positions of the configuration fingerprints. The removed screen and
+# control stages keep their slots, so the hash inputs of the stages after them
+# keep their shape. The generate stage now fixes the generated populations, so
+# its stage fingerprint is taken at the screen slot (see stage_inputs).
 HASH_ORDER = ('prepare', 'scope', 'generate', 'screen', 'control', 'survive', 'cover', 'report')
 MISSING = object()
 
@@ -219,14 +221,14 @@ SCHEMA = {
               'min_methods': integer(3), 'exclude_accessor_heavy': Field(bool, True),
               'target_methods': Field(list, [50, 80]), 'max_classes': integer(10),
               'classes': Field(list, []), 'min_classes': integer(1), 'max_dev_scope': integer(400)},
-    'dev': {'discovery': enum('source', 'source', 'build'), 'denominator': enum('project', 'project', 'scope-targeted', 'coverage-scoped'), 'stable_runs': integer(3),
+    'dev': {'discovery': enum('source', 'source', 'build'), 'denominator': enum('project', 'project', 'scope-targeted', 'coverage-scoped'), 'stable_runs': integer(1),
             'groups': Field(list, []), 'unmapped': enum('error', 'error', 'exclude'), 'exclude': Field(list, [])},
     'model': {'provider': enum('openrouter', 'openrouter'), 'name': Field(str, 'openai/gpt-oss-120b'),
               'env_file': Field(str, None, nullable=True),
               'env_key': Field(str, 'OPENROUTER_API_KEY')},
     'generators': Field(list, []),
-    'screen': {'stable_runs': integer(3), 'dedup': enum('exact-body', 'exact-body'),
-               'matching': enum('none', 'none', 'subsample-to-dev'), 'exclude': Field(dict, {})},
+    'population': {'dedup': enum('exact-body', 'exact-body'),
+                   'matching': enum('none', 'none', 'subsample-to-dev'), 'exclude': Field(dict, {})},
     'survival': {'selection': enum('all', 'all', 'affected'), 'execution': enum('legacy', 'legacy', 'batch'), 'definition': enum('per-commit-fixed-denominator', 'per-commit-fixed-denominator'),
                  'flaky_rerun': integer(1, 0), 'build_fail': enum('carry-over', 'carry-over'),
                  'environment_errors': {'patterns': Field(list, []), 'max_reruns': integer(3, 0),
@@ -395,6 +397,10 @@ SURVIVAL_RULE = 'per-commit'
 # does not pass there as broken at index 0. Part of the same identity.
 ANCHOR_RULE = 'measured-in-survive'
 LAST_CONTROL_COMMIT = '4cc0b43'
+# Every generated test counted by parsing and every developer test the build
+# runs at t enter the denominator; nothing is filtered by running it first.
+POPULATION_RULE = 'every-test-at-t'
+LAST_SCREEN_COMMIT = '90066f8'
 
 
 def validate(data):
@@ -405,10 +411,17 @@ def validate(data):
             raise ConfigError(f'{section}.{key}: {removed} was removed; this tool judges every method at every evaluated commit '
                               f'({section}.{key}: {current}). The last tool commit supporting {removed} is {LAST_CUMULATIVE_COMMIT}')
     if isinstance(data, dict) and isinstance(data.get('survival'), dict) and 'control_failures' in data['survival']:
-        raise ConfigError('survival.control_failures was removed with the control stage: screen (generated tests) and '
-                          'prepare (developer tests) keep only methods that pass at t, and survive measures t as index 0, '
-                          'where a method that does not pass counts as broken. Delete the key. The last tool commit '
+        raise ConfigError('survival.control_failures was removed with the control stage: every generated and developer '
+                          'test stays in the denominator, and survive measures t as index 0, where a method that does '
+                          'not pass counts as broken. Delete the key. The last tool commit '
                           f'supporting it is {LAST_CONTROL_COMMIT}')
+    if isinstance(data, dict) and 'screen' in data:
+        moved = sorted(k for k in (data['screen'] or {}) if k in ('dedup', 'matching', 'exclude')) if isinstance(data['screen'], dict) else []
+        raise ConfigError('screen was removed with the screen stage: generated tests are counted by parsing at the end of '
+                          'generate, without running them, and survive judges every one of them from t (index 0). '
+                          + (f'Move {", ".join("screen."+k for k in moved)} to population. ' if moved else '')
+                          + 'screen.stable_runs has no replacement. The last tool commit '
+                          f'supporting screen is {LAST_SCREEN_COMMIT}')
     c = _validate(data, SCHEMA)
     # Scope is the historical wire format, including when requested explicitly.
     if c['coverage']['universe'] == 'scope':
@@ -499,18 +512,18 @@ def validate(data):
                 raise ConfigError(prefix + 'params.prompts: allowed values: ZSL, FSL, CoT, ToT, GToT; list must be nonempty')
         generators.append(g)
     c['generators'] = generators
-    if 'exclude' not in data.get('screen', {}):
-        c['screen'].pop('exclude')
+    if 'exclude' not in data.get('population', {}):
+        c['population'].pop('exclude')
     else:
         from .rules.generated_exclusions import valid_selector
-        for group, selectors in c['screen']['exclude'].items():
+        for group, selectors in c['population']['exclude'].items():
             if group not in {g['name'] for g in generators}:
-                raise ConfigError('screen.exclude: keys must name configured generator groups')
+                raise ConfigError('population.exclude: keys must name configured generator groups')
             if type(selectors) is not list:
-                raise ConfigError(f'screen.exclude.{group}: expected a list of nonempty strings')
-            _strings(selectors, f'screen.exclude.{group}')
+                raise ConfigError(f'population.exclude.{group}: expected a list of nonempty strings')
+            _strings(selectors, f'population.exclude.{group}')
             if any(not valid_selector(s) for s in selectors):
-                raise ConfigError(f'screen.exclude.{group}: expected a class, Class#method, or relative Java file path')
+                raise ConfigError(f'population.exclude.{group}: expected a class, Class#method, or relative Java file path')
     c['runner']['docker']=_docker(c['runner']['docker'],'runner.docker')
     for key, value in c['runner']['jvm'].items():
         if not re.fullmatch(r'[1-9][0-9]*[kKmMgG]?', value):
@@ -539,8 +552,8 @@ def _javascript(c, data):
         raise ConfigError('survival.selection: affected is implemented for Java only')
     if c['policies'] is not None:
         raise ConfigError('policies: regeneration policies are implemented for Java only')
-    if c['screen']['matching'] != 'none' or c['screen'].get('exclude'):
-        raise ConfigError('screen.matching and screen.exclude are implemented for Java only')
+    if c['population']['matching'] != 'none' or c['population'].get('exclude'):
+        raise ConfigError('population.matching and population.exclude are implemented for Java only')
     if c['range']['skip_untouched'] == 'module':
         raise ConfigError('range.skip_untouched: for JavaScript use none or main-sources')
     if c['dev']['discovery'] != 'source' or c['dev']['exclude']:
@@ -688,7 +701,11 @@ def result_inputs(config):
 def stage_inputs(c, stage, group=None, *, legacy=False):
     if stage not in STAGES:
         raise ConfigError(f'stage: allowed values: {", ".join(STAGES)}')
-    index = HASH_ORDER.index(stage)
+    # The generate stage fixes the generated populations, so its stage
+    # fingerprint covers the population settings (the former screen slot). A
+    # generator group's own fingerprint stays at the generate slot: counting
+    # and filtering its tests never changes what it generated.
+    index = HASH_ORDER.index('screen' if stage == 'generate' and group is None else stage)
     c = _written_hash_inputs(c) if legacy else result_inputs(c)
     for g in c.get('dev', {}).get('groups', []):
         if index <= 3 or g.get('frozen', True):
@@ -711,10 +728,11 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
             data['model'] = c['model']
         if 'generators' in c:
             data['generators'] = selected
-    if index == 2 and any(g.get('method') == 'testpilot' for g in selected) and 'stable_runs' in c.get('screen', {}):
-        data['screen'] = {'stable_runs': c['screen']['stable_runs']}
-    if index >= 3 and 'screen' in c:
-        data['screen'] = c['screen']
+    if index >= 3 and 'population' in c:
+        data['population'] = c['population']
+    if index == 1 or index >= 3:
+        # Not at the generate slot, for the reason above.
+        data['population_rule'] = POPULATION_RULE
     if index == 4 and c.get('survival', {}).get('execution') == 'batch':
         data['survival'] = {'execution': 'batch'}
         if c['survival'].get('selection') == 'affected': data['survival']['selection'] = 'affected'
@@ -744,20 +762,30 @@ def legacy_stage_hash(c, stage, group=None):
     return canonical_hash(stage_inputs(c, stage, group, legacy=True))
 
 
-def control_stage_hashes(c, stage):
-    """The hashes a survive, cover or report stage completed with while control
-    measured t as a stage of its own (up to LAST_CONTROL_COMMIT).
+def earlier_stage_hashes(c, stage, *, control=False):
+    """The hashes a survive, cover or report stage completed with while screen
+    was a stage of its own (up to LAST_SCREEN_COMMIT) and, with `control`, while
+    control measured t as a stage of its own as well (up to LAST_CONTROL_COMMIT).
 
     Only readers of finished experiments use them (a policy baseline), together
-    with the anchor records control left in results/control. Such a stage had
-    no anchor rule, and its survival section could hold control_failures, which
-    a configuration can no longer write: both values are tried.
+    with the evidence those stages left (state/screen.json, results/control).
+    Such a stage had no population rule, and no anchor rule before control was
+    removed. Its configuration could hold a screen section (now population, and
+    screen.stable_runs with no replacement) and survival.control_failures,
+    which a configuration can no longer write: the likely values are tried.
     """
     if HASH_ORDER.index(stage) < HASH_ORDER.index('survive'):
-        raise ValueError('control changed only the survive, cover and report hashes')
-    data = {k: v for k, v in stage_inputs(c, stage).items() if k != 'anchor_rule'}
-    base = data.get('survival', {})
-    variants = [data, *({**data, 'survival': {**base, 'control_failures': value}} for value in ('stop', 'exclude'))]
+        raise ValueError('screen and control changed only the survive, cover and report hashes')
+    data = {k: v for k, v in stage_inputs(c, stage).items() if k != 'population_rule'}
+    variants = [data]
+    if 'population' in data:
+        rest = {k: v for k, v in data.items() if k != 'population'}
+        screen = data['population']
+        variants += [{**rest, 'screen': {**screen, **({'stable_runs': n} if n else {})}} for n in (None, 1, 2, 3, 4, 5)]
+    if control:
+        variants = [{k: v for k, v in d.items() if k != 'anchor_rule'} for d in variants]
+        variants += [{**d, 'survival': {**d.get('survival', {}), 'control_failures': value}}
+                     for d in list(variants) for value in ('stop', 'exclude')]
     return {canonical_hash(v) for v in variants}
 
 

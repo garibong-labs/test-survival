@@ -5,7 +5,7 @@ of the package at t: first with no time budget, which writes the API it
 explores and makes no model call; then on that API restricted to the scope
 modules' functions. Its model client posts OpenAI-style chat requests to the
 endpoint in TESTPILOT_LLM_API_ENDPOINT, here OpenRouter's. The tests it writes
-(passing or not) are the round's sources; screening at t keeps passing ones.
+(passing or not) are the round's sources; every test in them is counted.
 
 One change is applied to the copy: a response choice without text content is
 skipped instead of being kept as a null completion.

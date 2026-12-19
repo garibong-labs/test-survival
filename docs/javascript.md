@@ -48,6 +48,8 @@ A unit is one leaf test: a Mocha `it`, or a node-tap subtest with no subtests of
 
 Mocha files are loaded the way the Mocha command line loads them: CommonJS with `require`, ES modules (including top-level `await`) with `import`. A failing Mocha hook fails the tests it belongs to: a `beforeEach` or `afterEach` hook fails the test it ran for, a `before` hook fails every test of its suite that did not run, and an `after` hook fails every test of its suite. Tests that Mocha skips after a failing hook are not reported and count as not executed.
 
+The frozen populations are not filtered by outcome. Every developer unit the suite runs at `t` (in any of the `dev.stable_runs` runs, default 1) enters, passing or not. Generated units are counted at the end of `generate` by parsing, without loading any file: each `it`, `test` or `specify` call with the titles of its enclosing `describe`, `context` or `suite` calls gives a unit and its id. A title that is not a literal keeps its source text, so a test whose title is computed at run time (a template string with a variable, a title built in a loop) is not found under that id and counts as broken from `#0`. A file without a test call is listed as uncountable in `population/funnel.md`. Every unit that does not load or pass at `t` is broken at `#0`.
+
 A saved survival measurement is reused on a resumed run only when the commit, the package folder and build setting, the frozen test ids, the test file contents (for developer tests the whole frozen folder, helpers included), the runner, the harness and the JavaScript settings are all unchanged.
 
 ## Coverage
@@ -75,4 +77,4 @@ All three generators run. The prompts and model settings come from the same `gen
 
 ## Not available for JavaScript
 
-These fail validation with the key that names them: regeneration policies, affected-test selection, `skip_untouched: module`, `screen.matching` and `screen.exclude`, developer discovery by build or exclusions, derived or coverage-scoped developer groups, and the prompt, context and postprocess options of the native generators. The PNG figure in the report is skipped; the SVG and the tables are written.
+These fail validation with the key that names them: regeneration policies, affected-test selection, `skip_untouched: module`, `population.matching` and `population.exclude`, developer discovery by build or exclusions, derived or coverage-scoped developer groups, and the prompt, context and postprocess options of the native generators. The PNG figure in the report is skipped; the SVG and the tables are written.

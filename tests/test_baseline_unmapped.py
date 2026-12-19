@@ -11,7 +11,7 @@ from test_survival.rules.dev_denominator import coverage_scoped, denominator
 
 @pytest.fixture
 def baseline(tmp_path, monkeypatch):
-    config = validate({'name': 'unmapped', 'anchor': 't', 'project': {'repo': str(tmp_path)}})
+    config = validate({'name': 'unmapped', 'anchor': 't', 'project': {'repo': str(tmp_path)}, 'dev': {'stable_runs': 3}})
     adapter = JavaMavenAdapter(tmp_path, config)
     source = adapter.folder(0)/'src/test/java/fixture/OuterTest.java'
     source.parent.mkdir(parents=True)
@@ -52,10 +52,13 @@ def test_nested_inherited_cases_excluded_from_every_dev_denominator(baseline):
     assert [(r['method'], r['stable'], r['run1'], r['run3']) for r in rows] == [
         ('inherited', 'no', 'absent', 'absent'), ('mapped', 'yes', 'pass', 'pass'),
         ('failing', 'no', 'fail', 'fail')]
-    expected = [{'class': nested, 'method': 'mapped', 'kind': 'plain'}]
+    # A method that ran at t enters whether or not it passed; survive counts
+    # failing() as broken at index 0.
+    expected = [{'class': nested, 'method': name, 'kind': 'plain'} for name in ('mapped', 'failing')]
     assert denominator(rows, 'project', [], set()) == expected
     assert denominator(rows, 'scope-targeted', [{'class': 'fixture.Outer'}], set()) == expected
-    assert coverage_scoped(rows, [{**expected[0], 'status': 'pass', 'scope_lines_covered': 1}]) == (expected, [])
+    assert coverage_scoped(rows, [{**row, 'status': status, 'scope_lines_covered': 1}
+                                  for row, status in zip(expected, ('pass', 'fail'))]) == (expected, [])
     # Removing only the unmapped cases produces exactly the same mapped baseline
     # under the default policy, and clears the old exclusion audit on rerun.
     for report in (adapter.exp/'results/baseline-reports').rglob('TEST-*.xml'):
@@ -84,13 +87,14 @@ def test_ambiguous_and_skipped_cases_audited_once_per_case_and_run(baseline):
 
 
 def test_exclusion_count_in_funnel_and_report(tmp_path, monkeypatch):
-    from test_survival.stages import screen, report
+    from test_survival.stages import population, report
     config = validate({'name': 'notes', 'anchor': 't', 'project': {'repo': str(tmp_path)},
                        'generators': [{'name': 'llm', 'method': 'ouedraogo', 'impl': 'native'}]})
     write_json(tmp_path/'results/anchor.json', {'dev_unmapped_excluded': 2})
     write_csv(tmp_path/'dev/dev-denominator.csv', [], ['class', 'method', 'kind'])
     directory = tmp_path/'generated/llm/round1'
-    _, funnel = screen.screen_round(tmp_path, config, config['generators'][0], directory)
+    directory.mkdir(parents=True)
+    _, funnel = population.count_round(tmp_path, config, config['generators'][0], directory)
     assert funnel['dev_unmapped_excluded'] == 2
     assert '2 unmapped baseline cases' in funnel['notes'][0]
     assert 'dev/dev-unmapped-excluded.csv' in (directory/'funnel.md').read_text()

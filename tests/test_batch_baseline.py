@@ -105,7 +105,7 @@ def test_missing_lines_remain_unavailable_and_remeasure_keeps_verdict(tmp_path,m
 def test_mode_hash_boundaries_and_historical_raw_fingerprint(tmp_path):
     raw=dict(name='test',anchor='t',project={'repo':str(tmp_path)})
     legacy=validate(raw);changed=validate({**raw,'survival':{'execution':'batch'}})
-    assert [stage_hash(legacy,s)!=stage_hash(changed,s) for s in STAGES]==[False]*4+[True]*3
+    assert [stage_hash(legacy,s)!=stage_hash(changed,s) for s in STAGES]==[False]*3+[True]*3
     a=JavaMavenAdapter(tmp_path,legacy)
     original=deepcopy(legacy);original['survival'].pop('execution')
     assert a.run_fingerprints([])==JavaMavenAdapter(tmp_path,original).run_fingerprints([])

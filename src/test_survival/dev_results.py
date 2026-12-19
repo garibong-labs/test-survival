@@ -326,7 +326,7 @@ def imported_groups(exp, config, stage=None, *, provenance=None):
         if current[name]['denominator'] != item['denominator']:
             raise PipelineError(f'dev-results refused: denominator rule changed for {name}')
         if stage and frozen.get(name) != item['frozen']:
-            raise PipelineError(f'dev-results refused: frozen denominator changed for {name}; rerun screen')
+            raise PipelineError(f'dev-results refused: frozen denominator changed for {name}; rerun generate')
         if stage:
             folders = {'survive': ('raw', 'raw-derived'),
                        'cover': ('raw-coverage', 'coverage')}[stage]

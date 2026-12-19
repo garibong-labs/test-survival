@@ -185,7 +185,7 @@ def _stop(exp, *, idle, wait, display):
     return pid
 
 
-JAVASCRIPT_STAGES = ('prepare', 'scope', 'generate', 'screen', 'survive', 'cover')
+JAVASCRIPT_STAGES = ('prepare', 'scope', 'generate', 'survive', 'cover')
 
 
 def default_handler(stage):

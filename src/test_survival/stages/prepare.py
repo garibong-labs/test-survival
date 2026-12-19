@@ -67,7 +67,8 @@ def run(exp, config):
         check_unmapped_audit(exp, imported['dev-baseline'])
     elif not imported_baseline(exp, config):
         baseline = adapter.baseline()
-        log(exp, f'prepare: baseline has {sum(r["stable"]=="yes" for r in baseline)} stable methods', config)
+        from ..rules.dev_denominator import ran
+        log(exp, f'prepare: the build ran {sum(ran(r) for r in baseline)} developer methods', config)
     if config['dev'].get('discovery', 'source') == 'build':
         discovery = read_json(exp/'results/dev-build-discovery.json', {})
         if not discovery.get('complete') or discovery.get('sha') != anchor_sha:

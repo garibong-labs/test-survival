@@ -20,7 +20,7 @@ def main(root, selection='all'):
     for exp in (baseline,policy):
         cfg=yaml.safe_load((exp/'experiment.yaml').read_text())
         cfg['project']['repo']=str(repo)
-        cfg['dev']['stable_runs']=cfg['screen']['stable_runs']=1
+        cfg['dev']['stable_runs']=1
         cfg['survival']={'execution':'batch','selection':selection}
         cfg['runner']['docker']['m2_volume']='footprint-e2e-m2'
         if exp==policy:
@@ -39,7 +39,7 @@ def main(root, selection='all'):
         timings.append(dict(step=name,seconds=round(time.monotonic()-start,3)))
     call('prepare',['run',baseline,'--until','scope','--no-panel'])
     call('import',['import',baseline,'--from',root/'generated-fixture','--what','generated'])
-    for stage in ('screen','survive','cover','report'):
+    for stage in ('generate','survive','cover','report'):
         call(stage,['run',baseline,'--stage',stage,'--no-panel'])
     call('policy-plan',['policy','plan',policy])
     call('policy-pools',['policy','run',policy,'--until','pools'])

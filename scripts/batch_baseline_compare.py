@@ -44,7 +44,6 @@ def setup(root, source):
                  model=dict(provider='openrouter',name='openai/gpt-oss-120b',env_file=None,env_key='BATCH_COMPARISON_NO_MODEL_KEY'),
                  generators=[dict(name='ouedraogo',method='ouedraogo',impl='native',params=dict(prompts=['ZSL','FSL','CoT','ToT','GToT']),rounds=dict(max=1,until_dev_matched=False)),
                              dict(name='ktester',method='ktester',impl='author-tool',tool_path=str(source.parent/'KTester'),rounds=dict(max=1,until_dev_matched=False))],
-                 screen=dict(stable_runs=1,dedup='exact-body',matching='none'),
                  survival=dict(flaky_rerun=0,environment_errors=dict(patterns=[],max_reruns=0,backoff_seconds=0)),
                  # No survival.definition or coverage.groups: their only value differs between
                  # tool versions, and a reference checkout (--prepare-tool) reads this file too.
@@ -62,7 +61,7 @@ def run(root, mode, tool):
     command=[sys.executable,'-m','test_survival.cli']
     steps=[('prepare-scope',['run',str(exp),'--until','scope','--no-panel']),
            ('import',['import',str(exp),'--from',str(root/'generated-input'),'--what','generated'])]
-    steps += [(s,['run',str(exp),'--stage',s,'--no-panel']) for s in ('screen','survive','cover','report')]
+    steps += [(s,['run',str(exp),'--stage',s,'--no-panel']) for s in ('generate','survive','cover','report')]
     start=time.monotonic(); data=dict(mode=mode,tool_head=subprocess.check_output(['git','-C',str(tool),'rev-parse','HEAD'],text=True).strip(),steps=[])
     for name,args in steps:
         log=root/f'{mode}-{name}.log'; t=time.monotonic()

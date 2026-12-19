@@ -34,7 +34,7 @@ dev:
   groups:
     - {name: dev, denominator: project}
     - {name: dev-scope, display: "Dev (scope)", denominator: coverage-scoped, derive_from: dev}
-  stable_runs: 3
+  stable_runs: 1                # baseline runs at t; every method the build runs enters, passing or not
 
 model:
   provider: openrouter
@@ -51,8 +51,8 @@ generators:                     # list. Group name is `name`. `dev` is implicit 
     params: {}                  # method-specific, see section 9
     rounds:
       max: 1
-      until_dev_matched: false  # stop rounds once kept methods >= dev denominator
-      stop_after_zero_compile: 2 # 0 disables. after N consecutive zero-compile rounds, stop this group and record 0
+      until_dev_matched: false  # stop rounds once counted tests >= dev denominator
+      stop_after_zero_compile: 2 # 0 disables. after N consecutive rounds without a file holding a countable test, stop this group
     context:
       dependency_signatures: {enabled: false, max_types: 15, max_lines: 400}
     prompt:
@@ -61,8 +61,7 @@ generators:                     # list. Group name is `name`. `dev` is implicit 
     postprocess:
       import_repair: {enabled: false, passes: 2}
 
-screen:
-  stable_runs: 3
+population:                     # generated tests, counted by parsing at the end of generate
   dedup: exact-body             # only value
   matching: none                # none | subsample-to-dev
 

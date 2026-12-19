@@ -1,4 +1,4 @@
-"""generate for JavaScript: rounds of generation, each screened at t."""
+"""generate for JavaScript: rounds of generation, each counted by parsing; then the populations are fixed."""
 from datetime import datetime, timezone
 import shutil
 
@@ -9,7 +9,7 @@ from ...rules.stop import decision
 from ..generators.ktester import KTesterJavaScript
 from ..generators.ouedraogo import OuedraogoJavaScript
 from ..generators.testpilot import TestPilotJavaScript
-from .screen import screen_round
+from .population import count_round, freeze
 
 IMPLEMENTATIONS = {'ktester': KTesterJavaScript, 'ouedraogo': OuedraogoJavaScript, 'testpilot': TestPilotJavaScript}
 
@@ -40,15 +40,16 @@ def run(exp, config, group=None, force=False):
             result = IMPLEMENTATIONS[g['method']](exp, config, g).generate(round_no)
             label = f'round{round_no}'
             directory = exp/'generated'/g['name']/label
-            kept, funnel = screen_round(exp, config, g, directory, kept, files=result.files)
-            history.append(funnel['compiled'])
+            kept, funnel = count_round(exp, config, g, directory, kept, files=result.files)
+            history.append(funnel['files_with_tests'])
             action = decision(g['rounds'], round_no, history, len(kept), ndev)
             entries.append(dict(round=round_no, directory=label, funnel=funnel, model_calls=len(result.calls)))
             write_json(path, dict(config_hash=digest, rounds=entries, stopped=action if action != 'next' else None))
-            log(exp, f'generate: {g["name"]} {label}: {funnel["compiled"]}/{funnel["files"]} files load; {len(kept)} kept; {action}', config)
+            log(exp, f'generate: {g["name"]} {label}: {funnel["files_with_tests"]}/{funnel["files"]} files with tests; {len(kept)} tests counted; {action}', config)
             if action == 'next':
                 round_no += 1
             else:
                 break
         summaries.append(g['name']+': '+action)
+    summaries.append(freeze(exp, config))
     return '; '.join(summaries)

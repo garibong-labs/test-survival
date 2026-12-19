@@ -79,7 +79,8 @@ def test_raising_round_limit_only_executes_the_new_round(completed,monkeypatch):
     monkeypatch.setattr(JavaMavenAdapter,'setup_runner',lambda self:None)
     monkeypatch.setattr(DockerRunner,'command',lambda self,command,cwd:['docker','run','fixture-only',*command])
     monkeypatch.setattr(ktester_tool,'_read',lambda config:'fixture-only-key')
-    monkeypatch.setattr(generate,'screen_round',lambda *args:([dict(id='kept')],dict(compiled=1)))
+    monkeypatch.setattr(generate,'count_round',lambda *args:([dict(id='kept')],dict(files_with_tests=1)))
+    monkeypatch.setattr(generate,'freeze',lambda *args:'frozen')
     monkeypatch.setattr(generate,'log',lambda *args:None)
     actions=[]
     @contextmanager

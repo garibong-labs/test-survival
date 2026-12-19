@@ -24,7 +24,8 @@ def test_legacy_retry_and_round_manifest_synthesis(tmp_path):
     assert not (src/'generated/o/rounds.json').exists()
     state=read_json(exp/'state/generate.json')
     assert state['config_hash']==stage_hash(load(exp),'generate')
-    assert state['status']=='completed'
+    # The next run of generate counts the imported rounds without generating again.
+    assert state['status']=='pending'
     assert len(read_json(exp/'state/import.json')['generated']['files'])==6
 
 

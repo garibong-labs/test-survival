@@ -89,7 +89,7 @@ Lowering `rounds.max` uses only archived rounds numbered at or below the new
 maximum. Completed retained rounds are reused without model calls or credential
 access; `rounds.json` is rebuilt with the active rounds and stopping reason.
 Higher round archives stay untouched on disk as evidence and are left out of
-screening, funnels, frozen denominators, policy pools, progress and reports.
+counting, funnels, frozen denominators, policy pools, progress and reports.
 
 ## Compile history
 

@@ -24,7 +24,7 @@ def build(exp,config):
     notes.extend(exclusion_notes(generated_exclusions))
     for group, row in generated_exclusions.items():
         if row['unmatched']:
-            notes.append(f'{group}: unmatched screen.exclude selectors: '+', '.join(row['unmatched']))
+            notes.append(f'{group}: unmatched population.exclude selectors: '+', '.join(row['unmatched']))
     if notes:text+='\n'+'\n'.join(notes)+'\n'
     text+=f'\nCoverage: identical executable line sets across all {len(groups)} groups at {len(coverage["identical_executable_line_sets"])} indices. Required indices: {coverage["coverage_indices"]}. Missing measurements: {len(coverage["missing"])} (enumerated in coverage-consistency.json).\n'
     number={3:'Three',4:'Four',5:'Five'}.get(len(groups),str(len(groups)))
@@ -33,7 +33,7 @@ def build(exp,config):
         text+='| '+label+' | '+' | '.join(map(str,values))+' |\n'
     atomic_text(exp/'results/consistency.md',text)
     timings={}
-    for stage in ['prepare','scope','generate','screen','survive','cover']:
+    for stage in ['prepare','scope','generate','survive','cover']:
         state=read_json(exp/f'state/{stage}.json',{})
         if state.get('started') and state.get('finished'):
             timings[stage]=round((datetime.fromisoformat(state['finished'])-datetime.fromisoformat(state['started'])).total_seconds(),3)

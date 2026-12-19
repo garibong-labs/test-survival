@@ -67,7 +67,7 @@ def test_resume_from_retimes_survive_but_keeps_preparation(tmp_path, monkeypatch
     spec=importlib.util.spec_from_file_location('affected_compare_retime',scripts/'affected_selection_compare.py')
     compare=importlib.util.module_from_spec(spec);spec.loader.exec_module(compare)
     steps=[]
-    for stage,seconds,code in [('prepare-scope',12,0),('import',1,0),('screen',2,0),('survive',80,-9)]:
+    for stage,seconds,code in [('prepare-scope',12,0),('import',1,0),('generate',2,0),('survive',80,-9)]:
         log=tmp_path/f'all-{stage}.log';log.write_text('old '+stage)
         steps.append(dict(stage=stage,seconds=seconds,exit_code=code,log=str(log)))
     timing=tmp_path/'all-timing.json';timing.write_text(json.dumps(dict(tool_head='old',steps=steps)))

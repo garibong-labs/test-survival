@@ -50,7 +50,8 @@ def test_zero_compile_round_loop_advances_without_retry(tmp_path,monkeypatch):
             calls.append(n);return SimpleNamespace(calls=[])
     monkeypatch.setattr(java_maven,'JavaMavenAdapter',Fake)
     monkeypatch.setattr(generate,'OuedraogoNative',Fake)
-    monkeypatch.setattr(generate,'screen_round',lambda *args:([],{'compiled':0}))
+    monkeypatch.setattr(generate,'count_round',lambda *args:([],{'files_with_tests':0}))
+    monkeypatch.setattr(generate,'freeze',lambda *args:'frozen')
     generate.run(tmp_path,config)
     record=read_json(tmp_path/'generated/o/rounds.json')
     assert calls==['setup',1,2] and record['stopped']=='zero-compile'
@@ -117,14 +118,15 @@ def test_failed_generate_reuses_ktester_and_25_ouedraogo_responses(tmp_path, mon
     monkeypatch.setattr(KTesterTool, 'generate', unexpected)
     repairs = []
     monkeypatch.setattr(postprocess, 'repair', lambda adapter, path, passes: repairs.append(path))
-    screened = []
-    def screen(exp, config, group, path, prior):
+    counted = []
+    def count(exp, config, group, path, prior):
         assert repairs == [directory]
-        screened.append(group['name'])
-        return [], {'compiled': 25}
-    monkeypatch.setattr(generate, 'screen_round', screen)
+        counted.append(group['name'])
+        return [], {'files_with_tests': 25}
+    monkeypatch.setattr(generate, 'count_round', count)
+    monkeypatch.setattr(generate, 'freeze', lambda *args: 'frozen')
     run(tmp_path, config, until='generate', no_panel=True)
-    assert repairs == [directory] and screened == ['ouedraogo']
+    assert repairs == [directory] and counted == ['ouedraogo']
     assert {p: p.read_bytes() for p in preserved} == before
     assert read_json(tmp_path/'state/generate.json')['status'] == 'completed'
     assert read_json(directory.parent/'rounds.json')['rounds'][0]['model_calls'] == 25

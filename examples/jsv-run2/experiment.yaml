@@ -24,7 +24,7 @@ generators:
      params: {prompts: [ZSL, FSL, CoT, ToT, GToT], temperature: 0.7, max_tokens: 16384}, rounds: {max: 1},
      context: {dependency_signatures: {enabled: true, max_types: 15, max_lines: 400}},
      prompt: {api_constraint: true}, postprocess: {import_repair: {enabled: true, passes: 2}}}
-screen: {stable_runs: 3, dedup: exact-body, matching: none}
+population: {dedup: exact-body, matching: none}
 survival: {definition: per-commit-fixed-denominator, flaky_rerun: 1, build_fail: carry-over}
 coverage: {changed_line: true, at_anchor: true, groups: executed}
 runner:

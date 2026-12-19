@@ -16,7 +16,6 @@ def csv_rows(path):
     return read_csv(path) if path.exists() else []
 
 
-_screen_checks = FileMemo()
 _generation_records = FileMemo()
 _raw_checks = FileMemo()
 _batch_projections = FileMemo()
@@ -28,23 +27,6 @@ def generation_record(path):
         return {key: value for key, value in read_json(path, {}).items()
                 if key in ('status', 'class', 'class_name', 'technique')}
     return _generation_records.get(path, (), fields)
-
-
-def screen_complete(exp, source, path, adapter, repeats, provenance, historical):
-    relative = str(source.relative_to(exp))
-    inputs = relative, file_stamp(source), repeats, provenance, historical
-    def check():
-        record = read_json(path, {})
-        if record.get('file') != relative:
-            return False
-        if historical:
-            return True
-        saved = record.get('input_sha256')
-        # Most records use the current layout. Try the entire compatibility
-        # set only when that first fingerprint does not match.
-        return (saved == adapter.screen_fingerprint(source, repeats, provenance=provenance)
-                or saved in adapter.screen_fingerprints(source, repeats, provenance=provenance))
-    return _screen_checks.get(path, inputs, check)
 
 
 def raw_complete(path, sha, *, skipped=False, coverage=False, imported=False, historical=False,
@@ -129,34 +111,17 @@ def items(exp, stage, config, state):
             if record.get('build') in ('ok', 'fail') and (historical or fresh or cached):
                 completed.append([path])
         return completed, total, 'builds'
-    if stage in ('generate', 'screen'):
+    if stage == 'generate':
         # Import locally: importer uses pipeline logging.
         from .importer import rounds
         total = 0
         unknown = False
         scope = read_json(exp/'population/scope.json', {})
-        if stage == 'screen':
-            from .adapters.java_maven import JavaMavenAdapter
-            adapter = JavaMavenAdapter(exp, config)
-            provenance = adapter.provenance()
         for group in config['generators']:
             if stage == 'generate' and state.get('group') not in (None, group['name']):
                 continue
             root = exp/'generated'/group['name']
             directories = rounds(root, group['rounds']['max'])
-            if stage == 'screen':
-                for directory in directories:
-                    trees = sorted(directory.glob('*/test_classes')) if group['method'] == 'ktester' else []
-                    sources = sorted(trees[0].glob('*.java')) if trees else sorted((directory/'sources').rglob('*.java'))
-                    total += len(sources)
-                    for number, source in enumerate(sources):
-                        if group['method'] == 'testpilot':
-                            from .generators.testpilot_native import validation_id
-                            number = validation_id(source, directory)
-                        path = directory/f'validation/{number}.json'
-                        if screen_complete(exp, source, path, adapter, config['screen']['stable_runs'], provenance, historical):
-                            completed.append([path])
-                continue
             manifest = read_json(root/'rounds.json', {})
             paths = {}
             if group['method'] in ('ouedraogo', 'testpilot'):
@@ -294,7 +259,7 @@ def describe(exp, stage, config, *, at=None, display=UTC_DISPLAY):
 
 
 UNITS = {'prepare': 'builds', 'range-builds': 'builds', 'scope': 'items', 'generate': 'methods',
-         'screen': 'files', 'survive': 'commits', 'cover': 'indices', 'report': 'tables'}
+         'survive': 'commits', 'cover': 'indices', 'report': 'tables'}
 
 
 def duration(seconds):

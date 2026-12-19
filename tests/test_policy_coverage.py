@@ -131,7 +131,7 @@ def test_heap_override_is_forwarded_and_recorded_without_hash_changes(baseline, 
     adapter = JavaMavenAdapter(exp, b.execution_config)
     before = deepcopy(b.execution_config)
     hashes = lambda: ([stage_hash(b.execution_config, stage) for stage in
-                       ('prepare', 'scope', 'generate', 'screen', 'survive', 'cover')],
+                       ('prepare', 'scope', 'generate', 'survive', 'cover')],
                       Steps(b, plan).digest, adapter.build_fingerprint('sha'),
                       deepcopy(runner_inputs(b.execution_config['runner'])), adapter.provenance())
     monkeypatch.delenv('SURVIVAL_JVM_JACOCO', raising=False)

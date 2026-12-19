@@ -26,7 +26,7 @@ def test_rehash_changes_only_completed_stage_config_hashes(tmp_path, capsys):
     (tmp_path/'state/run.lock').touch()
     before = files(tmp_path)
     assert main(['rehash', str(tmp_path)]) == 0
-    assert 'Rehashed 4 completed stages' in capsys.readouterr().out
+    assert 'Rehashed 3 completed stages' in capsys.readouterr().out
     after = files(tmp_path)
     assert set(before) == set(after)
     completed = {f'state/{s}.json': s for s in STAGES if read_json(tmp_path/f'state/{s}.json')['status'] == 'completed'}
@@ -135,7 +135,8 @@ def test_rehash_keeps_ledgers_but_group_rerun_reuses_other_generators(tmp_path, 
             calls.append(self.name)
             return SimpleNamespace(calls=[])
     monkeypatch.setattr(generate, 'OuedraogoNative', Generator)
-    monkeypatch.setattr(generate, 'screen_round', lambda *args: ([], {'compiled': 1}))
+    monkeypatch.setattr(generate, 'count_round', lambda *args: ([], {'files_with_tests': 1}))
+    monkeypatch.setattr(generate, 'freeze', lambda *args: 'frozen')
     monkeypatch.setattr(JavaMavenAdapter, 'setup_runner', lambda self: None)
     run(tmp_path, config, stage='generate', group='one', force=True)
     saved = read_json(tmp_path/'state/generate.json')

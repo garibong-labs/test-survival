@@ -33,7 +33,7 @@ def show(exp, stage):
         for path in sorted((exp/'generated').glob('*/rounds.json')):
             record = read_json(path)
             rows.append((path.parent.name, len(record.get('rounds', [])), record.get('stopped', '')))
-    elif stage in ['screen', 'survive', 'report']:
+    elif stage in ['survive', 'report']:
         config_path = exp/'experiment.yaml'
         config = yaml.safe_load(config_path.read_text()) if config_path.exists() else None
         counts = (denominator_counts(exp) if config

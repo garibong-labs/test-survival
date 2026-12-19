@@ -112,7 +112,7 @@ The template's default generator group is KTester, with a placeholder `tool_path
 flowchart TB
   subgraph A["At the anchor commit t"]
     direction LR
-    prepare["prepare<br/>build t, freeze<br/>developer tests,<br/>list commits"] --> scope["scope<br/>select target<br/>classes"] --> generate["generate<br/>LLM tests<br/>(model calls)"] --> screen["screen<br/>keep stable tests,<br/>freeze denominators"]
+    prepare["prepare<br/>build t, freeze<br/>developer tests,<br/>list commits"] --> scope["scope<br/>select target<br/>classes"] --> generate["generate<br/>LLM tests (model calls),<br/>count tests,<br/>freeze denominators"]
   end
   subgraph B["From t across the commit range, then the report"]
     direction LR
@@ -124,11 +124,10 @@ flowchart TB
 
 | Stage | What it does |
 | --- | --- |
-| prepare | Resolves the anchor and the commit range, builds the anchor, freezes the developer tests at `t`, and records which of them pass in every baseline run. |
-| scope | Surveys the production classes, selects the target classes and focal methods, and fixes each developer group's denominator. |
-| generate | Runs each generator group in rounds. Model calls happen in this stage. |
-| screen | Compiles and runs the generated tests at `t`, keeps methods that pass every configured run, removes duplicate bodies, and freezes each group's denominator. |
-| survive | Judges every frozen method at `t` (row `#0`) and at every evaluated commit of the range. A method that fails at `t` counts as broken at `#0`. By default each method runs at each commit. With [affected-test selection](docs/experiment-configuration.md#affected-test-selection), a passing method keeps its recorded outcome instead of running again when a commit changes nothing it depends on. |
+| prepare | Resolves the anchor and the commit range, builds the anchor, freezes the developer tests at `t`, runs them, and records each method's result. |
+| scope | Surveys the production classes, selects the target classes and focal methods, and fixes each developer group's denominator: every developer method the build ran at `t`, passing or not. |
+| generate | Runs each generator group in rounds (model calls happen in this stage). It then counts each group's tests by parsing the generated files, without compiling or running them, removes duplicate bodies, and freezes each group's denominator. A file the parser rejects is counted by its `@Test` annotations. |
+| survive | Judges every frozen method, developer and generated alike, at `t` (row `#0`) and at every evaluated commit of the range. A method that does not compile, does not run, or fails at `t` counts as broken at `#0`. By default each method runs at each commit. With [affected-test selection](docs/experiment-configuration.md#affected-test-selection), a passing method keeps its recorded outcome instead of running again when a commit changes nothing it depends on. |
 | cover | Computes changed-line coverage for changed production commits and their predecessors. |
 | report | Writes Markdown tables, an SVG figure, consistency checks, and a summary JSON file. |
 

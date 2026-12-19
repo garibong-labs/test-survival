@@ -140,6 +140,33 @@ def tests(text):
     return found
 
 
+def title_paths(text):
+    """Title path of every test call, outermost suite first, in source order.
+
+    This is the path Mocha reports for a test whose titles are literals. A
+    title that is not a literal keeps its source text.
+    """
+    data, root = parse(text)
+    def title(node):
+        arguments = node.child_by_field_name('arguments')
+        first = next((c for c in arguments.children if c.is_named), None) if arguments is not None else None
+        value = string_value(data, first)
+        if value is None and first is not None:
+            value = data[first.start_byte:first.end_byte].decode(errors='replace')
+        return value or ''
+    found = []
+    for node in walk(root):
+        if node.type == 'call_expression' and _callee(data, node) in TEST_CALLS:
+            titles = [title(node)]
+            parent = node.parent
+            while parent is not None:
+                if parent.type == 'call_expression' and _callee(data, parent) in SUITE_CALLS:
+                    titles.insert(0, title(parent))
+                parent = parent.parent
+            found.append(titles)
+    return found
+
+
 def suite_body(text):
     """Byte offset just before the closing brace of the first top-level describe callback."""
     data, root = parse(text)

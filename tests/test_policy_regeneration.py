@@ -180,7 +180,7 @@ def test_missing_coverage_is_reported_and_dev_uses_baseline(baseline):
 def test_selection_only_preserves_completed_stage_hashes(tmp_path):
     raw=dict(name='test',anchor='t',project=dict(repo=str(tmp_path)),dev=dict(groups=[dict(name='dev'),dict(name='dev-scope',denominator='coverage-scoped',derive_from='dev')]))
     before=validate(raw);raw['dev']['groups'][0]['frozen']=False;after=validate(raw)
-    for stage in ('prepare','scope','generate','screen'):
+    for stage in ('prepare','scope','generate'):
         assert stage_hash(before,stage)==stage_hash(after,stage)
     for stage in ('survive','cover'):
         assert stage_hash(before,stage)!=stage_hash(after,stage)
