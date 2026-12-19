@@ -104,20 +104,56 @@ def javascript(**extra):
 
 
 def test_javascript_tests_are_named_as_the_harness_reports_them():
-    # A title built at run time keeps its source text, so such a test is not
-    # found by that name in survive and counts as broken from #0.
+    # A title built at run time keeps its source text and, when it is a
+    # template, gets a pattern that survive matches the reported tests with.
     text = '''
 describe('A', () => {
   it('x', () => {});
   describe('B', function () { it('y', () => {}); it('y', () => {}); });
   for (const n of [1, 2]) { it(`n=${n}`, () => {}); }
+  it(name, () => {});
 });
 test('z', () => {});
 '''
-    assert [row['id'] for row in js_population.units('round1/sources/a.test.js', text)] == [
+    rows = js_population.units('round1/sources/a.test.js', text)
+    assert [row['id'] for row in rows] == [
         'round1/sources/a.test.js::A > x', 'round1/sources/a.test.js::A > B > y',
         'round1/sources/a.test.js::A > B > y #2', 'round1/sources/a.test.js::A > n=${n}',
-        'round1/sources/a.test.js::z']
+        'round1/sources/a.test.js::A > name', 'round1/sources/a.test.js::z']
+    assert [row.get('pattern') for row in rows] == [None, None, None, r'round1/sources/a\.test\.js::A\ >\ n=.*(?: #\d+)?', None, None]
+
+
+def test_javascript_tests_that_never_run_are_not_counted():
+    text = '''
+describe('A', () => {
+  it('runs', () => {});
+  it.only('only', () => {});
+  it.skip('skipped', () => {});
+  xit('crossed', () => {});
+  it('pending');
+  describe.skip('S', () => { it('in a skipped suite', () => {}); });
+  xdescribe('X', () => { it('in a crossed suite', () => {}); });
+});
+'''
+    assert [row['title'] for row in js_population.units('a.test.js', text)] == ['A > runs', 'A > only']
+
+
+def test_node_tap_files_count_the_leaf_subtests():
+    text = '''
+const test = require('tap').test;
+test('mean', function (t) {
+  t.test('two numbers', function (t) { t.end(); });
+  for (const c of cases) t.test(`case ${c.n}`, (t) => t.end());
+  t.end();
+});
+test('leaf', (t) => t.end());
+test('todo');
+t.skip('skipped', (t) => t.end());
+'''
+    rows = js_population.units('test/mean.test.js', text, 'tap')
+    assert [row['id'] for row in rows] == ['test/mean.test.js::mean > two numbers', 'test/mean.test.js::mean > case ${c.n}',
+                                           'test/mean.test.js::leaf']
+    assert [bool(row.get('pattern')) for row in rows] == [False, True, False]
 
 
 def test_javascript_rounds_count_every_test_and_list_files_without_one(tmp_path):

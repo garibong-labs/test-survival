@@ -82,6 +82,25 @@ def test_classify_states():
     assert states == {'a.js::x': 'pass', 'a.js::y': 'fail', 'b.js::z': 'compile-fail', 'c.js::w': 'timeout', 'd.js::v': 'error'}
 
 
+def test_classify_judges_a_runtime_title_by_every_matching_test():
+    from test_survival.js.stages.population import units
+    expected = units('a.js', "describe('A', () => {\n  it('adds zero', f);\n"
+                     "  for (const n of [1, 2]) { it(`adds ${n}`, f); }\n  for (const m of [3]) { it(`adds ${m}`, f); }\n"
+                     "  for (const k of []) { it(`none ${k}`, f); }\n});\n")
+    def run(**states):
+        return dict(units={i: dict(id=i, state=s, message='boom' if s != 'pass' else '', lines=[['src/a.js', len(i)]])
+                           for i, s in states.items()}, load_errors={}, timeouts=[], crashes={})
+    reported = run(**{'a.js::A > adds zero': 'pass', 'a.js::A > adds 1': 'pass', 'a.js::A > adds 2': 'pass', 'a.js::A > adds 3': 'pass'})
+    methods = classify(expected, reported)
+    # The exact title keeps its own test; two loops with one template share the rest;
+    # a loop that reported nothing did not run.
+    assert [(m['state'], m.get('instances')) for m in methods] == [('pass', None), ('pass', 3), ('pass', 3), ('fail', None)]
+    assert methods[1]['lines'] == [['src/a.js', 16]]
+    reported = run(**{'a.js::A > adds zero': 'pass', 'a.js::A > adds 1': 'pass', 'a.js::A > adds 2': 'error'})
+    methods = classify(expected, reported)
+    assert (methods[1]['state'], methods[1]['message']) == ('error', 'a.js::A > adds 2: boom')
+
+
 def test_extraction():
     from test_survival.js.generators.extraction import extract, json_block
     assert extract('x\n###Test START##\n```js\nit(1)\n```\n###Test END##')['code'] == 'it(1)\n'
@@ -302,6 +321,36 @@ def test_install_keeps_sibling_package_links_of_a_nested_module(tmp_path):
     assert result['exit_code'] == 0 and result.get('shared') is False
     out = subprocess.run(['node', '-e', 'console.log(require("shared"))'], cwd=root, capture_output=True, text=True)
     assert out.stdout.strip() == '42', out.stderr
+
+
+COUNTED = """describe('A', () => {
+  it('literal', () => {});
+  for (const n of [1, 2]) { it(`adds ${n}`, () => { if (n === 2) throw new Error('two'); }); }
+  it.skip('skipped', () => {});
+  xit('crossed', () => {});
+  it('pending');
+  describe.skip('S', () => { it('in a skipped suite', () => {}); });
+  xdescribe('X', () => { it('in a crossed suite', () => {}); });
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_parsed_tests_match_what_mocha_reports(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.stages.population import units
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'a.test.js').write_text(COUNTED)
+    run = adapter.run_tests(1, 'count', 'mocha', base, [base/'a.test.js'], [], coverage=False)
+    assert sorted(run['units']) == ['a.test.js::A > adds 1', 'a.test.js::A > adds 2', 'a.test.js::A > literal']
+    expected = units('a.test.js', COUNTED)
+    assert [(m['id'], m['state'], m.get('instances')) for m in classify(expected, run)] == [
+        ('a.test.js::A > literal', 'pass', None), ('a.test.js::A > adds ${n}', 'fail', 2)]
 
 
 @pytest.mark.javascript_integration
@@ -590,3 +639,26 @@ def test_ktester_repair_prompts_name_the_package():
     for kind in ('repair-load', 'repair-run'):
         prompt = template(kind, code_to_fix='x', feedback='y', context='z', package='simple-statistics', variable='simple_statistics')
         assert "require('simple-statistics')" in prompt and 'do not implement, copy or modify the code under test' in prompt
+
+
+def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeypatch):
+    from test_survival.io import read_json
+    from test_survival.js.stages import scope
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                 dev={'stable_runs': 1}))
+    frozen = tmp_path/'dev/js-tests-t'
+    frozen.mkdir(parents=True)
+    (frozen/'ok.test.js').write_text("const test = require('tap').test;\ntest('runs', (t) => t.end());\n")
+    (frozen/'broken.test.js').write_text("const test = require('tap').test;\nrequire('./missing');\n"
+                                         "test('suite', (t) => { t.test('one', (t) => t.end()); t.end(); });\n")
+    class Adapter:
+        def place_dev_tests(self, index): return frozen
+        def root(self, index): return tmp_path
+        def production_files(self, root): return []
+        def run_tests(self, index, label, runner, base, paths, production, coverage):
+            return dict(units={'ok.test.js::runs': dict(id='ok.test.js::runs', file='ok.test.js', title='runs', state='fail')},
+                        load_errors={'broken.test.js': "Cannot find module './missing'"}, timeouts=[], crashes={})
+    reported = scope.developer_units(tmp_path, config, Adapter())
+    # A failing developer test stays; the file that did not load is counted by parsing.
+    assert [r['id'] for r in reported] == ['ok.test.js::runs', 'broken.test.js::suite > one']
+    assert read_json(tmp_path/'results/dev-at-t.json')['counted_by_parse'] == {'broken.test.js': 1}

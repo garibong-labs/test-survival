@@ -78,12 +78,36 @@ def classify(expected, run):
     from a file that loaded did not run either (a hook failed or the run
     stopped early): it fails. A file whose own process timed out or crashed
     gives its missing units that state.
+
+    A unit with a `pattern` (a title built at run time) not reported under its
+    own id is judged by the reported tests whose ids match the pattern and are
+    not expected under their own ids: it passes when all of them pass,
+    otherwise it takes the first other state, and its lines are theirs
+    together. Two such units whose patterns match the same tests (two loops
+    with the same title template) share them, since the run cannot tell which
+    loop reported which.
     """
+    ids = {row['id'] for row in expected}
+    matched = {}
+    for row in expected:
+        if row.get('pattern') and row['id'] not in run['units']:
+            regex = re.compile(row['pattern'])
+            matched[row['id']] = [u for i, u in run['units'].items() if i not in ids and regex.fullmatch(i)]
     methods = []
     for row in expected:
         unit = run['units'].get(row['id'])
         if unit is not None:
             methods.append(dict(id=row['id'], state=unit['state'], message=unit.get('message', ''), lines=unit.get('lines') or []))
+        elif matched.get(row['id']):
+            units = matched[row['id']]
+            failing = next((u for u in units if u['state'] != 'pass'), None)
+            lines, seen = [], set()
+            for u in units:
+                for line in u.get('lines') or []:
+                    if tuple(line) not in seen:
+                        seen.add(tuple(line)); lines.append(line)
+            methods.append(dict(id=row['id'], state=failing['state'] if failing else 'pass', instances=len(units),
+                                message=f"{failing['id']}: {failing.get('message', '')}" if failing else '', lines=lines))
         elif row['file'] in run['load_errors']:
             methods.append(dict(id=row['id'], state='compile-fail', message=run['load_errors'][row['file']]))
         elif row['file'] in run['timeouts']:

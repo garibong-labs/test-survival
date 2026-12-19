@@ -10,6 +10,7 @@ from collections import Counter
 from ...io import atomic_text, read_json, write_csv, write_json
 from ...pipeline import log
 from ..common import adapter as make_adapter, dev_test_files, module_prefix, stem
+from .population import units
 
 
 def candidates(exp, config, adapter):
@@ -58,7 +59,10 @@ def select(config, rows, dev_files):
 
 
 def developer_units(exp, config, adapter):
-    """Run t's developer tests stable_runs times; keep every test a run reports."""
+    """Run t's developer tests stable_runs times; keep every test a run reports.
+
+    Tests are named from the runs, not by parsing, because a node-tap test's
+    subtests exist only once it runs."""
     files = dev_test_files(exp, config)
     base = adapter.place_dev_tests(0)
     runner = config['javascript']['dev_runner']
@@ -82,9 +86,18 @@ def developer_units(exp, config, adapter):
     load_errors = {}
     for result in runs:
         load_errors.update(result['load_errors'])
+    # A file no run reported a test from (it failed to load, crashed or timed
+    # out before any test ended) is counted by parsing, as generated files are,
+    # so its tests stay in the denominator and count as broken at #0.
+    with_units = {r['file'] for r in reported}
+    silent = sorted(f for f in files if f not in with_units and any(
+        f in r['load_errors'] or f in r['timeouts'] or f in r['crashes'] for r in runs))
+    parsed = {f: units(f, (base/f).read_text(errors='replace'), runner) for f in silent}
+    reported += [row for f in silent for row in parsed[f]]
     write_json(exp/'results/dev-at-t.json', dict(runs=len(runs), observed=len(seen),
                                                  passing_every_run=len(seen)-len(unstable),
-                                                 not_passing_every_run=unstable, load_errors=load_errors))
+                                                 not_passing_every_run=unstable, load_errors=load_errors,
+                                                 counted_by_parse={f: len(parsed[f]) for f in silent}))
     return reported
 
 

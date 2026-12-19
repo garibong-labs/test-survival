@@ -6,6 +6,7 @@ module's imports and the signatures of the functions it depends on, and it
 locates, inserts and removes `it(...)` tests in a generated test file.
 """
 from functools import lru_cache
+import re
 
 TEST_CALLS = ('it', 'test', 'specify')
 SUITE_CALLS = ('describe', 'context', 'suite')
@@ -187,31 +188,105 @@ def tests(text):
     return found
 
 
-def title_paths(text):
-    """Title path of every test call, outermost suite first, in source order.
+def _call(data, node):
+    """(name, property) of a call's callee: `it` gives ('it', None), `it.skip` ('it', 'skip'), `t.test` ('t', 'test')."""
+    function = node.child_by_field_name('function')
+    if function is None:
+        return None, None
+    if function.type == 'member_expression':
+        target, prop = function.child_by_field_name('object'), function.child_by_field_name('property')
+        text = lambda n: data[n.start_byte:n.end_byte].decode(errors='replace') if n is not None else None
+        return text(target), text(prop)
+    if function.type == 'identifier':
+        return data[function.start_byte:function.end_byte].decode(), None
+    return None, None
 
-    This is the path Mocha reports for a test whose titles are literals. A
-    title that is not a literal keeps its source text.
+
+def _arguments(node):
+    arguments = node.child_by_field_name('arguments')
+    return [c for c in arguments.children if c.is_named] if arguments is not None else []
+
+
+def _title(data, node):
+    """(title, pattern) of a test or suite call's first argument.
+
+    A string or template literal gives its decoded text. A template with a
+    substitution also gives a regular expression in which each substitution
+    matches any text, since only the run knows its value. Any other
+    expression keeps its source text and has no pattern.
+    """
+    arguments = _arguments(node)
+    first = arguments[0] if arguments else None
+    value = string_value(data, first)
+    if value is None:
+        return (data[first.start_byte:first.end_byte].decode(errors='replace') if first is not None else ''), None
+    if first.type != 'template_string' or not any(c.type == 'template_substitution' for c in first.children):
+        return value, None
+    pattern, literal = [], []
+    for child in first.children:
+        text = data[child.start_byte:child.end_byte].decode(errors='replace')
+        if child.type == 'escape_sequence':
+            literal.append(unescape(text))
+        elif child.type == 'string_fragment':
+            literal.append(text)
+        elif child.type == 'template_substitution':
+            pattern += [re.escape(pair_surrogates(''.join(literal))), '.*']
+            literal = []
+    pattern.append(re.escape(pair_surrogates(''.join(literal))))
+    return value, ''.join(pattern)
+
+
+def test_paths(text, runner='mocha'):
+    """Every test a run of the file can report, outermost title first, in source order.
+
+    Each entry is {'titles': [...], 'patterns': [...]}, one pattern (or None)
+    per title as `_title` gives it.
+
+    mocha: an `it`, `test` or `specify` call inside `describe`, `context` or
+    `suite` calls. A test without a function is pending and a `.skip` test,
+    or any test in a `.skip`, `xdescribe` or `xcontext` suite, does not run:
+    neither is reported, so neither is counted.
+
+    tap: a `test(...)` or `<t>.test(...)` call with a function that creates no
+    subtest of its own, under the titles of the test calls around it. Only
+    such leaves are reported by the harness.
     """
     data, root = parse(text)
-    def title(node):
-        arguments = node.child_by_field_name('arguments')
-        first = next((c for c in arguments.children if c.is_named), None) if arguments is not None else None
-        value = string_value(data, first)
-        if value is None and first is not None:
-            value = data[first.start_byte:first.end_byte].decode(errors='replace')
-        return value or ''
+    def kind(node):
+        if node.type != 'call_expression':
+            return None
+        name, prop = _call(data, node)
+        if runner == 'tap':
+            return 'test' if (name == 'test' and prop is None) or prop == 'test' else None
+        if name in TEST_CALLS:
+            return 'test' if prop in (None, 'only') else 'skipped'
+        if name in SUITE_CALLS:
+            return 'suite' if prop in (None, 'only') else 'skipped-suite' if prop == 'skip' else None
+        if name in ('xdescribe', 'xcontext') and prop is None:
+            return 'skipped-suite'
+        return None
     found = []
     for node in walk(root):
-        if node.type == 'call_expression' and _callee(data, node) in TEST_CALLS:
-            titles = [title(node)]
-            parent = node.parent
-            while parent is not None:
-                if parent.type == 'call_expression' and _callee(data, parent) in SUITE_CALLS:
-                    titles.insert(0, title(parent))
-                parent = parent.parent
-            found.append(titles)
+        if kind(node) != 'test' or len(_arguments(node)) < 2:
+            continue
+        if runner == 'tap' and any(kind(inner) == 'test' for argument in _arguments(node) for inner in walk(argument)):
+            continue  # a parent test: the harness reports its subtests
+        path, skipped, parent = [_title(data, node)], False, node.parent
+        while parent is not None:
+            outer = kind(parent)
+            if outer == 'skipped-suite':
+                skipped = True
+            elif outer == ('test' if runner == 'tap' else 'suite'):
+                path.insert(0, _title(data, parent))
+            parent = parent.parent
+        if not skipped:
+            found.append(dict(titles=[t for t, _ in path], patterns=[p for _, p in path]))
     return found
+
+
+def title_paths(text, runner='mocha'):
+    """Title path of every counted test (see `test_paths`)."""
+    return [entry['titles'] for entry in test_paths(text, runner)]
 
 
 def suite_body(text):
