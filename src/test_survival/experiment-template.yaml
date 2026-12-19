@@ -47,6 +47,9 @@ generators:                     # list. Group name is `name`. `dev` is implicit 
     method: ktester             # ouedraogo | ktester | testpilot
     impl: author-tool           # author-tool | native
     tool_path: /absolute/path/to/KTester             # author-tool only
+    tool_repo: https://github.com/your-account/KTester   # author-tool only: a remote of the checkout must be this repository
+    tool_commit: null           # author-tool only, required before prepare: the checkout's HEAD commit (quote an all-digit hash)
+    tool_branch: null           # optional: the commit must be on this branch of tool_repo, as last fetched
     docker: null                # optional complete runner.docker override
     params: {}                  # method-specific, see section 9
     rounds:

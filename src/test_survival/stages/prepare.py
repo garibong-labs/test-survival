@@ -5,9 +5,12 @@ from ..io import read_csv, read_json, write_json, write_csv, atomic_text, now
 from ..pipeline import log
 from ..config import range_fingerprint
 from ..rules.commits import skip_reason
+from ..tool_source import verify as verify_tools
 
 
 def run(exp, config):
+    # Stop before any work when an author tool's checkout is not the configured source.
+    verify_tools(exp, config)
     adapter = JavaMavenAdapter(exp, config)
     prior = read_json(exp/'results/anchor.json', {})
     anchor_sha = adapter.git('rev-parse', config['anchor']+'^{commit}')

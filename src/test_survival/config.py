@@ -194,11 +194,19 @@ JAVASCRIPT = {
     'build_script': Field(str, 'build', nullable=True),
     'install': {'ignore_scripts': Field(bool, True)},
 }
+# Where an author tool's code must come from (tool_source.py): checked, never hashed.
+TOOL_SOURCE_KEYS = ('tool_repo', 'tool_commit', 'tool_branch')
 GENERATOR = {
     'name': Field(str), 'display': Field(str, None, nullable=True),
     'method': enum('ktester', 'ktester', 'ouedraogo', 'testpilot'),
     'impl': enum('author-tool', 'author-tool', 'native'),
-    'tool_path': Field(str, None, nullable=True), 'params': Field(dict, {}),
+    'tool_path': Field(str, None, nullable=True),
+    # author-tool only: the repository, commit and (optionally) branch the
+    # tool_path checkout must be (tool_source.py). Not result inputs, so they
+    # enter no stage hash.
+    'tool_repo': Field(str, None, nullable=True), 'tool_commit': Field(str, None, nullable=True),
+    'tool_branch': Field(str, None, nullable=True),
+    'params': Field(dict, {}),
     'docker': Field(dict, None, nullable=True),
     'rounds': {'max': integer(1), 'until_dev_matched': Field(bool, False),
                'stop_after_zero_compile': integer(2, 0)},
@@ -487,6 +495,13 @@ def validate(data):
                               + ', '.join('/'.join(pair) for pair in implemented))
         if g['impl'] == 'author-tool' and g['tool_path'] is None:
             raise ConfigError(prefix + 'tool_path: required for author-tool')
+        for key in TOOL_SOURCE_KEYS:
+            if g[key] is not None and g['impl'] != 'author-tool':
+                raise ConfigError(prefix + key + ': only for author-tool')
+        if g['tool_repo'] is not None and re.match(r'(?i)\s*(https?://[^/]*@|[a-z][a-z0-9+.-]*://[^/@]*:[^/@]*@)', g['tool_repo']):
+            raise ConfigError(prefix + 'tool_repo: must not contain user information such as a token; give the address without it')
+        if g['tool_commit'] is not None and not re.fullmatch(r'[0-9a-fA-F]{7,40}', g['tool_commit']):
+            raise ConfigError(prefix + 'tool_commit: expected a commit hash of 7 to 40 hexadecimal digits')
         if language == 'javascript' and (g['prompt']['api_constraint'] or g['prompt'].get('import_hints')
                                          or g['context']['dependency_signatures']['enabled']
                                          or g['postprocess']['import_repair']['enabled']):
@@ -667,6 +682,10 @@ def omit_import_hints(group):
 def _written_hash_inputs(config):
     c = as_written(config)
     for group in c.get('generators', []):
+        # Where the author tool must come from is checked before it runs
+        # (tool_source.py); stating it never repeats a stage.
+        for key in TOOL_SOURCE_KEYS:
+            group.pop(key, None)
         if group.get('prompt', {}).get('import_hints') is False:
             omit_import_hints(group)
     return c

@@ -6,6 +6,7 @@ from ...config import legacy_stage_hash, stage_hash
 from ...io import read_csv, read_json, write_json
 from ...pipeline import log
 from ...rules.stop import decision
+from ...tool_source import verify as verify_tools
 from ..generators.ktester import KTesterJavaScript
 from ..generators.ouedraogo import OuedraogoJavaScript
 from ..generators.testpilot import TestPilotJavaScript
@@ -23,6 +24,8 @@ def run(exp, config, group=None, force=False):
         if group and group != g['name']:
             continue
         if force:
+            # A source error must leave the active rounds where they are.
+            verify_tools(exp, config, g['name'])
             source = exp/'generated'/g['name']
             if source.exists():
                 archive = exp/'work/generation-history'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')/g['name']
@@ -35,6 +38,8 @@ def run(exp, config, group=None, force=False):
         if (trusted or old.get('config_hash') in (digest, legacy_stage_hash(config, 'generate', g['name']))) and old.get('stopped'):
             summaries.append(g['name']+': already generated')
             continue
+        if not force:
+            verify_tools(exp, config, g['name'])
         history, entries, kept, round_no = [], [], [], 1
         while True:
             result = IMPLEMENTATIONS[g['method']](exp, config, g).generate(round_no)

@@ -3,7 +3,7 @@ from copy import deepcopy
 import re
 
 from ..adapters.policy_coverage import COVERAGE_VERSION
-from ..config import ConfigError, Field, _validate, _strings, enum, integer, omit_import_hints
+from ..config import TOOL_SOURCE_KEYS, ConfigError, Field, _validate, _strings, enum, integer, omit_import_hints
 from ..rules.coverage import usable_lines
 from .segments import identity
 
@@ -62,6 +62,13 @@ def digest_options(options):
         for name, group in list(overrides.items()):
             if 'import_hints' in group.get('prompt', {}):
                 omit_import_hints(group)
+                if not group:
+                    del overrides[name]
+                    continue
+            # Where an author tool comes from is checked, not hashed (tool_source.py).
+            if any(key in group for key in TOOL_SOURCE_KEYS):
+                for key in TOOL_SOURCE_KEYS:
+                    group.pop(key, None)
                 if not group:
                     del overrides[name]
         result['generator_overrides'] = overrides
