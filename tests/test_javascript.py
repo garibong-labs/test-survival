@@ -484,10 +484,18 @@ def test_mocha_harness_runs_files_after_a_suite_that_fails_to_load(tmp_path):
     runtime = JavaScriptAdapter(tmp_path/'exp', config).runtime()
     tests = tmp_path/'tests'
     tests.mkdir()
-    (tests/'a.test.js').write_text("describe('a', () => { it('ok', () => {}); });\n")
-    (tests/'b.test.js').write_text("describe('b', () => { it('never', () => {}); const f = undefined; f(); });\n")
+    # a's root hook must survive; b's root hook, throwing hook and .only must not
+    # reach the other files.
+    (tests/'a.test.js').write_text("beforeEach(function () { this.fromA = 1; });\n"
+                                   "describe('a', () => { it('ok', () => {}); });\n")
+    (tests/'b.test.js').write_text("beforeEach(function () { this.fromBroken = 42; });\n"
+                                   "afterEach(() => { throw new Error('hook from b'); });\n"
+                                   "it.only('ghost', () => {});\n"
+                                   "describe('b', () => { it('never', () => {}); const f = undefined; f(); });\n")
     (tests/'c.test.js').write_text("const assert = require('assert');\n"
-                                   "describe('c', () => { it('ok', () => {}); it('bad', () => assert.strictEqual(1, 2)); });\n"
+                                   "describe('c', () => { it('ok', function () { assert.strictEqual(this.fromA, 1); });\n"
+                                   "  it('isolated', function () { assert.strictEqual(this.fromBroken, undefined); });\n"
+                                   "  it('bad', () => assert.strictEqual(1, 2)); });\n"
                                    "it('top', () => {});\n")
     out = tmp_path/'out.jsonl'
     spec = dict(root=str(tests), production=[], runner='mocha', base=str(tests), out=str(out), timeout_ms=5000, coverage=False,
@@ -496,7 +504,8 @@ def test_mocha_harness_runs_files_after_a_suite_that_fails_to_load(tmp_path):
     subprocess.run(['node', str(runtime/'harness.js'), str(tmp_path/'spec.json')], check=True, timeout=60)
     events = [json.loads(line) for line in out.read_text().splitlines()]
     units = {e['id']: e['state'] for e in events if e['event'] == 'unit'}
-    assert units == {'a.test.js::a > ok': 'pass', 'c.test.js::c > ok': 'pass', 'c.test.js::c > bad': 'fail', 'c.test.js::top': 'pass'}
+    assert units == {'a.test.js::a > ok': 'pass', 'c.test.js::c > ok': 'pass', 'c.test.js::c > isolated': 'pass',
+                     'c.test.js::c > bad': 'fail', 'c.test.js::top': 'pass'}
     assert [e['file'] for e in events if e['event'] == 'load-error'] == ['b.test.js']
     assert events[-1]['event'] == 'done'
 

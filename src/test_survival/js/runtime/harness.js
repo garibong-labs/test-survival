@@ -112,9 +112,19 @@ async function runMocha() {
   const { requireOrImport } = require(path.join(path.dirname(require.resolve(spec.mocha)), 'lib/nodejs/esm-utils'));
   const mocha = new Mocha({ timeout: spec.timeout_ms, reporter: Mocha.reporters.Base, color: false });
   const suite = mocha.suite;
-  const prune = (parent, file) => {
-    parent.suites = parent.suites.filter((s) => s.file !== file);
-    parent.tests = parent.tests.filter((t) => t.file !== file);
+  // Everything a file can register on the root suite: suites, tests, root
+  // hooks, exclusive (.only) selections and root settings. A file that fails to
+  // load is rolled back to the state before it, so none of its registrations
+  // reach the other files of the run.
+  const LISTS = ['suites', 'tests', '_beforeEach', '_beforeAll', '_afterEach', '_afterAll', '_onlyTests', '_onlySuites'];
+  const VALUES = ['_retries', '_timeout', '_slow', '_bail', 'pending'];
+  const snapshot = () => ({
+    lists: LISTS.map((key) => suite[key].slice()),
+    values: VALUES.map((key) => suite[key]),
+  });
+  const restore = (saved) => {
+    LISTS.forEach((key, i) => { suite[key] = saved.lists[i]; });
+    VALUES.forEach((key, i) => { suite[key] = saved.values[i]; });
   };
   // Remember where each test is declared (see declaration).
   let registering = null;
@@ -127,16 +137,17 @@ async function runMocha() {
   // Mocha's own asynchronous loading: CommonJS through require, ES modules
   // (including top-level await) through import.
   for (const file of spec.files) {
+    const before = snapshot();
     suite.emit('pre-require', global, file, mocha);
     registering = relative(file);
     try {
       suite.emit('require', await requireOrImport(file), file, mocha);
     } catch (error) {
       emit({ event: 'load-error', file: relative(file), message: message(error) });
-      prune(suite, file);
+      restore(before);
       // An error thrown inside a describe callback leaves that suite on the
       // interface's stack, so every later file would declare its tests inside
-      // the pruned suite and they would never run. Bind a fresh interface.
+      // the discarded suite and they would never run. Bind a fresh interface.
       suite.removeAllListeners('pre-require');
       mocha.ui(mocha.options.ui);
     }
