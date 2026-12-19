@@ -826,3 +826,33 @@ def test_tree_sitter_parsing_from_many_threads():
     with ThreadPoolExecutor(16) as pool:
         counts = list(pool.map(lambda _: len(jsast.tests(text)), range(64)))
     assert counts == [2000]*64
+
+
+def _tool_checkout(path, chatmodel):
+    (path/'src').mkdir(parents=True)
+    (path/'src/chatmodel.ts').write_text(chatmodel)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(path)], check=True)
+    subprocess.run(['git', '-C', str(path), 'remote', 'add', 'origin', 'https://github.com/Hamjoon/testpilot2'], check=True)
+    subprocess.run(['git', '-C', str(path), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(path), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'tool'], check=True)
+    return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
+
+
+def test_testpilot_tool_is_built_unchanged_from_the_runtime_branch(tmp_path, monkeypatch):
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    from test_survival.js.generators.testpilot import TestPilotJavaScript
+    upstream = tmp_path/'upstream'
+    _tool_checkout(upstream, 'const content = choice.message.content;\ncompletions.add(content);\n')
+    fork = tmp_path/'fork'
+    handled = 'const content = choice.message.content;\nif (content === null) { completions.add(""); }\n'
+    commit = _tool_checkout(fork, handled)
+    monkeypatch.setattr(JavaScriptAdapter, 'execute', lambda self, command, cwd, log, timeout: {'exit_code': 0, 'log': str(log)})
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(upstream)}]))
+    with pytest.raises(JavaScriptError, match='tool/testpilot2-runtime'):
+        TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    config['generators'][0]['tool_path'] = str(fork)
+    tool, marker = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    assert (tool/'src/chatmodel.ts').read_text() == handled
+    assert marker['commit'] == commit and marker['origin'] == 'https://github.com/Hamjoon/testpilot2'
+    assert not marker['source_dirty'] and 'changes' not in marker

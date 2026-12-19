@@ -59,7 +59,7 @@ generators:
     display: TestPilot
     method: testpilot
     impl: author-tool                   # testpilot2, copied and built inside the experiment
-    tool_path: /absolute/path/to/testpilot2
+    tool_path: /absolute/path/to/testpilot2   # Hamjoon/testpilot2, branch tool/testpilot2-runtime
     params: {temperature: 0, completions: 1, max_snippets: 3, snippet_lines: 20, max_tokens: 16384}
 
 survival:
