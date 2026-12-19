@@ -61,7 +61,7 @@ Before `prepare`, and again before a group generates (including regeneration poo
 
 A change to the tool belongs in a commit of `tool_repo`; then update `tool_commit`. These three settings enter no stage hash: adding them to an existing experiment, or moving `tool_commit` to a newer commit, repeats no completed stage. `results/tool-sources.json` records what was checked. Native generators take none of these settings.
 
-Quote an all-digit hash (`tool_commit: "1234567"`), which YAML would otherwise read as a number.
+Quote an all-digit hash (`tool_commit: "1234567"`), which YAML would otherwise read as a number. An https `tool_repo` must not carry user information such as a token; remote addresses are recorded without it. With `generate --force`, the check runs before the group's existing rounds are moved aside. In `policies.generator_overrides`, these settings likewise leave the policy plan and evidence hashes unchanged.
 
 ## TestPilot generator
 

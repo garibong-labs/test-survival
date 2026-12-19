@@ -22,6 +22,8 @@ def run(exp,config,group=None,force=False,population=True):
     for g in config['generators']:
         if group and group!=g['name']:continue
         if force:
+            # A source error must leave the active rounds where they are.
+            verify_tools(exp,config,g['name'])
             source=exp/'generated'/g['name']
             if source.exists():
                 archive=exp/'work/generation-history'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')/g['name']
@@ -36,7 +38,7 @@ def run(exp,config,group=None,force=False,population=True):
         verified = g['method'] != 'ktester' or verified_archives(path.parent, g['rounds']['max'])
         if verified and (trusted or old.get('config_hash') in (digest, legacy_stage_hash(config, 'generate', g['name']))) and old.get('stopped'):
             summaries.append(g['name']+': already generated');continue
-        verify_tools(exp,config,g['name'])
+        if not force:verify_tools(exp,config,g['name'])
         history=[];entries=[];kept=[];round_no=1
         while True:
             implementation = {'ktester': KTesterTool, 'ouedraogo': OuedraogoNative, 'testpilot': TestPilotNative}

@@ -126,3 +126,87 @@ def test_generation_stops_before_the_tool_runs(tmp_path, monkeypatch, checkout):
     monkeypatch.setitem(generate.IMPLEMENTATIONS, 'testpilot', lambda *args: pytest.fail('the tool ran'))
     with pytest.raises(ToolSourceError, match='no remote of the checkout'):
         generate.run(tmp_path, config)
+
+
+def test_configured_credentials_are_refused_and_never_echoed(tmp_path, checkout):
+    base = {'name': 's', 'project': {'repo': '/p'}, 'anchor': 'v1'}
+    secret = 'https://user:dummy-secret@github.com/example/tool-fork'
+    with pytest.raises(ConfigError) as error:
+        validate({**base, 'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'author-tool', 'tool_path': '/k',
+                                          'tool_repo': secret}]})
+    assert 'dummy-secret' not in str(error.value)
+    # A mapping that bypassed validation is still scrubbed, on success and on mismatch.
+    head = git(checkout, 'rev-parse', 'HEAD')
+    verify(tmp_path/'exp', {'generators': [group(checkout, tool_repo=secret, tool_commit=head)]})
+    assert 'dummy-secret' not in (tmp_path/'exp/results/tool-sources.json').read_text()
+    with pytest.raises(ToolSourceError) as error:
+        check(group(checkout, tool_repo=secret.replace('tool-fork', 'other'), tool_commit=head))
+    assert 'dummy-secret' not in str(error.value)
+
+
+def test_remotes_are_read_by_name(tmp_path, checkout):
+    """`git remote -v` adds a filter column for a partial clone and splits paths with spaces."""
+    git(checkout, 'config', 'remote.origin.promisor', 'true')
+    git(checkout, 'config', 'remote.origin.partialclonefilter', 'blob:none')
+    git(checkout, 'remote', 'add', 'backup', str(tmp_path/'a folder with spaces'))
+    assert 'blob:none' in git(checkout, 'remote', '-v')
+    checked = check(group(checkout, tool_repo=FORK, tool_commit=git(checkout, 'rev-parse', 'HEAD')))
+    assert checked['remote'] == 'origin'
+
+
+@pytest.mark.parametrize('language', ['java', 'javascript'])
+def test_forced_generation_checks_before_moving_rounds(tmp_path, monkeypatch, checkout, language):
+    if language == 'java':
+        from test_survival.stages import generate
+        from test_survival.adapters.java_maven import JavaMavenAdapter
+        monkeypatch.setattr(JavaMavenAdapter, 'setup_runner', lambda self: None)
+        settings = {'name': 's', 'anchor': 'v1', 'project': {'repo': '/p'},
+                    'generators': [{'name': 'tp', 'method': 'ktester', 'impl': 'author-tool', 'tool_path': str(checkout)}]}
+        (tmp_path/'work/ktester/tp').mkdir(parents=True)
+    else:
+        from test_survival.js.stages import generate
+        settings = {'name': 'js', 'anchor': 'v1', 'survival': {'execution': 'batch'},
+                    'project': {'repo': '/p', 'language': 'javascript', 'build': 'auto'}, 'generators': [group(checkout)]}
+    config = validate(settings)  # an experiment configured before the source settings existed
+    write_csv(tmp_path/'dev/dev-denominator.csv', [], ['id'])
+    rounds = tmp_path/'generated/tp/rounds.json'
+    rounds.parent.mkdir(parents=True)
+    rounds.write_text('{"stopped": "max-rounds"}')
+    with pytest.raises(ToolSourceError, match='tool_repo and tool_commit must be set'):
+        generate.run(tmp_path, config, force=True)
+    assert rounds.is_file() and not (tmp_path/'work/generation-history').exists()
+    assert language == 'javascript' or (tmp_path/'work/ktester/tp').is_dir()
+
+
+def test_policy_digest_ignores_source_overrides():
+    from test_survival.policy.config import digest_options
+    plain = {'set': [], 'generator_overrides': {'k': {'params': {'temperature': 0.2}}}}
+    pinned = {'set': [], 'generator_overrides': {'k': {'params': {'temperature': 0.2}, 'tool_commit': 'abc1234'},
+                                                 'other': {'tool_commit': 'def1234', 'tool_branch': 'b'}}}
+    assert digest_options(pinned) == digest_options(plain)
+    moved = {'set': [], 'generator_overrides': {'k': {'params': {'temperature': 0.2}, 'tool_commit': 'def1234'}}}
+    assert digest_options(moved) == digest_options(plain)
+    # An empty mapping written before source settings existed keeps its digest.
+    assert digest_options({'generator_overrides': {'k': {}}}) == {'generator_overrides': {'k': {}}}
+
+
+def test_testpilot_copy_from_uncommitted_changes_is_rebuilt(tmp_path, monkeypatch, checkout):
+    """The source check sees a clean checkout; the copy handed to the runner must be built from it."""
+    from test_survival.js.generators import testpilot
+    # Text the build accepts with or without its own null-completion change.
+    chat = ('    // a null content (content === null) is kept out of the completions\n'
+            '      const content = choice.message.content;\n      completions.add(content);\n')
+    (checkout/'src').mkdir()
+    (checkout/'src/chatmodel.ts').write_text(chat)
+    git(checkout, 'add', 'src')
+    git(checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'chat model')
+    config = validate({'name': 'js', 'anchor': 'v1', 'survival': {'execution': 'batch'},
+                       'project': {'repo': '/p', 'language': 'javascript', 'build': 'auto'}, 'generators': [group(checkout)]})
+    generator = testpilot.TestPilotJavaScript(tmp_path, config, config['generators'][0])
+    monkeypatch.setattr(generator.adapter, 'execute', lambda *args, **kw: {'exit_code': 0, 'log': 'unused'})
+    target = generator.work/'tool'
+    (target/'benchmark').mkdir(parents=True)
+    (target/'benchmark/run.js').write_text('built from an edit that was later reverted')
+    (target/'survival-build.json').write_text('{"commit": "%s", "source_dirty": true}' % git(checkout, 'rev-parse', 'HEAD'))
+    built, marker = generator.tool()
+    assert not (built/'benchmark/run.js').exists() and marker['source_dirty'] is False

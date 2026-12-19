@@ -18,7 +18,6 @@ import subprocess
 
 from .io import now, read_json, write_json
 
-COMMIT = re.compile(r'[0-9a-f]{7,40}')
 RECORD = 'results/tool-sources.json'
 
 
@@ -74,16 +73,14 @@ def check(generator):
                               'the repository address and the commit of the tool checkout at tool_path')
     if path is None or not Path(path).is_dir():
         raise ToolSourceError(prefix+f'tool_path is not a directory: {path}')
-    remotes = {}
-    for line in _git(path, 'remote', '-v').splitlines():
-        remote, url, kind = line.split()
-        if kind == '(fetch)':
-            remotes[remote] = without_credentials(url)
-    wanted = normalize(generator['tool_repo'])
+    remotes = {remote: without_credentials(_git(path, 'remote', 'get-url', remote).strip())
+               for remote in _git(path, 'remote').splitlines() if remote}
+    repo = without_credentials(generator['tool_repo'])
+    wanted = normalize(repo)
     matching = [remote for remote, url in remotes.items() if normalize(url) == wanted]
     if not matching:
         listed = ', '.join(f'{r} {u}' for r, u in remotes.items()) or 'none'
-        raise ToolSourceError(prefix+f'no remote of the checkout at {path} is tool_repo {generator["tool_repo"]} '
+        raise ToolSourceError(prefix+f'no remote of the checkout at {path} is tool_repo {repo} '
                               f'(remotes: {listed}). Use a checkout of the configured repository.')
     head = _git(path, 'rev-parse', 'HEAD').strip()
     if not head.startswith(generator['tool_commit'].lower()):
@@ -94,7 +91,7 @@ def check(generator):
     if branch:
         on_branch = [remote for remote in matching if _on_remote_branch(path, head, remote, branch)]
         if not on_branch:
-            raise ToolSourceError(prefix+f'commit {head} is not on branch {branch} of {generator["tool_repo"]} '
+            raise ToolSourceError(prefix+f'commit {head} is not on branch {branch} of {repo} '
                                   f'as the checkout at {path} last fetched it. Push the commit to that branch, '
                                   f'then run git fetch {matching[0]} in the checkout.')
         matching = on_branch
@@ -103,7 +100,7 @@ def check(generator):
         shown = ', '.join(line[3:] for line in changed[:5]) + (f' and {len(changed)-5} more' if len(changed) > 5 else '')
         raise ToolSourceError(prefix+f'the checkout at {path} has uncommitted changes to tracked files ({shown}). '
                               'Commit them to the tool repository and set tool_commit, or discard them.')
-    return dict(method=generator['method'], tool_repo=generator['tool_repo'], tool_commit=head,
+    return dict(method=generator['method'], tool_repo=repo, tool_commit=head,
                 tool_branch=branch, remote=matching[0], remote_url=remotes[matching[0]], tool_path=str(path), checked=now())
 
 
