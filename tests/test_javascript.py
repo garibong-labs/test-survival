@@ -672,3 +672,33 @@ def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeyp
     # A failing developer test stays; the file that did not load is counted by parsing.
     assert [r['id'] for r in reported] == ['ok.test.js::runs', 'broken.test.js::suite > one']
     assert read_json(tmp_path/'results/dev-at-t.json')['counted_by_parse'] == {'broken.test.js': 1}
+
+
+@pytest.mark.javascript_integration
+@pytest.mark.parametrize('loop_first', [True, False])
+def test_a_loop_and_a_literal_with_one_title_keep_their_own_verdicts(tmp_path, loop_first):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.stages.population import units
+    loop = "  for (const n of [1, 2]) { it(`case ${n}`, () => { require('../src/m.js').f(); throw new Error('loop'); }); }\n"
+    literal = "  it('case 1', () => {});\n"
+    text = "describe('A', () => {\n" + (loop + literal if loop_first else literal + loop) + "});\n"
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    (base/'src').mkdir(parents=True)
+    (base/'src/m.js').write_text('exports.f = function () {\n  return 1;\n};\n')
+    (base/'t').mkdir()
+    (base/'t/a.test.js').write_text(text)
+    run = adapter.run_tests(1, f'collide-{loop_first}', 'mocha', base, [base/'t/a.test.js'], ['src/m.js'], coverage=True)
+    # The harness numbers the duplicate title in run order; the declaration line tells them apart.
+    assert {i: u['state'] for i, u in run['units'].items()} == (
+        {'t/a.test.js::A > case 1': 'fail', 't/a.test.js::A > case 2': 'fail', 't/a.test.js::A > case 1 #2': 'pass'}
+        if loop_first else
+        {'t/a.test.js::A > case 1': 'pass', 't/a.test.js::A > case 1 #2': 'fail', 't/a.test.js::A > case 2': 'fail'})
+    methods = {m['id']: m for m in classify(units('t/a.test.js', text), run)}
+    assert (methods['t/a.test.js::A > case ${n}']['state'], methods['t/a.test.js::A > case ${n}']['instances']) == ('fail', 2)
+    assert methods['t/a.test.js::A > case 1']['state'] == 'pass' and 'instances' not in methods['t/a.test.js::A > case 1']
+    # Lines follow the verdicts: only the loop's tests ran the production function.
+    assert methods['t/a.test.js::A > case ${n}']['lines'] and not methods['t/a.test.js::A > case 1']['lines']

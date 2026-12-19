@@ -74,40 +74,65 @@ def rewrite_imports(text, rewrites):
 def classify(expected, run):
     """Verdicts for the expected units of one group run.
 
-    A unit whose file failed to load did not run (compile-fail). A unit missing
-    from a file that loaded did not run either (a hook failed or the run
-    stopped early): it fails. A file whose own process timed out or crashed
-    gives its missing units that state.
+    A reported test is bound to the counted test declared on the same line of
+    the same file (the harness reports where each test was declared) when its
+    title path fits that declaration: a literal title equal, a template title
+    (`patterns`, one regular expression per title, so a substitution never
+    reaches across suites) matching. So a loop's tests go to the loop's
+    declaration and a literal test with the same title to its own, whichever
+    the run reported first. A test without a declaration line (a record from
+    before lines were reported, or a test declared by a helper in another
+    file) and an expected unit without one (developer units, named from the
+    runs) are matched by id, and then by the patterns.
 
-    A unit with `patterns` (a title built at run time) not reported under its
-    own id is judged by the reported tests of its file, not expected under
-    their own ids, whose title path has the same depth and matches it title by
-    title (a literal title equal, a template title matching its pattern, so a
-    substitution never reaches across suites): it passes when all of them pass,
-    otherwise it takes the first other state, and its lines are theirs
-    together. Two such units whose patterns match the same tests (two loops
-    with the same title template) share them, since the run cannot tell which
-    loop reported which.
+    A unit bound to one test takes its verdict. A unit bound to several (a
+    loop) passes when all of them pass, otherwise it takes the first other
+    state; its lines are theirs together and `instances` counts them.
+
+    A unit no test is bound to did not run. Its file failed to load
+    (compile-fail), its process timed out or crashed (that state), or it is
+    missing from a file that loaded (a hook failed or the run stopped early):
+    it fails.
     """
-    ids = {row['id'] for row in expected}
-    matched = {}
+    def fits(row, unit):
+        if not row.get('patterns'):
+            return unit.get('title') == row['title']
+        titles = unit.get('titles') or unit['title'].split(' > ')
+        return len(titles) == len(row['titles']) and all(
+            (re.fullmatch(p, t) if p is not None else t == literal)
+            for p, literal, t in zip(row['patterns'], row['titles'], titles))
+    bound = {row['id']: [] for row in expected}
+    taken = set()
+    declared = {}
     for row in expected:
-        if row.get('patterns') and row['id'] not in run['units']:
-            wanted = [(re.compile(p) if p is not None else None, t) for p, t in zip(row['patterns'], row['titles'])]
-            def fits(unit):
-                titles = unit.get('titles') or unit['title'].split(' > ')
-                return len(titles) == len(wanted) and all(
-                    (regex.fullmatch(title) if regex is not None else title == literal)
-                    for (regex, literal), title in zip(wanted, titles))
-            matched[row['id']] = [u for i, u in run['units'].items()
-                                  if i not in ids and u.get('file') == row['file'] and fits(u)]
+        if row.get('line'):
+            declared.setdefault((row['file'], row['line']), []).append(row)
+    for unit_id, unit in run['units'].items():
+        rows = [r for r in declared.get((unit.get('file'), unit.get('line')), []) if fits(r, unit)]
+        if rows:
+            bound[next((r for r in rows if r['id'] == unit_id), rows[0])['id']].append(unit)
+            taken.add(unit_id)
+    def free(row, unit_id):
+        unit = run['units'][unit_id]
+        return unit_id not in taken and (not row.get('line') or unit.get('line') is None)
+    ids = {row['id'] for row in expected}
+    for row in expected:
+        if bound[row['id']]:
+            continue
+        if row['id'] in run['units'] and free(row, row['id']):
+            bound[row['id']].append(run['units'][row['id']])
+            taken.add(row['id'])
+    for row in expected:
+        if not bound[row['id']] and row.get('patterns'):
+            bound[row['id']] = [u for i, u in run['units'].items()
+                                if i not in ids and free(row, i) and u.get('file') == row['file'] and fits(row, u)]
     methods = []
     for row in expected:
-        unit = run['units'].get(row['id'])
-        if unit is not None:
+        units = bound[row['id']]
+        if len(units) == 1 and not row.get('patterns'):
+            unit = units[0]
             methods.append(dict(id=row['id'], state=unit['state'], message=unit.get('message', ''), lines=unit.get('lines') or []))
-        elif matched.get(row['id']):
-            units = matched[row['id']]
+        elif units:
             failing = next((u for u in units if u['state'] != 'pass'), None)
             lines, seen = [], set()
             for u in units:

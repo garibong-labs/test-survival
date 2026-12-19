@@ -43,14 +43,33 @@ function unitId(file, titles) {
 // so only failures are written then; the file's other tests count as crashed.
 const buffered = [];
 
-function record(file, titles, state, failure) {
-  buffered.push({ file, titles, state, message: state === 'pass' ? '' : failure || '', lines: coverage.take() });
+function record(file, titles, state, failure, line) {
+  buffered.push({ file, titles, line, state, message: state === 'pass' ? '' : failure || '', lines: coverage.take() });
+}
+
+// The line of the test file where a test was declared: the first stack frame
+// in that file when the test is registered. Survive binds a reported test to
+// the counted declaration on that line, so a loop's tests and a literal test
+// with the same title are told apart. null when no frame is in the file.
+function declarationLine(file) {
+  const frames = String(new Error().stack || '').split('\n').slice(1);
+  for (const frame of frames) {
+    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?\s*$/.exec(frame);
+    if (!match) continue;
+    let name = match[1];
+    if (name.startsWith('file://')) {
+      try { name = require('url').fileURLToPath(name); } catch (error) { continue; }
+    }
+    if (path.isAbsolute(name) && relative(name) === file) return Number(match[2]);
+  }
+  return null;
 }
 
 function flush() {
   for (const unit of buffered.splice(0)) {
     if (premature && unit.state === 'pass') continue;
     emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '), titles: unit.titles,
+           line: unit.line == null ? null : unit.line,
            state: unit.state, message: unit.message, lines: unit.lines });
   }
 }
@@ -93,17 +112,26 @@ async function runMocha() {
     parent.suites = parent.suites.filter((s) => s.file !== file);
     parent.tests = parent.tests.filter((t) => t.file !== file);
   };
+  // Remember where each test is declared (see declarationLine).
+  let registering = null;
+  const addTest = Mocha.Suite.prototype.addTest;
+  Mocha.Suite.prototype.addTest = function (test) {
+    if (registering) test.__survivalLine = declarationLine(registering);
+    return addTest.call(this, test);
+  };
   guardExit();
   // Mocha's own asynchronous loading: CommonJS through require, ES modules
   // (including top-level await) through import.
   for (const file of spec.files) {
     suite.emit('pre-require', global, file, mocha);
+    registering = relative(file);
     try {
       suite.emit('require', await requireOrImport(file), file, mocha);
     } catch (error) {
       emit({ event: 'load-error', file: relative(file), message: message(error) });
       prune(suite, file);
     }
+    registering = null;
     suite.emit('post-require', global, file, mocha);
   }
   const units = new Map();
@@ -113,7 +141,7 @@ async function runMocha() {
     if (unit) {
       if (unit.state === 'pass') { unit.state = 'fail'; unit.message = text; }
     } else {
-      units.set(test, { file: fileOf(test), titles: test.titlePath(), state: 'fail', message: text, lines: [] });
+      units.set(test, { file: fileOf(test), titles: test.titlePath(), line: test.__survivalLine, state: 'fail', message: text, lines: [] });
     }
   };
   const settle = () => {
@@ -130,7 +158,7 @@ async function runMocha() {
     const unit = units.get(test);
     if (unit) { unit.lines = lines; return; }
     const state = test.state === 'passed' ? 'pass' : 'fail';
-    units.set(test, { file: fileOf(test), titles: test.titlePath(), lines, state,
+    units.set(test, { file: fileOf(test), titles: test.titlePath(), line: test.__survivalLine, lines, state,
                       message: state === 'pass' ? '' : (test.err ? message(test.err) : '') });
   });
   runner.on('fail', (test, error) => {
@@ -155,6 +183,7 @@ function runTap() {
   const tap = require(require.resolve('tap', { paths: [path.dirname(spec.files[0] || spec.base)] }));
   const Test = tap.Test;
   let current = null;
+  let declaring = null;  // the declaration line of the subtest being added
   const hook = (original) => function (Class, extra, caller) {
     const parent = this;
     if (!parent.__survivalHooked) {
@@ -163,7 +192,8 @@ function runTap() {
       parent.on('subtestAdd', (child) => {
         const own = parent.__survival;
         own.children = true;
-        child.__survival = { children: false, titles: [...own.titles, child.name], file: parent === tap ? current : own.file, failure: '' };
+        child.__survival = { children: false, titles: [...own.titles, child.name], file: parent === tap ? current : own.file, failure: '',
+                             line: declaring };
         child.parser.on('result', (result) => {
           if (!result.ok && !result.todo && !result.skip && !child.__survival.failure) {
             const diag = result.diag ? JSON.stringify(result.diag).slice(0, 2000) : '';
@@ -175,10 +205,17 @@ function runTap() {
       parent.on('subtestEnd', (child) => {
         const own = child.__survival;
         if (!own || own.children) return;
-        record(own.file, own.titles, child.passing() ? 'pass' : 'fail', own.failure || 'test did not pass');
+        record(own.file, own.titles, child.passing() ? 'pass' : 'fail', own.failure || 'test did not pass', own.line);
       });
     }
-    return original.call(this, Class, extra, caller);
+    const file = parent === tap ? current : (parent.__survival && parent.__survival.file) || current;
+    const outer = declaring;
+    declaring = file ? declarationLine(file) : null;
+    try {
+      return original.call(this, Class, extra, caller);
+    } finally {
+      declaring = outer;
+    }
   };
   guardExit();
   Test.prototype.sub = hook(Test.prototype.sub);

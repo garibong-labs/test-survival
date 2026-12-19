@@ -202,6 +202,14 @@ def _call(data, node):
     return None, None
 
 
+def _call_line(node):
+    """1-based line a JavaScript stack frame gives for this call: its callee's name (`it`, or `test` of `t.test`)."""
+    function = node.child_by_field_name('function')
+    if function is not None and function.type == 'member_expression':
+        function = function.child_by_field_name('property') or function
+    return (function or node).start_point[0]+1
+
+
 def _arguments(node):
     arguments = node.child_by_field_name('arguments')
     # Comments are named nodes in tree-sitter but are not arguments.
@@ -241,8 +249,9 @@ def _title(data, node):
 def test_paths(text, runner='mocha'):
     """Every test a run of the file can report, outermost title first, in source order.
 
-    Each entry is {'titles': [...], 'patterns': [...]}, one pattern (or None)
-    per title as `_title` gives it.
+    Each entry is {'titles': [...], 'patterns': [...], 'line': n}, one pattern
+    (or None) per title as `_title` gives it, and the line the harness reports
+    for the test's declaration.
 
     mocha: an `it`, `test` or `specify` call inside `describe`, `context` or
     `suite` calls. A test without a function is pending and a `.skip` test,
@@ -282,7 +291,7 @@ def test_paths(text, runner='mocha'):
                 path.insert(0, _title(data, parent))
             parent = parent.parent
         if not skipped:
-            found.append(dict(titles=[t for t, _ in path], patterns=[p for _, p in path]))
+            found.append(dict(titles=[t for t, _ in path], patterns=[p for _, p in path], line=_call_line(node)))
     return found
 
 
