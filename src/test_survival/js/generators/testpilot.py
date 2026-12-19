@@ -54,9 +54,15 @@ class TestPilotJavaScript:
         source = Path(self.group['tool_path'])
         target = self.work/'tool'
         git = lambda *args: subprocess.run(['git', '-C', str(source), *args], text=True, capture_output=True)
-        commit = git('rev-parse', 'HEAD').stdout.strip()
-        dirty = git('status', '--porcelain').stdout.strip()
-        origin = repository(git('remote', 'get-url', 'origin').stdout.strip())
+        head, status = git('rev-parse', 'HEAD'), git('status', '--porcelain')
+        for result, what in ((head, 'rev-parse HEAD'), (status, 'status')):
+            if result.returncode != 0:
+                raise JavaScriptError(f'testpilot2 at {source} must be a readable Git checkout (git {what}: '
+                                      f'{result.stderr.strip()}); use the {RUNTIME}')
+        commit, dirty = head.stdout.strip(), status.stdout.strip()
+        # A checkout without an origin remote is allowed; its origin is recorded as empty.
+        remote = git('remote', 'get-url', 'origin')
+        origin = repository(remote.stdout.strip()) if remote.returncode == 0 else ''
         if NULL_HANDLED not in (source/'src/chatmodel.ts').read_text():
             raise JavaScriptError(f'testpilot2 at {commit[:7]} does not handle null completions; use the {RUNTIME}')
         marker = read_json(target/'survival-build.json', {})

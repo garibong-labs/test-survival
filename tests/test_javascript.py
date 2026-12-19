@@ -877,3 +877,28 @@ def test_testpilot_origin_is_recorded_without_credentials():
     assert repository('https://user:s3cret@github.com/Hamjoon/testpilot2.git?x=1#f') == 'https://github.com/Hamjoon/testpilot2.git'
     assert repository('git@github.com:Hamjoon/testpilot2.git') == 'git@github.com:Hamjoon/testpilot2.git'
     assert repository('/opt/tools/testpilot2') == '/opt/tools/testpilot2'
+
+
+def test_testpilot_tool_refuses_a_checkout_git_cannot_read(tmp_path, monkeypatch):
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    from test_survival.js.generators.testpilot import TestPilotJavaScript
+    handled = 'const content = choice.message.content;\nif (content === null) { completions.add(""); }\n'
+    monkeypatch.setattr(JavaScriptAdapter, 'execute', lambda self, command, cwd, log, timeout: {'exit_code': 0, 'log': str(log)})
+    export = tmp_path/'export'  # the tool's files without .git
+    (export/'src').mkdir(parents=True)
+    (export/'src/chatmodel.ts').write_text(handled)
+    broken = tmp_path/'broken'  # HEAD resolves, but git status fails on the unreadable index
+    _tool_checkout(broken, handled)
+    (broken/'.git/index').write_bytes(b'not an index')
+    for source, what in ((export, 'rev-parse HEAD'), (broken, 'status')):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+            {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(source)}]))
+        with pytest.raises(JavaScriptError, match=f'git {what}'):
+            TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    # A checkout without an origin remote still builds, with an empty origin.
+    local = tmp_path/'local'
+    _tool_checkout(local, handled)
+    subprocess.run(['git', '-C', str(local), 'remote', 'remove', 'origin'], check=True)
+    config['generators'][0]['tool_path'] = str(local)
+    _, marker = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
+    assert marker['origin'] == '' and marker['commit']
