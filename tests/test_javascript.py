@@ -679,33 +679,48 @@ def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeyp
         'broken.test.js': dict(run=0, parse=1), 'ok.test.js': dict(run=1, parse=1)}
 
 
-def test_runtime_titles_record_compares_run_and_parsing(tmp_path):
+@pytest.mark.parametrize('rule', ['scope-targeted', 'project'])
+def test_runtime_titles_record_compares_run_and_parsing(tmp_path, rule):
     from test_survival.io import read_json, write_json
     from test_survival.js.stages import runtime_titles
     config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                 dev={'denominator': rule},
                                  generators=[{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]))
+    write_json(tmp_path/'population/scope.json', {'classes': [{'file': 'src/mode.js'}, {'file': 'src/mean.js'}, {'file': 'src/empty.js'}]})
     write_json(tmp_path/'results/frozen-denominators.json', {
         'dev': [dict(id=f'mode.test.js::mode > {n} > one', file='mode.test.js', title='x') for n in ('mode', 'modeFast')]
-               + [dict(id='mean.test.js::mean', file='mean.test.js', title='mean')],
+               + [dict(id='mean.test.js::mean', file='mean.test.js', title='mean')]
+               + ([dict(id=f'other.test.js::t{i}', file='other.test.js', title=f't{i}') for i in range(4)] if rule == 'project' else []),
         'o': [dict(id='a.js::adds ${n}', file='a.js', title='adds ${n}', titles=['adds ${n}'], patterns=[r'adds [\s\S]*']),
               dict(id='a.js::none ${k}', file='a.js', title='none ${k}', titles=['none ${k}'], patterns=[r'none [\s\S]*']),
+              dict(id='a.js::old ${j}', file='a.js', title='old ${j}', titles=['old ${j}'], patterns=[r'old [\s\S]*']),
               dict(id='a.js::plain', file='a.js', title='plain')]})
+    # `empty.test.js` holds one loop that ran nothing: no unit of the group comes from it, but it is the group's file.
     write_json(tmp_path/'results/dev-at-t.json', dict(run_and_parse={
-        'mode.test.js': dict(run=2, parse=1), 'mean.test.js': dict(run=1, parse=1), 'other.test.js': dict(run=4, parse=3)}))
+        'mode.test.js': dict(run=2, parse=1), 'mean.test.js': dict(run=1, parse=1), 'empty.test.js': dict(run=0, parse=1),
+        'other.test.js': dict(run=4, parse=3)}))
+    # `old ${j}` is a record written before an unmatched pattern recorded `instances: 0`.
     write_json(tmp_path/'results/raw/0-o.json', dict(methods=[dict(id='a.js::adds ${n}', state='pass', instances=3),
                                                              dict(id='a.js::none ${k}', state='fail', instances=0),
+                                                             dict(id='a.js::old ${j}', state='fail'),
                                                              dict(id='a.js::plain', state='pass')]))
     write_json(tmp_path/'results/raw/0-dev.json', dict(methods=[]))
     groups = runtime_titles.record(tmp_path, config)
-    # Only the developer group's own files are compared.
-    assert (groups['dev']['by_run'], groups['dev']['by_parse']) == (3, 2)
-    assert groups['dev']['differing_files'] == [dict(file='mode.test.js', run=2, parse=1)]
-    assert (groups['o']['pattern_tests'], groups['o']['pattern_instances_at_0']) == (2, 3)
+    if rule == 'scope-targeted':
+        # Only the files whose stem is a scope module; the empty loop's file counts by parsing.
+        assert (groups['dev']['by_run'], groups['dev']['by_parse']) == (3, 3)
+        assert groups['dev']['differing_files'] == [dict(file='empty.test.js', run=0, parse=1),
+                                                    dict(file='mode.test.js', run=2, parse=1)]
+    else:
+        assert (groups['dev']['by_run'], groups['dev']['by_parse']) == (7, 6)
+    assert (groups['o']['pattern_tests'], groups['o']['pattern_instances_at_0']) == (3, 3)
+    assert [u['instances'] for u in groups['o']['pattern_units']] == [3, 0, 0]
     assert groups['o'].get('by_run') is None
     table = (tmp_path/'results/runtime-titles.md').read_text()
-    assert '| dev | 3 | 3 | 2 | mode.test.js (2 by run, 1 by parsing) | 0 | 0 |' in table
-    assert '| o | 3 | — | — | — | 2 | 3 |' in table
-    assert read_json(tmp_path/'results/runtime-titles.json')['groups']['o']['pattern_units'][1] == {'id': 'a.js::none ${k}', 'instances': 0}
+    if rule == 'scope-targeted':
+        assert ('| dev | 3 | 3 | 3 | empty.test.js (0 by run, 1 by parsing), mode.test.js (2 by run, 1 by parsing) | 0 | 0 |'
+                in table)
+    assert '| o | 4 | — | — | — | 3 | 3 |' in table
 
 
 @pytest.mark.javascript_integration

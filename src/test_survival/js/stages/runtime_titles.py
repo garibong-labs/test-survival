@@ -14,7 +14,22 @@ from pathlib import Path
 
 from ...config import group_names
 from ...io import atomic_text, read_json, write_json
-from ..common import dev_groups, frozen_rows
+from ..common import dev_groups, frozen_rows, stem
+
+
+def selected_files(exp, config, group, compared, rows):
+    """The developer test files a group takes its units from, as scope selects them.
+
+    A file whose run reported no unit (an empty loop, say) is still the
+    group's file: its parsed units are part of the comparison although the
+    group's denominator has none from it.
+    """
+    rule = next((g['denominator'] for g in config['dev']['groups'] if g['name'] == group), None)
+    files = set(compared) | {r['file'] for r in rows}
+    if rule == 'scope-targeted':
+        stems = {stem(c['file']) for c in (read_json(Path(exp)/'population/scope.json') or {}).get('classes', [])}
+        files = {f for f in files if stem(f) in stems} | {r['file'] for r in rows}
+    return sorted(files)
 
 
 def record(exp, config):
@@ -26,7 +41,7 @@ def record(exp, config):
         rows = frozen[group]
         entry = dict(denominator=len(rows))
         if group in dev_groups(config):
-            files = sorted({r['file'] for r in rows})
+            files = selected_files(exp, config, group, compared or {}, rows)
             if compared is None:
                 entry.update(by_run=None, by_parse=None, differing_files=None)
             else:
@@ -36,8 +51,10 @@ def record(exp, config):
         raw = read_json(exp/f'results/raw/0-{group}.json') or {}
         judged = {m['id']: m for m in raw.get('methods', [])}
         patterned = [r for r in rows if r.get('patterns')]
-        # A unit reported under its own id ran once; `instances` is 0 when no test matched.
-        matched = [dict(id=r['id'], instances=judged[r['id']].get('instances', 1) if r['id'] in judged else None)
+        # A unit with patterns records `instances` whenever a test was bound to
+        # it; a record without the field (also one written before `instances: 0`
+        # was recorded) means no test matched.
+        matched = [dict(id=r['id'], instances=judged[r['id']].get('instances', 0) if r['id'] in judged else None)
                    for r in patterned]
         entry.update(pattern_tests=len(patterned),
                      pattern_instances_at_0=sum(m['instances'] or 0 for m in matched) if raw else None,
