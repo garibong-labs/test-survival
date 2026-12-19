@@ -21,6 +21,7 @@ tree-sitter replaces the author tool's AST analysis (see jsast.py).
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -187,6 +188,21 @@ class TestCases:
         return json.dumps(self.to_list(), indent=2, ensure_ascii=False)
 
 
+def json_safe(value):
+    """`value` with NaN and infinities as the JavaScript names ("NaN", "Infinity", "-Infinity").
+
+    Models write them in JavaScript cases (mean([]) is NaN), Python's JSON
+    parser accepts them, and strict JSON files cannot hold them.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return 'NaN' if math.isnan(value) else ('Infinity' if value > 0 else '-Infinity')
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [json_safe(item) for item in value]
+    return value
+
+
 def dependency_context(root, module):
     """Signatures of the functions a module imports from sibling files (the author tool's context)."""
     source = module['source']
@@ -264,7 +280,7 @@ class KTesterJavaScript:
         for view in VIEWS:
             response = self.call(runs/f'cases-{view}', template(view, cases_json=str(cases), **values), calls)
             cases.merge(json_block(response))
-        write_json(runs/'cases.json', cases.to_list())
+        write_json(runs/'cases.json', json_safe(cases.to_list()))
         # Step 3: test method transformation.
         response = self.call(runs/'gencode', template('gencode', initial_class=framework.rstrip(), cases_json=str(cases),
                                                        context=rendered_context, **values), calls)
