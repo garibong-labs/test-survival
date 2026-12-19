@@ -808,7 +808,6 @@ def test_survive_isolates_frozen_tree_across_commits(tmp_path, java_environment,
     (tmp_path/'work/classpath.txt').write_text('')
     monkeypatch.setattr(JavaMavenAdapter, 'setup_runner', lambda self: None)
     monkeypatch.setattr(JavaMavenAdapter, 'build', lambda self, i, sha: read_json(tmp_path/f'results/builds/{i}.json'))
-    control.run(tmp_path, config)
     survive.run(tmp_path, config)
     for index in (0, 1, 2):
         measured, = read_json(tmp_path/f'results/baseline-batches/{index}.json')['methods']

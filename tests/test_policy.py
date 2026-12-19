@@ -784,3 +784,60 @@ def test_policy_coverage_takes_no_line_from_a_member_judged_not_to_have_run(tmp_
     cache={execution_id(t):({}, {identity(r):r for r in rows}) for t in (ran,absent)}
     reasons=set()
     assert covered_lines(b,'reset','g',s,1,{('A.java',1),('A.java',2)},cache,reasons)==(1,0) and not reasons
+
+
+def test_a_method_failing_at_the_anchor_plans_and_recovers_in_segment_one(baseline,monkeypatch):
+    """Survive judges t (#0) itself: a frozen method may be broken there and
+    recover later, and the policy run copies that from the baseline."""
+    from test_survival.policy import execute
+    exp,config,root = baseline
+    states = {0:'fail',1:'pass',2:'fail',3:'fail'}
+    curves = read_csv(root/'results/survival.csv')
+    for r in curves:
+        i = int(r['index']); passing = states[i]=='pass'
+        r.update({'dev-scope_alive':int(passing),'dev-scope_broken':int(not passing and i in (0,2)),
+                  'dev-scope_recovered':int(i==1),'dev-scope_never_failed':0})
+        raw = read_json(root/f'results/raw/{i}-dev-scope.json')
+        raw['methods'][0]['state'] = states[i]
+        write_json(root/f'results/raw/{i}-dev-scope.json',raw)
+    write_csv(root/'results/survival.csv',curves,list(curves[0]))
+    b = Baseline(exp,config); p = plan(exp,config); step = Steps(b,p)
+    assert [x['index'] for x in p['points'] if x['trigger']=='threshold'] == [2]
+    new = test_test('replacement',version='fresh'); new['origin_id'] = new['id']
+    monkeypatch.setattr(execute.Runs,'get',lambda self,index,digest:dict(methods=[dict(new,state='pass')]))
+    monkeypatch.setattr(execute.Runs,'run_index',lambda *_,**kw:None)
+    execute.survive(b,p,{('dev-scope',2):[new]},step)
+    rows = read_csv(exp/'results/policy/release-reset/survival.csv')
+    assert [(r['index'],r['event'],r['dev-scope_alive'],r['dev-scope_broken'],r['dev-scope_recovered']) for r in rows] == [
+        ('0','evaluate','0','1','0'),('1','evaluate','1','0','1'),('2','evaluate','0','1','0'),
+        ('2','regenerate','1','0','0'),('3','evaluate','1','0','0')]
+    # Index zero must still hold every frozen method, as passing or broken.
+    curves[0]['dev-scope_broken'] = 0
+    write_csv(root/'results/survival.csv',curves,list(curves[0]))
+    with pytest.raises(ConfigError,match='index zero differs'):
+        Baseline(exp,config)
+
+
+def test_baseline_finished_with_the_control_stage_is_read_with_its_cover_hash(baseline):
+    """The cover hash of 4cc0b43 lacked the anchor rule; that baseline keeps its
+    anchor records in results/control."""
+    from test_survival.config import control_stage_hashes, load, validate
+    exp,config,root = baseline
+    # What 4cc0b43 computed for these configurations.
+    assert control_stage_hashes(validate(dict(name='fixture',anchor='t',project=dict(repo='/repo'))),'cover') >= {
+        '6ce9a9ed59bb4fcfd2bf3c97f0ae4c97a62414c598c4910ef465a67b326ed471',
+        'd9d36fa1638a2f87011b8cba21a3498c303111f7e944f74418c2e1b02fc809fa'}
+    assert 'bf7a220363b1645b408d1c7e94de10ea85f2d87e301269ec29bbb8fe551403d0' in control_stage_hashes(
+        validate(dict(name='fixture',anchor='t',project=dict(repo='/repo'),survival=dict(execution='batch'))),'cover')
+    (root/'experiment.yaml').write_text((root.parent/'baseline.yaml').read_text())
+    old = sorted(control_stage_hashes(load(root),'cover'))[0]
+    write_json(root/'state/cover.json',dict(status='completed',config_hash=old))
+    with pytest.raises(ConfigError,match='Baseline coverage is not current'):
+        Baseline(exp,config)
+    (root/'results/control').mkdir()
+    (root/'results/raw/0-dev-scope.json').rename(root/'results/control/0-dev-scope.json')
+    b = Baseline(exp,config)
+    assert b.raw(0,'dev-scope')['methods'][0]['state'] == 'pass'
+    write_json(root/'state/cover.json',dict(status='completed',config_hash='stale'))
+    with pytest.raises(ConfigError,match='Baseline coverage is not current'):
+        Baseline(exp,config)

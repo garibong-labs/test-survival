@@ -4,7 +4,7 @@ from pathlib import Path
 from shlex import quote
 import subprocess
 
-from ..config import ConfigError, as_written, load, stage_hash, test_jvm_tiers, validate
+from ..config import ConfigError, as_written, control_stage_hashes, load, stage_hash, test_jvm_tiers, validate
 from ..io import result_exists, read_csv, read_json
 from .config import merge
 
@@ -69,14 +69,24 @@ class Baseline:
         # Survival measured again while cover is still pending leaves the old
         # coverage on disk: it counted only methods alive under the removed rule.
         cover = read_json(self.path/'state/cover.json')
-        if cover is not None and (cover.get('status') != 'completed' or cover.get('config_hash') != stage_hash(self.config, 'cover')):
+        current = {stage_hash(self.config, 'cover')}
+        # A baseline finished while control measured t as a stage of its own
+        # (its anchor records are in results/control) has the cover hash of
+        # that time; its survival and coverage rules are the current ones.
+        if (any(result_exists(p) for p in (self.path/'results/control').glob('0-*.json'))
+                and not any(result_exists(p) for p in (self.path/'results/raw').glob('0-*.json'))):
+            current |= control_stage_hashes(self.config, 'cover')
+        if cover is not None and (cover.get('status') != 'completed' or cover.get('config_hash') not in current):
             raise ConfigError('Baseline coverage is not current for its survival results; run the baseline through cover and report first')
         changed = read_csv(self.path/'results/changed-lines.csv')
         for g in self.groups:
             if changed and not any(name.endswith('_'+g+'_covered_passing') for name in changed[0]):
                 raise ConfigError('Baseline coverage was measured under the removed cumulative survival rule (last supported by '
                                   'tool commit b1174d6); run the baseline through cover and report again with this tool: '+g)
-            if int(self.curves[0][g+'_alive']) != len(self.frozen[g]):
+            # Every frozen method is judged at t (#0): it passes or is broken there.
+            zero = self.curves[0]
+            if (int(zero[g+'_alive']) + int(zero[g+'_broken']) != len(self.frozen[g])
+                    or int(zero.get(g+'_recovered') or 0)):
                 raise ConfigError('Baseline index zero differs from frozen denominator: '+g)
         self.dev = {g['name']: g for g in self.config['dev']['groups']}
         configured = self.dev.keys() | {g['name'] for g in self.config['generators']}

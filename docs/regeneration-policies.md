@@ -1,6 +1,6 @@
 # Regeneration policies
 
-Policies run after a completed baseline; both legacy and batch baselines are accepted. The baseline's survival and coverage must both come from the per-commit rule: a baseline whose `survival.csv` or `changed-lines.csv` has the columns of the removed cumulative rule, or whose cover stage is not completed for its current configuration, is refused. Policy outputs use a separate
+Policies run after a completed baseline; both legacy and batch baselines are accepted. The baseline's survival and coverage must both come from the per-commit rule: a baseline whose `survival.csv` or `changed-lines.csv` has the columns of the removed cumulative rule, or whose cover stage is not completed for its current configuration, is refused. A baseline finished while the removed `control` stage measured `t` (up to tool commit `4cc0b43`, with its anchor records in `results/control/`) is accepted with the cover hash of that time, including one whose configuration wrote `survival.control_failures` before the key was removed from it. Row `#0` of the baseline must hold every frozen method of a group, as passing or broken; a method broken at `#0` recovers in segment 1 like at any other commit. Policy outputs use a separate
 experiment directory from the read-only baseline. Add a `policies` section to a new experiment's
 `experiment.yaml` (the ordinary experiment settings are still required). Paths in
 `baseline` and `baseline_config` resolve relative to `project.repo`.

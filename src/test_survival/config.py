@@ -744,6 +744,23 @@ def legacy_stage_hash(c, stage, group=None):
     return canonical_hash(stage_inputs(c, stage, group, legacy=True))
 
 
+def control_stage_hashes(c, stage):
+    """The hashes a survive, cover or report stage completed with while control
+    measured t as a stage of its own (up to LAST_CONTROL_COMMIT).
+
+    Only readers of finished experiments use them (a policy baseline), together
+    with the anchor records control left in results/control. Such a stage had
+    no anchor rule, and its survival section could hold control_failures, which
+    a configuration can no longer write: both values are tried.
+    """
+    if HASH_ORDER.index(stage) < HASH_ORDER.index('survive'):
+        raise ValueError('control changed only the survive, cover and report hashes')
+    data = {k: v for k, v in stage_inputs(c, stage).items() if k != 'anchor_rule'}
+    base = data.get('survival', {})
+    variants = [data, *({**data, 'survival': {**base, 'control_failures': value}} for value in ('stop', 'exclude'))]
+    return {canonical_hash(v) for v in variants}
+
+
 def execution_groups(config, frozen):
     """Filter old screen artifacts without changing their selection evidence."""
     excluded = {g['name'] for g in config['dev']['groups'] if not g.get('frozen', True)}

@@ -200,7 +200,8 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     generated = next((exp/'generated/ouedraogo').rglob('*.test.js'))
     generated.write_text(generated.read_text()+'// same ids, new body\n')
     survive.run(exp, config)
-    assert calls == [(2, 'ouedraogo')]
+    # The anchor (#0) is measured by survive too, so both indices run again.
+    assert sorted(calls) == [(0, 'ouedraogo'), (2, 'ouedraogo')]
     calls.clear()
     other = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD~1'], text=True).strip()
     rows = (exp/'results/commits.csv').read_text().splitlines()
@@ -212,7 +213,7 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     # A developer helper file owns no unit but is part of what the tests run.
     (exp/'dev/js-tests-t/helper.js').write_text('module.exports = 1;\n')
     survive.run(exp, config)
-    assert calls == [(2, 'dev')]
+    assert sorted(calls) == [(0, 'dev'), (2, 'dev')]
 
 
 @pytest.mark.parametrize('build', [None, 'pnpm'])
