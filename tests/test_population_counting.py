@@ -142,3 +142,74 @@ def test_javascript_rounds_count_every_test_and_list_files_without_one(tmp_path)
                                                   'round2/sources/b.test.js::B > three']
     assert [row['round'] for row in read_csv(tmp_path/'results/llm-tests.csv')] == ['round1', 'round1', 'round2']
     assert '| o | round2 | 1 | 1 | 1 |' in (tmp_path/'population/funnel.md').read_text()
+
+
+def test_javascript_titles_decode_escapes_without_evaluating_source():
+    text = r"""it('doesn\'t', f); it("a\\b \u0041\x42\u{43}", f); it(`back\`tick`, f); it(`n=${n}`, f);"""
+    assert [row['title'] for row in js_population.units('a.test.js', text)] == [
+        "doesn't", 'a\\b ABC', 'back`tick', 'n=${n}']
+
+
+def test_a_round_generated_before_counting_is_counted_from_its_generation_record(tmp_path):
+    config = javascript()
+    directory = tmp_path/'generated/o/round1'
+    (directory/'sources').mkdir(parents=True)
+    (directory/'sources/kept.test.js').write_text("it('kept', () => {});\n")
+    # Left behind by an earlier, wider scope; the generation record does not list it.
+    (directory/'sources/retired.test.js').write_text("it('retired', () => {});\n")
+    write_json(directory/'generation.json', [dict(file='generated/o/round1/sources/kept.test.js', calls=[]), dict(file=None, calls=[])])
+    write_json(tmp_path/'generated/o/rounds.json', dict(rounds=[dict(directory='round1')], stopped='max-rounds'))
+    write_json(tmp_path/'dev/js-dev-units.json', dict(dev=[]))
+    js_population.freeze(tmp_path, config)
+    assert [r['id'] for r in read_json(tmp_path/'results/frozen-denominators.json')['o']] == ['round1/sources/kept.test.js::kept']
+    # TestPilot records its files in one list; an empty list counts nothing.
+    (directory/'population.json').unlink()
+    write_json(directory/'generation.json', dict(files=[], calls=[]))
+    js_population.freeze(tmp_path, config)
+    assert read_json(tmp_path/'results/frozen-denominators.json')['o'] == []
+
+
+def test_a_group_only_javascript_generation_leaves_the_freeze_to_the_last_group(tmp_path, monkeypatch):
+    from test_survival.io import write_csv
+    from test_survival.js.stages import generate
+    config = javascript(generators=[{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'},
+                                    {'name': 'k', 'method': 'ktester', 'impl': 'native'}])
+    write_csv(tmp_path/'dev/dev-denominator.csv', [], ['id'])
+    write_json(tmp_path/'dev/js-dev-units.json', dict(dev=[]))
+    calls = []
+    class Generator:
+        def __init__(self, exp, config, group):
+            self.exp, self.name = exp, group['name']
+        def generate(self, round_no):
+            calls.append(self.name)
+            path = self.exp/'generated'/self.name/f'round{round_no}/sources/{self.name}.test.js'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"it('{self.name}', () => {{}});\n")
+            return SimpleNamespace(files=[path], calls=[])
+    monkeypatch.setattr(generate, 'IMPLEMENTATIONS', {'ouedraogo': Generator, 'ktester': Generator})
+    assert 'once every group is generated' in generate.run(tmp_path, config, group='o')
+    assert not (tmp_path/'results/frozen-denominators.json').exists()
+    # The next full run reuses group o without another model call.
+    assert 'Frozen: dev=0, o=1, k=1' in generate.run(tmp_path, config)
+    assert calls == ['o', 'k']
+
+
+def test_overloads_sharing_a_name_are_audited_and_left_out(tmp_path):
+    config = validate(dict(name='count', anchor='t', project=dict(repo=str(tmp_path), test_framework='junit5'),
+                           generators=[dict(name='o', method='ouedraogo', impl='native')]))
+    directory = tmp_path/'generated/o/round1'
+    (directory/'sources/ZSL').mkdir(parents=True)
+    (directory/'sources/ZSL/OverTest.java').write_text('''package p;
+class OverTest {
+  @Test void works() { int a = 1; }
+  @Test void works(TestInfo info) { int b = 2; }
+  @Test void other() { int c = 3; }
+}
+''')
+    from test_survival.io import write_csv
+    write_csv(tmp_path/'dev/dev-denominator.csv', [], ['class', 'method', 'kind'])
+    kept, funnel = population.count_round(tmp_path, config, config['generators'][0], directory)
+    assert [row['method'] for row in kept] == ['other']
+    assert funnel['ambiguous'] == ['generated/o/round1/sources/ZSL/OverTest.java|p.OverTest|works']
+    assert (funnel['methods'], funnel['ambiguous_methods'], funnel['kept_this_round']) == (3, 2, 1)
+    assert funnel['per_prompt']['ZSL'] == dict(files=1, files_with_tests=1, methods=3, duplicates=0, ambiguous=2, kept=1)

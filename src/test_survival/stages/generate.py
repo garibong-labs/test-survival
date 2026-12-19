@@ -58,6 +58,9 @@ def run(exp,config,group=None,force=False,population=True):
         summaries.append(g['name']+': '+action)
     # Every round is counted again from its saved record, so a population
     # setting change or an imported round needs no generation.
-    if population:
+    # A group-only run leaves the populations to the run that generates the last group.
+    if population and all((read_json(exp/'generated'/g['name']/'rounds.json') or {}).get('stopped') for g in config['generators']):
         summaries.append(freeze(exp,config))
+    elif population:
+        summaries.append('populations fixed once every group is generated')
     return '; '.join(summaries)

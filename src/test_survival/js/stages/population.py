@@ -57,6 +57,21 @@ def count_round(exp, config, generator, directory, kept, files=None):
     return kept, funnel
 
 
+def generated_files(exp, directory):
+    """The files a round's generation returned, from its generation.json; None without one."""
+    record = read_json(directory/'generation.json')
+    if record is None:
+        return None
+    if isinstance(record, dict):
+        return [Path(exp)/f for f in record.get('files', [])]
+    return [Path(exp)/r['file'] for r in record if r.get('file')]
+
+
+def generated(exp, config):
+    """Whether every generator group has finished generating."""
+    return all((read_json(Path(exp)/'generated'/g['name']/'rounds.json') or {}).get('stopped') for g in config['generators'])
+
+
 def freeze(exp, config):
     frozen = {}
     developer = read_json(exp/'dev/js-dev-units.json')
@@ -74,7 +89,9 @@ def freeze(exp, config):
             directory = exp/'generated'/name/entry['directory']
             counted = read_json(directory/'population.json')
             if counted is None:
-                count_round(exp, config, generator, directory, [])
+                # A round generated before tests were counted here: its
+                # generation record, not its sources folder, lists its files.
+                count_round(exp, config, generator, directory, [], files=generated_files(exp, directory))
                 counted = read_json(directory/'population.json')
             known = {r['id'] for r in kept}
             kept.extend(r for r in counted['kept'] if r['id'] not in known)

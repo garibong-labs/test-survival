@@ -31,10 +31,36 @@ def walk(node):
         stack.extend(reversed(current.children))
 
 
+ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 'f': '\f', 'v': '\v', '0': '\0'}
+
+
+def unescape(sequence):
+    """The character a JavaScript escape sequence stands for, without evaluating code."""
+    body = sequence[1:]
+    if body.startswith('\n') or body.startswith('\r') or body in ('\u2028', '\u2029'):
+        return ''  # line continuation
+    if body.startswith('u{'):
+        return chr(int(body[2:-1], 16))
+    if body.startswith(('u', 'x')) and len(body) > 1:
+        try:
+            return chr(int(body[1:], 16))
+        except ValueError:
+            return body
+    return ESCAPES.get(body, body)
+
+
 def string_value(data, node):
+    """A string or template literal's value: escapes decoded, a substitution kept as source text."""
     if node is None or node.type not in ('string', 'template_string'):
         return None
-    return data[node.start_byte+1:node.end_byte-1].decode(errors='replace')
+    parts = []
+    for child in node.children:
+        text = data[child.start_byte:child.end_byte].decode(errors='replace')
+        if child.type == 'escape_sequence':
+            parts.append(unescape(text))
+        elif child.type in ('string_fragment', 'template_substitution'):
+            parts.append(text)
+    return ''.join(parts)
 
 
 def has_error(text):

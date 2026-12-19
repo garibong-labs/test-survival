@@ -124,7 +124,7 @@ PACKAGE = {'name': 'tiny-stats', 'version': '1.0.0', 'main': 'index.js', 'script
 SOURCE_V1 = 'function mean(x) {\n  if (x.length === 0) {\n    throw new Error("empty");\n  }\n  return sum(x) / x.length;\n}\nfunction sum(x) {\n  let s = 0;\n  for (const v of x) s += v;\n  return s;\n}\nmodule.exports = { mean, sum };\n'
 SOURCE_V2 = SOURCE_V1.replace('throw new Error("empty");', 'return 0;')
 DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.js");\n\ndescribe("mean", function () {\n  it("averages", function () { assert.strictEqual(stats.mean([1, 3]), 2); });\n  it("rejects empty input", function () { assert.throws(() => stats.mean([])); });\n});\n'
-GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('adds', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
+GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
 @pytest.mark.javascript_integration
@@ -178,6 +178,8 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     assert (last['dev_alive'], last['ouedraogo_alive']) == ('1', '1')
     frozen = json.loads((exp/'results/frozen-denominators.json').read_text())
     assert [r['id'] for r in frozen['dev']] == ['mean.test.js::mean > averages', 'mean.test.js::mean > rejects empty input']
+    # The title is counted from the source with its escape decoded, as Mocha reports it.
+    assert [r['title'] for r in frozen['ouedraogo']] == ["sum > doesn't drop items"]
     changed = (exp/'results/changed-lines.csv').read_text().splitlines()
     row = dict(zip(changed[0].split(','), changed[-1].split(',')))
     # The changed line (return 0) runs only for empty input: the developer test that
@@ -465,7 +467,7 @@ def test_shrinking_scope_on_resume_matches_a_clean_run(tmp_path, monkeypatch):
     assert len(wide) == 2
     narrowed = experiment(resumed, ['src/stats.js'])
     clean = experiment(tmp_path/'clean', ['src/stats.js'])
-    assert narrowed[0] == clean[0] == ['round1/sources/src.stats/ZSL/stats.test.js::sum > adds']
+    assert narrowed[0] == clean[0] == ['round1/sources/src.stats/ZSL/stats.test.js::sum > doesn\'t drop items']
     assert [r.split(',')[5:] for r in narrowed[1].splitlines()] == [r.split(',')[5:] for r in clean[1].splitlines()]
 
 

@@ -181,13 +181,25 @@ def count_round(exp, config, group, directory, prior=()):
                 duplicate += 1
                 continue
             seen.add(body); kept.append({k: v for k, v in row.items() if k != 'duplicate'})
+    # Overloads sharing a name (works() and works(TestInfo)) share an execution
+    # ID: a run selects and reports them by class and method name, so neither
+    # verdict can be told apart. Like ambiguous developer overloads, they are
+    # audited and left out.
+    new = kept[len(prior):]
+    names = {}
+    for row in new:
+        names[row['id']] = names.get(row['id'], 0)+1
+    ambiguous = sorted(i for i, n in names.items() if n > 1)
+    if ambiguous:
+        kept = [*kept[:len(prior)], *(row for row in new if row['id'] not in ambiguous)]
     ndev = len(read_csv(exp/'dev/dev-denominator.csv'))
     excluded = read_json(exp/'results/anchor.json', {}).get('dev_unmapped_excluded', 0)
     by = lambda kind: sum(r['counted_by'] == kind for r in records)
     funnel = dict(group=group['name'], round=directory.name, files=len(records), parsed_files=by('parse'),
                   pattern_files=by('pattern'), uncountable_files=by('none'),
                   files_with_tests=sum(bool(r['methods']) for r in records), methods=counted, duplicates=duplicate,
-                  kept_this_round=counted-duplicate, total_kept=len(kept), developer_denominator=ndev,
+                  ambiguous_methods=sum(names[i] for i in ambiguous), ambiguous=ambiguous,
+                  kept_this_round=len(kept)-len(prior), total_kept=len(kept), developer_denominator=ndev,
                   ratio_to_dev=len(kept)/ndev if ndev else None,
                   uncountable=[r['file'] for r in records if r['counted_by'] == 'none'], per_prompt={})
     if group['method'] == 'ktester':
@@ -204,7 +216,8 @@ def count_round(exp, config, group, directory, prior=()):
         mine = [r for r in rows if r['technique'] == tech]
         funnel['per_prompt'][tech] = dict(files=len(selected), files_with_tests=sum(bool(r['methods']) for r in selected),
                                           methods=len(mine), duplicates=sum(r['duplicate'] for r in mine),
-                                          kept=sum(not r['duplicate'] for r in mine))
+                                          ambiguous=sum(not r['duplicate'] and r['id'] in ambiguous for r in mine),
+                                          kept=sum(not r['duplicate'] and r['id'] not in ambiguous for r in mine))
     write_json(directory/'funnel.json', funnel)
     atomic_text(directory/'funnel.md', '# Generation funnel\n\n```json\n'+json.dumps(funnel, indent=2)+'\n```\n')
     return kept, funnel

@@ -9,7 +9,7 @@ from ...rules.stop import decision
 from ..generators.ktester import KTesterJavaScript
 from ..generators.ouedraogo import OuedraogoJavaScript
 from ..generators.testpilot import TestPilotJavaScript
-from .population import count_round, freeze
+from .population import count_round, freeze, generated
 
 IMPLEMENTATIONS = {'ktester': KTesterJavaScript, 'ouedraogo': OuedraogoJavaScript, 'testpilot': TestPilotJavaScript}
 
@@ -51,5 +51,6 @@ def run(exp, config, group=None, force=False):
             else:
                 break
         summaries.append(g['name']+': '+action)
-    summaries.append(freeze(exp, config))
+    # A group-only run leaves the populations to the run that generates the last group.
+    summaries.append(freeze(exp, config) if generated(exp, config) else 'populations fixed once every group is generated')
     return '; '.join(summaries)
