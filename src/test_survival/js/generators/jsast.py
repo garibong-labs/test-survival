@@ -180,7 +180,7 @@ def tests(text):
             arguments = node.child_by_field_name('arguments')
             title = None
             if arguments is not None:
-                first = next((c for c in arguments.children if c.is_named), None)
+                first = next((c for c in arguments.children if c.is_named and c.type != 'comment'), None)
                 title = string_value(data, first)
             statement = _statement(node)
             found.append(dict(title=title, start=statement.start_byte, end=statement.end_byte,
@@ -204,15 +204,17 @@ def _call(data, node):
 
 def _arguments(node):
     arguments = node.child_by_field_name('arguments')
-    return [c for c in arguments.children if c.is_named] if arguments is not None else []
+    # Comments are named nodes in tree-sitter but are not arguments.
+    return [c for c in arguments.children if c.is_named and c.type != 'comment'] if arguments is not None else []
 
 
 def _title(data, node):
     """(title, pattern) of a test or suite call's first argument.
 
     A string or template literal gives its decoded text. A template with a
-    substitution also gives a regular expression in which each substitution
-    matches any text, since only the run knows its value. Any other
+    substitution also gives a regular expression for that one title in which
+    each substitution matches any text, line terminators included, since only
+    the run knows its value. Any other
     expression keeps its source text and has no pattern.
     """
     arguments = _arguments(node)
@@ -230,7 +232,7 @@ def _title(data, node):
         elif child.type == 'string_fragment':
             literal.append(text)
         elif child.type == 'template_substitution':
-            pattern += [re.escape(pair_surrogates(''.join(literal))), '.*']
+            pattern += [re.escape(pair_surrogates(''.join(literal))), r'[\s\S]*']
             literal = []
     pattern.append(re.escape(pair_surrogates(''.join(literal))))
     return value, ''.join(pattern)

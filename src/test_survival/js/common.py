@@ -79,9 +79,11 @@ def classify(expected, run):
     stopped early): it fails. A file whose own process timed out or crashed
     gives its missing units that state.
 
-    A unit with a `pattern` (a title built at run time) not reported under its
-    own id is judged by the reported tests whose ids match the pattern and are
-    not expected under their own ids: it passes when all of them pass,
+    A unit with `patterns` (a title built at run time) not reported under its
+    own id is judged by the reported tests of its file, not expected under
+    their own ids, whose title path has the same depth and matches it title by
+    title (a literal title equal, a template title matching its pattern, so a
+    substitution never reaches across suites): it passes when all of them pass,
     otherwise it takes the first other state, and its lines are theirs
     together. Two such units whose patterns match the same tests (two loops
     with the same title template) share them, since the run cannot tell which
@@ -90,9 +92,15 @@ def classify(expected, run):
     ids = {row['id'] for row in expected}
     matched = {}
     for row in expected:
-        if row.get('pattern') and row['id'] not in run['units']:
-            regex = re.compile(row['pattern'])
-            matched[row['id']] = [u for i, u in run['units'].items() if i not in ids and regex.fullmatch(i)]
+        if row.get('patterns') and row['id'] not in run['units']:
+            wanted = [(re.compile(p) if p is not None else None, t) for p, t in zip(row['patterns'], row['titles'])]
+            def fits(unit):
+                titles = unit.get('titles') or unit['title'].split(' > ')
+                return len(titles) == len(wanted) and all(
+                    (regex.fullmatch(title) if regex is not None else title == literal)
+                    for (regex, literal), title in zip(wanted, titles))
+            matched[row['id']] = [u for i, u in run['units'].items()
+                                  if i not in ids and u.get('file') == row['file'] and fits(u)]
     methods = []
     for row in expected:
         unit = run['units'].get(row['id'])

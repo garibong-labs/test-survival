@@ -120,7 +120,8 @@ test('z', () => {});
         'round1/sources/a.test.js::A > x', 'round1/sources/a.test.js::A > B > y',
         'round1/sources/a.test.js::A > B > y #2', 'round1/sources/a.test.js::A > n=${n}',
         'round1/sources/a.test.js::A > name', 'round1/sources/a.test.js::z']
-    assert [row.get('pattern') for row in rows] == [None, None, None, r'round1/sources/a\.test\.js::A\ >\ n=.*(?: #\d+)?', None, None]
+    assert [row.get('patterns') for row in rows] == [None, None, None, [None, r'n=[\s\S]*'], None, None]
+    assert rows[3]['titles'] == ['A', 'n=${n}']
 
 
 def test_javascript_tests_that_never_run_are_not_counted():
@@ -131,11 +132,14 @@ describe('A', () => {
   it.skip('skipped', () => {});
   xit('crossed', () => {});
   it('pending');
+  it('pending too' /* later */);
+  it(/* a note */ 'noted', () => {});
   describe.skip('S', () => { it('in a skipped suite', () => {}); });
   xdescribe('X', () => { it('in a crossed suite', () => {}); });
 });
 '''
-    assert [row['title'] for row in js_population.units('a.test.js', text)] == ['A > runs', 'A > only']
+    # Comments are not arguments: neither a title nor a callback.
+    assert [row['title'] for row in js_population.units('a.test.js', text)] == ['A > runs', 'A > only', 'A > noted']
 
 
 def test_node_tap_files_count_the_leaf_subtests():
@@ -153,7 +157,7 @@ t.skip('skipped', (t) => t.end());
     rows = js_population.units('test/mean.test.js', text, 'tap')
     assert [row['id'] for row in rows] == ['test/mean.test.js::mean > two numbers', 'test/mean.test.js::mean > case ${c.n}',
                                            'test/mean.test.js::leaf']
-    assert [bool(row.get('pattern')) for row in rows] == [False, True, False]
+    assert [bool(row.get('patterns')) for row in rows] == [False, True, False]
 
 
 def test_javascript_rounds_count_every_test_and_list_files_without_one(tmp_path):

@@ -50,7 +50,7 @@ function record(file, titles, state, failure) {
 function flush() {
   for (const unit of buffered.splice(0)) {
     if (premature && unit.state === 'pass') continue;
-    emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '),
+    emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '), titles: unit.titles,
            state: unit.state, message: unit.message, lines: unit.lines });
   }
 }

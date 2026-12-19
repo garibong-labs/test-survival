@@ -88,7 +88,8 @@ def test_classify_judges_a_runtime_title_by_every_matching_test():
                      "  for (const n of [1, 2]) { it(`adds ${n}`, f); }\n  for (const m of [3]) { it(`adds ${m}`, f); }\n"
                      "  for (const k of []) { it(`none ${k}`, f); }\n});\n")
     def run(**states):
-        return dict(units={i: dict(id=i, state=s, message='boom' if s != 'pass' else '', lines=[['src/a.js', len(i)]])
+        return dict(units={i: dict(id=i, file='a.js', titles=i.split('::')[1].split(' > '), state=s,
+                                   message='boom' if s != 'pass' else '', lines=[['src/a.js', len(i)]])
                            for i, s in states.items()}, load_errors={}, timeouts=[], crashes={})
     reported = run(**{'a.js::A > adds zero': 'pass', 'a.js::A > adds 1': 'pass', 'a.js::A > adds 2': 'pass', 'a.js::A > adds 3': 'pass'})
     methods = classify(expected, reported)
@@ -323,8 +324,12 @@ def test_install_keeps_sibling_package_links_of_a_nested_module(tmp_path):
     assert out.stdout.strip() == '42', out.stderr
 
 
-COUNTED = """describe('A', () => {
-  it('literal', () => {});
+COUNTED = """for (const n of []) { it(`case ${n}`, () => {}); }
+describe('case suite', () => { for (const n of [1]) { it(`ok ${n}`, () => {}); } });
+describe('A', () => {
+  it(/* a note */ 'literal', () => {});
+  it('pending' /* later */);
+  for (const n of ['a', 'b\\nc']) { it(`multi ${n}`, () => { if (n !== 'a') throw new Error('two'); }); }
   for (const n of [1, 2]) { it(`adds ${n}`, () => { if (n === 2) throw new Error('two'); }); }
   it.skip('skipped', () => {});
   xit('crossed', () => {});
@@ -347,10 +352,15 @@ def test_parsed_tests_match_what_mocha_reports(tmp_path):
     base.mkdir(parents=True)
     (base/'a.test.js').write_text(COUNTED)
     run = adapter.run_tests(1, 'count', 'mocha', base, [base/'a.test.js'], [], coverage=False)
-    assert sorted(run['units']) == ['a.test.js::A > adds 1', 'a.test.js::A > adds 2', 'a.test.js::A > literal']
+    assert sorted(run['units']) == ['a.test.js::A > adds 1', 'a.test.js::A > adds 2', 'a.test.js::A > literal',
+                                    'a.test.js::A > multi a', 'a.test.js::A > multi b\nc', 'a.test.js::case suite > ok 1']
     expected = units('a.test.js', COUNTED)
+    # A substitution matches a line break, and never reaches across suites:
+    # the empty top-level loop did not run although `case suite > ok 1` did.
     assert [(m['id'], m['state'], m.get('instances')) for m in classify(expected, run)] == [
-        ('a.test.js::A > literal', 'pass', None), ('a.test.js::A > adds ${n}', 'fail', 2)]
+        ('a.test.js::case ${n}', 'fail', None), ('a.test.js::case suite > ok ${n}', 'pass', 1),
+        ('a.test.js::A > literal', 'pass', None), ('a.test.js::A > multi ${n}', 'fail', 2),
+        ('a.test.js::A > adds ${n}', 'fail', 2)]
 
 
 @pytest.mark.javascript_integration

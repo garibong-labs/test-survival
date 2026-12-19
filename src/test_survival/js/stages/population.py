@@ -12,8 +12,6 @@ from pathlib import Path
 from ...io import atomic_text, read_json, write_csv, write_json
 from ...pipeline import log
 from ..common import dev_groups
-import re
-
 from ..generators.jsast import test_paths
 
 
@@ -26,9 +24,10 @@ def round_files(exp, group, directory):
 def units(file, text, runner='mocha'):
     """The tests a run of the file can report, with the ids the harness gives them.
 
-    A test whose title path has a template substitution also gets `pattern`:
-    the regular expression its reported ids match (each substitution matches
-    any text). Survive judges it by every reported test that matches.
+    A test whose title path has a template substitution also gets `titles`
+    (the path) and `patterns` (per title, the regular expression a reported
+    title at that depth must match, or null for a literal title). Survive
+    judges it by every reported test of the file whose title path matches.
     """
     seen, rows = {}, []
     for entry in test_paths(text, runner):
@@ -37,8 +36,7 @@ def units(file, text, runner='mocha'):
         seen[base] = seen.get(base, 0)+1
         row = dict(id=base if seen[base] == 1 else f'{base} #{seen[base]}', file=file, title=' > '.join(titles))
         if any(entry['patterns']):
-            row['pattern'] = (re.escape(file+'::') + re.escape(' > ').join(
-                p if p is not None else re.escape(t) for t, p in zip(titles, entry['patterns'])) + r'(?: #\d+)?')
+            row.update(titles=titles, patterns=entry['patterns'])
         rows.append(row)
     return rows
 
@@ -110,7 +108,7 @@ def freeze(exp, config):
             kept.extend(r for r in counted['kept'] if r['id'] not in known)
             f = counted['funnel']
             lines.append(f'| {name} | {entry["directory"]} | {f["files"]} | {f["files_with_tests"]} | {f["tests"]} |')
-        frozen[name] = [dict(id=r['id'], file=r['file'], title=r['title'], **({'pattern': r['pattern']} if r.get('pattern') else {}))
+        frozen[name] = [dict(id=r['id'], file=r['file'], title=r['title'], **({k: r[k] for k in ('titles', 'patterns')} if r.get('patterns') else {}))
                         for r in kept]
         rows.extend(dict(group=name, file=r['file'], title=r['title'], round=r['round']) for r in kept)
     write_json(exp/'results/frozen-denominators.json', frozen)
