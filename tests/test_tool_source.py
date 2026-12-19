@@ -126,27 +126,3 @@ def test_generation_stops_before_the_tool_runs(tmp_path, monkeypatch, checkout):
     monkeypatch.setitem(generate.IMPLEMENTATIONS, 'testpilot', lambda *args: pytest.fail('the tool ran'))
     with pytest.raises(ToolSourceError, match='no remote of the checkout'):
         generate.run(tmp_path, config)
-
-
-@pytest.mark.parametrize('fork_fixed', [False, True])
-def test_testpilot_copy_keeps_a_fork_fix(tmp_path, monkeypatch, checkout, fork_fixed):
-    """A fork that committed its own null-content fix is built unchanged."""
-    from test_survival.js.generators import testpilot
-    original = ('    for (const choice of json.choices) {\n'
-                '      const content = choice.message.content;\n      completions.add(content);\n    }\n')
-    fixed = ('    for (const choice of json.choices) {\n      const content = choice.message.content;\n'
-             '      if (content === null) {\n        completions.add("");\n        continue;\n      }\n'
-             '      completions.add(content);\n    }\n')
-    (checkout/'src').mkdir()
-    (checkout/'src/chatmodel.ts').write_text(fixed if fork_fixed else original)
-    git(checkout, 'add', 'src')
-    git(checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'chat model')
-    config = validate({'name': 'js', 'anchor': 'v1', 'survival': {'execution': 'batch'},
-                       'project': {'repo': '/p', 'language': 'javascript', 'build': 'auto'},
-                       'generators': [group(checkout)]})
-    generator = testpilot.TestPilotJavaScript(tmp_path, config, config['generators'][0])
-    monkeypatch.setattr(generator.adapter, 'execute', lambda *args, **kw: {'exit_code': 0, 'log': 'unused'})
-    target, marker = generator.tool()
-    built = (target/'src/chatmodel.ts').read_text()
-    assert marker['changes'] == ([] if fork_fixed else ['skip response choices without text content'])
-    assert built == (fixed if fork_fixed else original.replace(*testpilot.NULL_CONTENT))

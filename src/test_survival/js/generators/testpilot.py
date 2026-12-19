@@ -7,10 +7,8 @@ modules' functions. Its model client posts OpenAI-style chat requests to the
 endpoint in TESTPILOT_LLM_API_ENDPOINT, here OpenRouter's. The tests it writes
 (passing or not) are the round's sources; every test in them is counted.
 
-One change is applied to the copy when the checkout lacks it: a response
-choice without text content is skipped instead of being kept as a null
-completion. A checkout that already handles a null content (a fork that
-committed its own fix) is built unchanged.
+One change is applied to the copy: a response choice without text content is
+skipped instead of being kept as a null completion.
 """
 import json
 from pathlib import Path
@@ -27,8 +25,6 @@ from .context import check_saved, fingerprint, focal
 
 NULL_CONTENT = ('      const content = choice.message.content;\n      completions.add(content);',
                 '      const content = choice.message.content;\n      if (typeof content === "string") completions.add(content);')
-# A checkout whose own code already keeps a null content out of the completions.
-NULL_CONTENT_HANDLED = (NULL_CONTENT[1], 'if (content === null)')
 TEMPLATES = {'singletest': 'templates/template-singletest.hb', 'suite': 'templates/template.hb'}
 
 
@@ -53,12 +49,9 @@ class TestPilotJavaScript:
         shutil.copytree(source, target, ignore=shutil.ignore_patterns('.git', 'node_modules', 'dist'))
         chat = target/'src/chatmodel.ts'
         text = chat.read_text()
-        changes = []
-        if NULL_CONTENT[0] in text:
-            chat.write_text(text.replace(NULL_CONTENT[0], NULL_CONTENT[1]))
-            changes.append('skip response choices without text content')
-        elif not any(handled in text for handled in NULL_CONTENT_HANDLED):
+        if NULL_CONTENT[0] not in text:
             raise JavaScriptError('testpilot2 src/chatmodel.ts differs from the expected version; the null-content change cannot be applied')
+        chat.write_text(text.replace(NULL_CONTENT[0], NULL_CONTENT[1]))
         logs = self.exp/'results/js-logs'
         for command, name in ((['npm', 'ci', '--no-audit', '--no-fund'], 'testpilot-install'),
                               (['npx', 'tsc', '-p', 'src'], 'testpilot-build-src'),
@@ -66,7 +59,7 @@ class TestPilotJavaScript:
             result = self.adapter.execute(command, target, logs/f'{name}.log', self.config['runner']['timeouts']['build'])
             if result['exit_code'] != 0:
                 raise JavaScriptError(f'Building testpilot2 failed: {name}; see {result["log"]}')
-        marker = dict(commit=commit, source_dirty=bool(dirty), changes=changes, built=now())
+        marker = dict(commit=commit, source_dirty=bool(dirty), changes=['skip response choices without text content'], built=now())
         write_json(target/'survival-build.json', marker)
         return target, marker
 
