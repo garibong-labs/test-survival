@@ -40,7 +40,10 @@ def unescape(sequence):
     if body.startswith('\n') or body.startswith('\r') or body in ('\u2028', '\u2029'):
         return ''  # line continuation
     if body.startswith('u{'):
-        return chr(int(body[2:-1], 16))
+        try:
+            return chr(int(body[2:-1], 16))
+        except ValueError:  # out of range: not a title any run reports
+            return sequence
     if body.startswith(('u', 'x')) and len(body) > 1:
         try:
             return chr(int(body[1:], 16))
@@ -60,7 +63,25 @@ def string_value(data, node):
             parts.append(unescape(text))
         elif child.type in ('string_fragment', 'template_substitution'):
             parts.append(text)
-    return ''.join(parts)
+    return pair_surrogates(''.join(parts))
+
+
+def pair_surrogates(text):
+    """Join UTF-16 escape pairs (\\uD83D\\uDE00 is one character, as in JavaScript).
+
+    A surrogate left unpaired keeps its escape text, so the title stays
+    storable as UTF-8; no run reports a test under it.
+    """
+    out, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if '\ud800' <= c <= '\udbff' and i+1 < len(text) and '\udc00' <= text[i+1] <= '\udfff':
+            out.append(chr(0x10000 + ((ord(c)-0xD800) << 10) + (ord(text[i+1])-0xDC00)))
+            i += 2
+            continue
+        out.append(f'\\u{ord(c):04X}' if '\ud800' <= c <= '\udfff' else c)
+        i += 1
+    return ''.join(out)
 
 
 def has_error(text):

@@ -162,8 +162,6 @@ def count_round(exp, config, group, directory, prior=()):
             hashes = {m['body_hash'] for m in record['methods']}
             if record['counted_by'] == 'parse' and hashes:
                 bodies[record['file']] = comment_free_bodies((exp/record['file']).read_text(), hashes)
-    seen = {r.get('dedup_hash', r['body_hash']) for r in prior}
-    kept = list(prior); counted = duplicate = 0
     rows = []
     for record in records:
         for m in record['methods']:
@@ -173,25 +171,28 @@ def count_round(exp, config, group, directory, prior=()):
                        counted_by=record['counted_by'])
             if group['method'] == 'testpilot':
                 row['dedup_hash'] = bodies.get(record['file'], {}).get(m['body_hash'], m['body_hash'])
-            counted += 1
-            body = row.get('dedup_hash', row['body_hash'])
-            row['duplicate'] = body in seen
             rows.append(row)
-            if row['duplicate']:
-                duplicate += 1
-                continue
-            seen.add(body); kept.append({k: v for k, v in row.items() if k != 'duplicate'})
+    counted = len(rows)
     # Overloads sharing a name (works() and works(TestInfo)) share an execution
     # ID: a run selects and reports them by class and method name, so neither
     # verdict can be told apart. Like ambiguous developer overloads, they are
-    # audited and left out.
-    new = kept[len(prior):]
+    # audited and left out, before deduplication so they own no body.
     names = {}
-    for row in new:
+    for row in rows:
         names[row['id']] = names.get(row['id'], 0)+1
     ambiguous = sorted(i for i, n in names.items() if n > 1)
-    if ambiguous:
-        kept = [*kept[:len(prior)], *(row for row in new if row['id'] not in ambiguous)]
+    seen = {r.get('dedup_hash', r['body_hash']) for r in prior}
+    kept = list(prior); duplicate = 0
+    for row in rows:
+        row['duplicate'] = False
+        if row['id'] in ambiguous:
+            continue
+        body = row.get('dedup_hash', row['body_hash'])
+        if body in seen:
+            row['duplicate'] = True
+            duplicate += 1
+            continue
+        seen.add(body); kept.append({k: v for k, v in row.items() if k != 'duplicate'})
     ndev = len(read_csv(exp/'dev/dev-denominator.csv'))
     excluded = read_json(exp/'results/anchor.json', {}).get('dev_unmapped_excluded', 0)
     by = lambda kind: sum(r['counted_by'] == kind for r in records)

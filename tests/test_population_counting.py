@@ -213,3 +213,35 @@ class OverTest {
     assert funnel['ambiguous'] == ['generated/o/round1/sources/ZSL/OverTest.java|p.OverTest|works']
     assert (funnel['methods'], funnel['ambiguous_methods'], funnel['kept_this_round']) == (3, 2, 1)
     assert funnel['per_prompt']['ZSL'] == dict(files=1, files_with_tests=1, methods=3, duplicates=0, ambiguous=2, kept=1)
+
+
+@pytest.mark.parametrize('other_first', [True, False])
+def test_an_overload_does_not_own_a_body_whatever_the_declaration_order(tmp_path, other_first):
+    config = validate(dict(name='count', anchor='t', project=dict(repo=str(tmp_path), test_framework='junit5'),
+                           generators=[dict(name='o', method='ouedraogo', impl='native')]))
+    directory = tmp_path/'generated/o/round1'
+    (directory/'sources/ZSL').mkdir(parents=True)
+    other = '  @Test void other() { int a = 1; }\n'
+    overloads = '  @Test void works() { int a = 1; }\n  @Test void works(TestInfo info) { int b = 2; }\n'
+    (directory/'sources/ZSL/OverTest.java').write_text('package p;\nclass OverTest {\n'+(other+overloads if other_first else overloads+other)+'}\n')
+    from test_survival.io import write_csv
+    write_csv(tmp_path/'dev/dev-denominator.csv', [], ['class', 'method', 'kind'])
+    kept, funnel = population.count_round(tmp_path, config, config['generators'][0], directory)
+    assert [row['method'] for row in kept] == ['other']
+    assert (funnel['ambiguous_methods'], funnel['duplicates'], funnel['kept_this_round']) == (2, 0, 1)
+
+
+def test_javascript_titles_with_any_unicode_escape_are_saved_as_node_reads_them(tmp_path):
+    config = javascript()
+    directory = tmp_path/'generated/o/round1'
+    (directory/'sources').mkdir(parents=True)
+    literals = [r"'\uD83D\uDE00 pair'", r"'\u{1F600} code point'", r"'\uD83D lone'", r"'\u{110000} out of range'"]
+    (directory/'sources/a.test.js').write_text(''.join(f'it({literal}, () => {{}});\n' for literal in literals))
+    kept, _ = js_population.count_round(tmp_path, config, config['generators'][0], directory, [])
+    saved = [row['title'] for row in read_json(directory/'population.json')['kept']]
+    assert saved == [row['title'] for row in kept] == ['😀 pair', '😀 code point', '\\uD83D lone', '\\u{110000} out of range']
+    if shutil.which('node'):
+        # Node reads the first two the same way; the harness reports those titles.
+        script = 'process.stdout.write(JSON.stringify(['+','.join(literals[:2])+']))'
+        import json
+        assert json.loads(subprocess.check_output(['node', '-e', script])) == saved[:2]
