@@ -6,6 +6,7 @@ module's imports and the signatures of the functions it depends on, and it
 locates, inserts and removes `it(...)` tests in a generated test file.
 """
 from functools import lru_cache
+import threading
 import re
 
 TEST_CALLS = ('it', 'test', 'specify')
@@ -13,10 +14,21 @@ SUITE_CALLS = ('describe', 'context', 'suite')
 
 
 @lru_cache(maxsize=1)
-def parser():
+def language():
     import tree_sitter
     import tree_sitter_javascript
-    return tree_sitter.Parser(tree_sitter.Language(tree_sitter_javascript.language()))
+    return tree_sitter.Language(tree_sitter_javascript.language())
+
+
+_local = threading.local()
+
+
+def parser():
+    """This thread's parser: a tree-sitter Parser refuses a second parse while one runs."""
+    if getattr(_local, 'parser', None) is None:
+        import tree_sitter
+        _local.parser = tree_sitter.Parser(language())
+    return _local.parser
 
 
 def parse(text):
