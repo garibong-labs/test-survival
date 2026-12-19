@@ -19,6 +19,7 @@ import subprocess
 from .io import now, read_json, write_json
 
 RECORD = 'results/tool-sources.json'
+DEFAULT_PORTS = {'https': 443, 'http': 80, 'ssh': 22, 'git': 9418}
 
 
 class ToolSourceError(RuntimeError):
@@ -33,10 +34,13 @@ def normalize(address):
     if scp and '://' not in text:
         host, path = scp.groups()
     else:
-        match = re.fullmatch(r'[A-Za-z][A-Za-z0-9+.-]*://(?:[^@/]+@)?([^/:]+)(?::\d+)?/(.+)', text)
+        match = re.fullmatch(r'([A-Za-z][A-Za-z0-9+.-]*)://(?:[^@/]+@)?([^/:]+)(?::(\d+))?/(.+)', text)
         if not match:
             return text  # a local path remote is compared as written
-        host, path = match.groups()
+        scheme, host, port, path = match.groups()
+        # A port other than the scheme's default can be another server.
+        if port and int(port) != DEFAULT_PORTS.get(scheme.lower()):
+            host += ':'+port
     return (host+'/'+path.strip('/')).lower()
 
 

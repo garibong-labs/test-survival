@@ -54,7 +54,7 @@ generators:
 
 Before `prepare`, and again before a group generates (including regeneration pools), the CLI checks the checkout and stops when:
 
-- no remote of the checkout is `tool_repo` (https, ssh and `git@host:owner/repo` spellings of one repository match; case and a `.git` suffix are ignored);
+- no remote of the checkout is `tool_repo` (https, ssh and `git@host:owner/repo` spellings of one repository match; case, a `.git` suffix and a scheme's default port are ignored, another port is another repository);
 - its HEAD is not `tool_commit`;
 - `tool_branch` is set and the commit is not on that branch of the `tool_repo` remote, as the checkout last fetched it (run `git fetch` after pushing);
 - a tracked file has uncommitted changes. Untracked files, such as an `.env` file or logs the tool writes, are allowed.

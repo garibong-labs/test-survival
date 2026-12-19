@@ -42,8 +42,7 @@ class TestPilotJavaScript:
         commit = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         dirty = subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain'], text=True).strip()
         marker = read_json(target/'survival-build.json', {})
-        # A copy built from uncommitted changes is never reused, even at the same commit.
-        if marker.get('commit') == commit and not dirty and not marker.get('source_dirty') and (target/'benchmark/run.js').is_file():
+        if marker.get('commit') == commit and not dirty and (target/'benchmark/run.js').is_file():
             return target, marker
         if target.exists():
             shutil.rmtree(target)

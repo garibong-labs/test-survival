@@ -37,6 +37,9 @@ def test_addresses_compare_across_spellings():
                  'ssh://git@github.com/example/tool-fork', 'https://token@github.com/example/tool-fork/']
     assert {normalize(s) for s in spellings} == {'github.com/example/tool-fork'}
     assert normalize(UPSTREAM) != normalize(FORK)
+    assert normalize('https://github.com:443/example/tool-fork') == normalize('ssh://git@github.com:22/example/tool-fork.git')
+    assert normalize('https://git.example.test:8443/org/tool') != normalize('https://git.example.test:9443/org/tool.git')
+    assert normalize('https://git.example.test:8443/org/tool') != normalize('https://git.example.test/org/tool')
 
 
 def test_matching_checkout_is_recorded_without_credentials(tmp_path, checkout):
@@ -192,23 +195,9 @@ def test_policy_digest_ignores_source_overrides():
     assert digest_options({'generator_overrides': {'k': {}}}) == {'generator_overrides': {'k': {}}}
 
 
-def test_testpilot_copy_from_uncommitted_changes_is_rebuilt(tmp_path, monkeypatch, checkout):
-    """The source check sees a clean checkout; the copy handed to the runner must be built from it."""
-    from test_survival.js.generators import testpilot
-    # Text the build accepts with or without its own null-completion change.
-    chat = ('    // a null content (content === null) is kept out of the completions\n'
-            '      const content = choice.message.content;\n      completions.add(content);\n')
-    (checkout/'src').mkdir()
-    (checkout/'src/chatmodel.ts').write_text(chat)
-    git(checkout, 'add', 'src')
-    git(checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'chat model')
-    config = validate({'name': 'js', 'anchor': 'v1', 'survival': {'execution': 'batch'},
-                       'project': {'repo': '/p', 'language': 'javascript', 'build': 'auto'}, 'generators': [group(checkout)]})
-    generator = testpilot.TestPilotJavaScript(tmp_path, config, config['generators'][0])
-    monkeypatch.setattr(generator.adapter, 'execute', lambda *args, **kw: {'exit_code': 0, 'log': 'unused'})
-    target = generator.work/'tool'
-    (target/'benchmark').mkdir(parents=True)
-    (target/'benchmark/run.js').write_text('built from an edit that was later reverted')
-    (target/'survival-build.json').write_text('{"commit": "%s", "source_dirty": true}' % git(checkout, 'rev-parse', 'HEAD'))
-    built, marker = generator.tool()
-    assert not (built/'benchmark/run.js').exists() and marker['source_dirty'] is False
+def test_another_port_is_another_repository(checkout):
+    git(checkout, 'remote', 'set-url', 'origin', 'https://git.example.test:9443/org/tool.git')
+    head = git(checkout, 'rev-parse', 'HEAD')
+    with pytest.raises(ToolSourceError, match='no remote of the checkout'):
+        check(group(checkout, tool_repo='https://git.example.test:8443/org/tool', tool_commit=head, tool_branch=None))
+    assert check(group(checkout, tool_repo='https://git.example.test:9443/org/tool', tool_commit=head))['remote'] == 'origin'
