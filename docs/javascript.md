@@ -6,7 +6,7 @@ test-survival runs the same experiment on a JavaScript package as on a Java/Mave
 
 - Node.js 18 or newer and npm on the host, plus pnpm or yarn when the target project's lockfile needs them. JavaScript stages run on the host, not in Docker.
 - The optional Python extra for KTester: `uv tool install '/path/to/test-survival[javascript]'` (tree-sitter and its JavaScript grammar).
-- For TestPilot: a checkout of the author tool [testpilot2](https://github.com/neu-se/testpilot2). The experiment copies and builds it under `work/js/testpilot/`.
+- For TestPilot: a checkout of the author tool [testpilot2](https://github.com/neu-se/testpilot2) or of your fork of it, named by `tool_repo` and `tool_commit` ([Author-tool source](experiment-configuration.md#author-tool-source)). The experiment copies and builds it under `work/js/testpilot/`.
 
 The measurement runtime (Mocha 10, acorn, source-map-js) is installed once per experiment into `work/js/runtime/` with `npm ci`.
 
@@ -75,7 +75,7 @@ All three generators run. The prompts and model settings come from the same `gen
 |---|---|---|
 | Ouédraogo | `native` | The five prompt styles (ZSL, FSL, CoT, ToT, GToT), translated from JUnit 4 to Mocha with Node's `assert`. One file per module and prompt. |
 | KTester | `native` | A JavaScript rebuild of the five KTester steps: framework initialization, condition, input-output and exception test-case design, code generation, merge into one file with tree-sitter, then the repair loop (`fix_tries`) that removes failing or hanging tests. The author tool is Java-only. |
-| TestPilot | `author-tool` | testpilot2 itself. It explores the package, its API list is filtered to the scope functions, and it generates Mocha tests through the configured model endpoint. Optional `params.template` (`singletest` or `suite`) and `params.time_limit` (seconds) are passed to it. |
+| TestPilot | `author-tool` | testpilot2 itself. It explores the package, its API list is filtered to the scope functions, and it generates Mocha tests through the configured model endpoint. Optional `params.template` (`singletest` or `suite`) and `params.time_limit` (seconds) are passed to it. In the copy, a response choice without text content is skipped instead of crashing the run, unless the checkout already handles it; `survival-build.json` lists the change under `changes`. |
 
 ## Not available for JavaScript
 

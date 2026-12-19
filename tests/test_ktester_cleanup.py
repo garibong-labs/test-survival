@@ -50,6 +50,9 @@ def completed(tmp_path, monkeypatch):
     completion.record(tmp_path,config,summary)
     monkeypatch.setattr(ktester_tool,'launch',lambda *args,**kw:pytest.fail('Completed round launched a worker'))
     monkeypatch.setattr(ktester_tool,'_read',lambda *args:pytest.fail('Completed round read credentials'))
+    # No checkout at tool_path here; the source check has its own tests (test_tool_source).
+    from test_survival.stages import generate as generate_stage
+    monkeypatch.setattr(generate_stage,'verify_tools',lambda *args,**kw:{})
     return tmp_path,config,dataset,archive,summary
 
 

@@ -7,6 +7,7 @@ import shutil
 from ...config import range_fingerprint
 from ...io import atomic_text, now, read_json, write_csv, write_json
 from ...pipeline import log
+from ...tool_source import verify as verify_tools
 from ..common import adapter as make_adapter, is_dependency_path, is_source_path, rewrite_imports, skip_reason
 from ..common import dev_test_files
 
@@ -57,6 +58,8 @@ def freeze_dev_tests(exp, config, adapter):
 
 
 def run(exp, config):
+    # Stop before any work when an author tool's checkout is not the configured source.
+    verify_tools(exp, config)
     adapter = make_adapter(exp, config)
     prior = read_json(exp/'results/anchor.json', {})
     anchor_sha, end, shas = resolve_range(exp, config, adapter.git)

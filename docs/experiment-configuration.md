@@ -35,7 +35,33 @@ Edit `experiment.yaml`. Set `project.repo` to the fork's absolute path and `proj
 
 Set `anchor` to the starting tag or commit. Set `range.end` to a fixed endpoint for a reproducible range.
 
-Choose your generator groups and model settings. The template includes KTester; configure its tool path and Compose override, or replace it with a supported native generator.
+Choose your generator groups and model settings. The template includes KTester; configure its tool path, its source (below) and Compose override, or replace it with a supported native generator.
+
+## Author-tool source
+
+A generator with `impl: author-tool` runs code from the checkout at `tool_path`. Name where that code must come from, so that a checkout of another repository or commit (the original project instead of your fork, or a fork without its fixes) cannot run by mistake:
+
+```yaml
+generators:
+  - name: ktester
+    method: ktester
+    impl: author-tool
+    tool_path: /absolute/path/to/KTester
+    tool_repo: https://github.com/your-account/KTester   # required
+    tool_commit: 1a2b3c4d                                # required; 7 to 40 hexadecimal digits
+    tool_branch: tool/runtime                            # optional
+```
+
+Before `prepare`, and again before a group generates (including regeneration pools), the CLI checks the checkout and stops when:
+
+- no remote of the checkout is `tool_repo` (https, ssh and `git@host:owner/repo` spellings of one repository match; case and a `.git` suffix are ignored);
+- its HEAD is not `tool_commit`;
+- `tool_branch` is set and the commit is not on that branch of the `tool_repo` remote, as the checkout last fetched it (run `git fetch` after pushing);
+- a tracked file has uncommitted changes. Untracked files, such as an `.env` file or logs the tool writes, are allowed.
+
+A change to the tool belongs in a commit of `tool_repo`; then update `tool_commit`. These three settings enter no stage hash: adding them to an existing experiment, or moving `tool_commit` to a newer commit, repeats no completed stage. `results/tool-sources.json` records what was checked. Native generators take none of these settings.
+
+Quote an all-digit hash (`tool_commit: "1234567"`), which YAML would otherwise read as a number.
 
 ## TestPilot generator
 

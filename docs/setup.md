@@ -100,6 +100,8 @@ generators:
     method: ktester
     impl: author-tool
     tool_path: /absolute/path/to/KTester
+    tool_repo: https://github.com/your-account/KTester
+    tool_commit: 1a2b3c4d
     docker:
       compose_files:
         - /absolute/path/to/KTester/docker/compose.yml
@@ -109,6 +111,8 @@ generators:
         /absolute/path/to/target-fork: /repo
         /absolute/path/to/KTester: /work
 ```
+
+`tool_repo` and `tool_commit` name the repository and commit the checkout must be; the run stops before using the tool otherwise ([Author-tool source](experiment-configuration.md#author-tool-source)).
 
 A generator's `docker` block replaces `runner.docker` for that generator. This lets KTester use its JDK 17 environment while the main runner uses a newer JDK.
 

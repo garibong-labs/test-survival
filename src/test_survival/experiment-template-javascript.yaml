@@ -60,6 +60,9 @@ generators:
     method: testpilot
     impl: author-tool                   # testpilot2, copied and built inside the experiment
     tool_path: /absolute/path/to/testpilot2
+    tool_repo: https://github.com/your-account/testpilot2   # a remote of the checkout must be this repository
+    tool_commit: null                   # required before prepare: the checkout's HEAD commit
+    tool_branch: null                   # optional: the commit must be on this branch of tool_repo, as last fetched
     params: {temperature: 0, completions: 1, max_snippets: 3, snippet_lines: 20, max_tokens: 16384}
 
 survival:

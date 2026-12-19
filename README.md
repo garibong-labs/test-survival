@@ -102,7 +102,7 @@ Set at least these keys in `experiment.yaml`:
 | `model`, `generators` | The model with its `env_file`, and the generator groups (KTester, Ouédraogo, TestPilot) |
 | `runner.docker.image` | The runner image you built, such as `survival-java:25` |
 
-The template's default generator group is KTester, with a placeholder `tool_path`. Before the first run, either configure its tool path and Compose override ([KTester setup](docs/setup.md#ktester)) or replace it with a supported native generator such as [TestPilot](docs/experiment-configuration.md#testpilot-generator). Otherwise `prepare` stops, because it reads the KTester checkout.
+The template's default generator group is KTester, with a placeholder `tool_path`. Before the first run, either configure its tool path, the repository and commit that checkout must be ([Author-tool source](docs/experiment-configuration.md#author-tool-source)), and Compose override ([KTester setup](docs/setup.md#ktester)) or replace it with a supported native generator such as [TestPilot](docs/experiment-configuration.md#testpilot-generator). Otherwise `prepare` stops, because it reads the KTester checkout.
 
 [Configuring an experiment](docs/experiment-configuration.md) explains every optional setting.
 
