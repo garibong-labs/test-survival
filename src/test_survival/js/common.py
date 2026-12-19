@@ -150,6 +150,8 @@ def classify(expected, run):
             methods.append(dict(id=row['id'], state='error', message=run['crashes'][row['file']]))
         else:
             methods.append(dict(id=row['id'], state='fail', message='not executed: a hook failed or the run stopped early', lines=[]))
+        if row.get('patterns') and not units:
+            methods[-1]['instances'] = 0
     return methods
 
 

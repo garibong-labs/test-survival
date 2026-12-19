@@ -4,6 +4,7 @@ from ...io import read_csv, read_json, result_exists, write_csv, write_json
 from ...pipeline import log
 from ...runner.dispatch import dispatch
 from ...stages.survive import aggregate, skipped_commits
+from . import runtime_titles
 from ..common import adapter as make_adapter, anchor_sha, frozen_rows, measurement_key, run_group
 
 
@@ -60,4 +61,5 @@ def run(exp, config):
 
     dispatch(evaluated, config['runner']['workers']['survive'], prepare, job, completed)
     curves = aggregate(exp, config)
+    runtime_titles.record(exp, config)
     return 'Passing at the last index: '+', '.join(f'{g}={curves[-1][g+"_alive"]}' for g in groups)

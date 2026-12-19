@@ -94,10 +94,16 @@ def developer_units(exp, config, adapter):
         f in r['load_errors'] or f in r['timeouts'] or f in r['crashes'] for r in runs))
     parsed = {f: units(f, (base/f).read_text(errors='replace'), runner) for f in silent}
     reported += [row for f in silent for row in parsed[f]]
+    # The same files counted by the generated-test rule (parsing), to show
+    # how many tests a loop or a run-time title adds when named from a run.
+    by_run = Counter(r['file'] for r in seen.values())
+    compared = {f: dict(run=by_run.get(f, 0), parse=len(parsed[f]) if f in parsed else
+                        len(units(f, (base/f).read_text(errors='replace'), runner))) for f in files}
     write_json(exp/'results/dev-at-t.json', dict(runs=len(runs), observed=len(seen),
                                                  passing_every_run=len(seen)-len(unstable),
                                                  not_passing_every_run=unstable, load_errors=load_errors,
-                                                 counted_by_parse={f: len(parsed[f]) for f in silent}))
+                                                 counted_by_parse={f: len(parsed[f]) for f in silent},
+                                                 run_and_parse=compared))
     return reported
 
 
