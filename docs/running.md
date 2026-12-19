@@ -22,10 +22,10 @@ You can also run status once, or inspect a saved stage summary:
 
 ```sh
 survival status /absolute/path/to/target-fork/experiments/first-run
-survival show /absolute/path/to/target-fork/experiments/first-run screen
+survival show /absolute/path/to/target-fork/experiments/first-run generate
 ```
 
-Status and stage log lines show elapsed time, completed/total items, and an estimated finish time. Prepare counts builds including the anchor; generate counts model calls; screen counts files; survive counts commits; cover counts indices.
+Status and stage log lines show elapsed time, completed/total items, and an estimated finish time. Prepare counts builds including the anchor; generate counts model calls; survive counts commits; cover counts indices.
 
 Log lines reuse the last progress estimate for 30 seconds or ten times the cost
 of the last calculation, whichever is longer. The final stage message refreshes
@@ -108,10 +108,8 @@ Completed stages with matching configuration hashes are skipped. An interrupted 
 | --- | --- |
 | prepare | Build records, checkouts, and baseline evidence remain. Valid cached work can be reused. |
 | scope | Written surveys and denominator evidence remain. Scope selection reruns. |
-| generate | Finished rounds and recorded model calls remain. Completed, current groups are skipped; other groups revisit their rounds using saved evidence. |
-| screen | The stage reruns to rebuild funnels and frozen denominators. Valid per-file validation records can be reused. |
-| control | The stage reruns the anchor control check. Valid cached group records can be reused. |
-| survive | Per-commit, per-group records remain. Valid records are reused and survival summaries are rebuilt. |
+| generate | Finished rounds and recorded model calls remain. Completed, current groups are skipped; other groups revisit their rounds using saved evidence. Counting the tests and freezing the denominators run again; unchanged files are not parsed again. |
+| survive | Per-commit, per-group records remain, including the anchor (`#0`) records. Valid records are reused and survival summaries are rebuilt. |
 | cover | Per-commit coverage records remain, including anchor records when requested. Valid records are reused and coverage summaries are rebuilt. |
 | report | Written report files remain. Report generation reruns. |
 
@@ -165,24 +163,23 @@ changes should go through normal stage invalidation.
 | `project`, `anchor`, `range`, result-affecting `runner` settings, `dev.stable_runs`, `dev.unmapped`, or `dev.discovery` | prepare |
 | `scope`, other `dev` settings, or generator names and methods | scope |
 | `model` or other generator settings | generate |
-| `screen` | screen |
-| `survival` | survive |
-| `survival.execution` | control |
+| `population` | generate (counting only: no group generates again) |
+| `survival`, including `survival.execution` | survive |
 | `coverage` | cover |
 | Other report inputs | report |
 
-For example, after a change to a `screen` setting, the next run skips prepare, scope and generate (green) and runs screen through report again (orange):
+For example, after a change to a `population` setting, the next run skips prepare and scope (green) and runs generate through report again (orange). Generate makes no model calls then: every group is already generated, and only the counting and the frozen denominators are redone.
 
 ```mermaid
 flowchart LR
-  change(["screen setting changed"]) -.-> screen
-  prepare --> scope --> generate --> screen --> control --> survive --> cover --> report
+  change(["population setting changed"]) -.-> generate
+  prepare --> scope --> generate --> survive --> cover --> report
   %% Invisible spacer: keeps GitHub's pan and zoom buttons off the last node.
   report ~~~ pad["pan and zoom"]
   classDef kept fill:#dafbe1,stroke:#1a7f37,color:#1f2328
   classDef stale fill:#fff1e5,stroke:#bc4c00,color:#1f2328
-  class prepare,scope,generate kept
-  class screen,control,survive,cover,report stale
+  class prepare,scope kept
+  class generate,survive,cover,report stale
   style pad fill:transparent,stroke:transparent,color:transparent
 ```
 
@@ -194,7 +191,7 @@ Use a normal run to process stale stages and their successors. Use `--until` to 
 survival run /absolute/path/to/target-fork/experiments/first-run --until scope
 ```
 
-A run through `prepare`, `scope`, `generate`, `screen`, or `control` resolves the entire configured range, builds the anchor, and runs or imports the developer baseline. Prepare progress counts the anchor build and shows the range builds as deferred. Resume with `survival run <exp-dir>` to build the saved range before `survive` and reuse the completed anchor stages. A fresh run through `survive` or later builds the range during prepare.
+A run through `prepare`, `scope`, or `generate` resolves the entire configured range, builds the anchor, and runs or imports the developer baseline. Prepare progress counts the anchor build and shows the range builds as deferred. Resume with `survival run <exp-dir>` to build the saved range before `survive` and reuse the completed anchor stages. A fresh run through `survive` or later builds the range during prepare.
 
 Use `--stage` to run only one stage. Every earlier stage must already be completed with its current configuration:
 

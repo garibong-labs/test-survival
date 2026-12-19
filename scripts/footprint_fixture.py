@@ -119,7 +119,7 @@ generators:
     impl: native
     params: {prompts: [ZSL]}
     rounds: {max: 1, until_dev_matched: false}
-screen: {stable_runs: 3, dedup: exact-body, matching: none}
+population: {dedup: exact-body, matching: none}
 coverage: {changed_line: true, at_anchor: true}  # no rule-specific key: a reference checkout reads this file too
 runner:
   javac_mode: subprocess

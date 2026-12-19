@@ -17,7 +17,7 @@ def test_accessor_threshold_ties_and_targeted_developer_matching():
     c={'min_methods':3,'exclude_accessor_heavy':True,'rule':'change-ranked','target_methods':[8,12],'max_classes':10}
     chosen,_=select_scope(rows,c)
     assert [r['class'] for r in chosen]==['B','C']
-    methods=[{'class':c,'method':'test','kind':'plain','stable':'yes'} for c in ['p.JsonTest','p.JsonExtraTest','p.JsonNodeTest','q.JsonTest']]
+    methods=[{'class':c,'method':'test','kind':'plain','run1':'pass'} for c in ['p.JsonTest','p.JsonExtraTest','p.JsonNodeTest','q.JsonTest']]
     assert [r['class'] for r in denominator(methods,'scope-targeted',[{'class':'p.Json'}],{'Node'})]==['p.JsonTest','p.JsonExtraTest']
 
 

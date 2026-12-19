@@ -1,14 +1,16 @@
-"""scope for JavaScript: pick production modules, and find the developer tests that pass at t.
+"""scope for JavaScript: pick production modules, and find the developer tests at t.
 
 A module is a production source file; its focal methods are its top-level
-functions. Developer tests are frozen at t and judged by running them there
-`dev.stable_runs` times; a test that passes every run enters the denominator.
+functions. Developer tests are frozen at t and run there `dev.stable_runs`
+times; every test a run reports enters the denominator, whether it passed or
+not. Survive judges them from t (index 0) like the generated tests.
 """
 from collections import Counter
 
 from ...io import atomic_text, read_json, write_csv, write_json
 from ...pipeline import log
 from ..common import adapter as make_adapter, dev_test_files, module_prefix, stem
+from .population import units
 
 
 def candidates(exp, config, adapter):
@@ -57,7 +59,10 @@ def select(config, rows, dev_files):
 
 
 def developer_units(exp, config, adapter):
-    """Run t's developer tests stable_runs times; keep the tests passing every run."""
+    """Run t's developer tests stable_runs times; keep every test a run reports.
+
+    Tests are named from the runs, not by parsing, because a node-tap test's
+    subtests exist only once it runs."""
     files = dev_test_files(exp, config)
     base = adapter.place_dev_tests(0)
     runner = config['javascript']['dev_runner']
@@ -76,14 +81,24 @@ def developer_units(exp, config, adapter):
         for unit_id, row in seen.items():
             unit = result['units'].get(unit_id)
             row['states'].append(unit['state'] if unit else 'missing')
-    stable = [dict(id=r['id'], file=r['file'], title=r['title']) for r in seen.values() if all(s == 'pass' for s in r['states'])]
+    reported = [dict(id=r['id'], file=r['file'], title=r['title']) for r in seen.values()]
     unstable = [r for r in seen.values() if not all(s == 'pass' for s in r['states'])]
     load_errors = {}
     for result in runs:
         load_errors.update(result['load_errors'])
-    write_json(exp/'results/dev-at-t.json', dict(runs=len(runs), observed=len(seen), stable=len(stable),
-                                                 unstable=unstable, load_errors=load_errors))
-    return stable
+    # A file no run reported a test from (it failed to load, crashed or timed
+    # out before any test ended) is counted by parsing, as generated files are,
+    # so its tests stay in the denominator and count as broken at #0.
+    with_units = {r['file'] for r in reported}
+    silent = sorted(f for f in files if f not in with_units and any(
+        f in r['load_errors'] or f in r['timeouts'] or f in r['crashes'] for r in runs))
+    parsed = {f: units(f, (base/f).read_text(errors='replace'), runner) for f in silent}
+    reported += [row for f in silent for row in parsed[f]]
+    write_json(exp/'results/dev-at-t.json', dict(runs=len(runs), observed=len(seen),
+                                                 passing_every_run=len(seen)-len(unstable),
+                                                 not_passing_every_run=unstable, load_errors=load_errors,
+                                                 counted_by_parse={f: len(parsed[f]) for f in silent}))
+    return reported
 
 
 def run(exp, config):
@@ -97,14 +112,14 @@ def run(exp, config):
              '| Module | Functions | Commits changing it | Executable lines |', '|---|---:|---:|---:|']
     lines += [f'| {r["file"]} | {r["m"]} | {r["c"]} | {r["executable_lines"]} |' for r in chosen]
     atomic_text(exp/'population/scope.md', '\n'.join(lines)+'\n')
-    stable = developer_units(exp, config, adapter)
+    reported = developer_units(exp, config, adapter)
     stems = {stem(r['file']) for r in chosen}
     groups = {}
     for group in config['dev']['groups']:
         if group['denominator'] == 'scope-targeted':
-            groups[group['name']] = [u for u in stable if stem(u['file']) in stems]
+            groups[group['name']] = [u for u in reported if stem(u['file']) in stems]
         else:
-            groups[group['name']] = list(stable)
+            groups[group['name']] = list(reported)
     write_json(exp/'dev/js-dev-units.json', groups)
     first = config['dev']['groups'][0]['name']
     write_csv(exp/'dev/dev-denominator.csv', [{'class': u['file'], 'method': u['title'], 'kind': 'test'} for u in groups[first]],

@@ -94,7 +94,7 @@ def test_defer_resume_matches_full_run(tmp_path, project, mode, capsys):
     for exp in (split, full):
         write_json(exp/'experiment.yaml', config)
     split_args = ['run', str(split), '--no-panel']
-    assert main([*split_args, '--until', 'screen']) == 0
+    assert main([*split_args, '--until', 'generate']) == 0
     assert events == [('split', 0), ('split', 'baseline')]
     assert sorted(p.name for p in (split/'results/builds').iterdir()) == ['0.json']
     assert not (split/'results/commits-check.md').exists()
@@ -107,13 +107,14 @@ def test_defer_resume_matches_full_run(tmp_path, project, mode, capsys):
         assert 'range builds deferred' in panel[0]
         assert all(len(line) < width for line in panel)
         assert all(stage in panel[1] for stage in STAGES)
-    screen_states = {s:(split/f'state/{s}.json').read_bytes() for s in STAGES[:4]}
-    assert main([*split_args, '--until', 'control']) == 0
-    assert all((split/f'state/{s}.json').read_bytes() == data for s,data in screen_states.items())
-    anchor_states = {s:(split/f'state/{s}.json').read_bytes() for s in STAGES[:5]}
+    frozen_states = {s:(split/f'state/{s}.json').read_bytes() for s in STAGES[:3]}
+    assert main([*split_args, '--until', 'generate']) == 0
+    assert all((split/f'state/{s}.json').read_bytes() == data for s,data in frozen_states.items())
     assert main(split_args) == 0
-    assert all((split/f'state/{s}.json').read_bytes() == data for s,data in anchor_states.items())
-    assert events.index(('split', 'measure-0')) < events.index(('split', 1)) < events.index(('split', 'measure-1'))
+    assert all((split/f'state/{s}.json').read_bytes() == data for s,data in frozen_states.items())
+    # Survive measures the anchor t as its index 0, after the outstanding range
+    # builds. Parallel workers may measure the indices in any order.
+    assert events.index(('split', 1)) < min(events.index(('split', 'measure-0')), events.index(('split', 'measure-1')))
     assert events.count(('split', 1)) == events.count(('split', 0)) == events.count(('split', 'baseline')) == 1
     assert main(['run', str(full), '--no-panel']) == 0
     assert events.index(('full', 1)) < events.index(('full', 'measure-0'))
@@ -125,7 +126,7 @@ def test_defer_resume_matches_full_run(tmp_path, project, mode, capsys):
     assert [r['evaluated'] for r in read_csv(split/'results/survival.csv')] == ['yes', 'yes', 'no']
     before = list(events)
     assert main(split_args) == 0
-    assert main(['run', str(full), '--until', 'screen']) == 0
+    assert main(['run', str(full), '--until', 'generate']) == 0
     assert events == before
     assert not (full/'state/range-builds.json').exists()
 
@@ -151,8 +152,8 @@ def test_failed_range_build_retries_only_range_before_single_stage(tmp_path, pro
     exp = tmp_path/'retry'
     write_json(exp/'experiment.yaml', config)
     args = ['run', str(exp), '--no-panel']
-    assert main([*args, '--until', 'control']) == 0
-    states = {s:(exp/f'state/{s}.json').read_bytes() for s in STAGES[:5]}
+    assert main([*args, '--until', 'generate']) == 0
+    states = {s:(exp/f'state/{s}.json').read_bytes() for s in STAGES[:3]}
 
     def fail(adapter, index, sha):
         assert index == 1

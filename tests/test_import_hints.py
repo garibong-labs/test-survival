@@ -114,7 +114,8 @@ def test_baseline_and_policy_requests_use_saved_block(tmp_path, monkeypatch):
         return inventory()
     monkeypatch.setattr(context, 'inventory', load_inventory)
     monkeypatch.setattr(JavaMavenAdapter, 'setup_runner', lambda self: None)
-    monkeypatch.setattr(generate, 'screen_round', lambda *args: ([], {'compiled': 0}))
+    monkeypatch.setattr(generate, 'count_round', lambda *args: ([], {'files_with_tests': 0}))
+    monkeypatch.setattr(generate, 'freeze', lambda *args: 'frozen')
     def complete(self, prompt, params, directory):
         write_json(directory/'request.json', self.request(prompt, params))
         return {'status': 'ok'}, ''

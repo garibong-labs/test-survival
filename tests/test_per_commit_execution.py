@@ -59,7 +59,7 @@ def test_baseline_measures_again_a_record_missing_a_requested_method(tmp_path, m
         return record
     monkeypatch.setattr(JavaMavenAdapter, 'worker', worker)
     survive.run(tmp_path, config)
-    assert calls[0]==1
+    assert 1 in calls  # index 0, the anchor t, is measured first
     assert [t['id'] for t in read_json(tmp_path/'results/raw/1-dev.json')['methods']]==['a','b','c']
 
 
@@ -91,7 +91,7 @@ def test_baseline_requests_every_method_at_every_evaluated_commit(tmp_path, monk
     monkeypatch.setattr(JavaMavenAdapter, 'worker', worker)
     survive.run(tmp_path, config)
     # A method that failed earlier is requested again; nothing is skipped as dead.
-    assert [(j['index'], [t['id'] for t in j['methods']]) for j in calls] == [(i,['a','b','c']) for i in (4,5,6,7)]
+    assert [(j['index'], [t['id'] for t in j['methods']]) for j in calls] == [(i,['a','b','c']) for i in (0,4,5,6,7)]
     assert all('dead_methods' not in j and j['input_sha256']==fingerprint for j in calls)
     assert cached.read_bytes() == cached_bytes
     curves = read_csv(tmp_path/'results/survival.csv')
@@ -153,7 +153,7 @@ def test_baseline_remeasures_records_written_under_the_cumulative_rule(tmp_path,
     assert not (tmp_path/'results/first-failures.csv').exists() and not (tmp_path/'results/alive-entering.json').exists()
     assert (tmp_path/'results/cumulative-rule/first-failures.csv').read_text().endswith('1,1,dev,a\n')
     assert read_json(tmp_path/'results/cumulative-rule/alive-entering.json') == {'1':{'dev':['a','b','c']}}
-    assert [(j['index'], [t['id'] for t in j['methods']]) for j in calls] == [(i,['a','b','c']) for i in range(2,8)]
+    assert [(j['index'], [t['id'] for t in j['methods']]) for j in calls] == [(i,['a','b','c']) for i in (0,*range(2,8))]
     assert [r['dev_alive'] for r in read_csv(tmp_path/'results/survival.csv')] == ['3','2','3','3','3','3','3','3']
 
 

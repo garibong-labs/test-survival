@@ -1,4 +1,4 @@
-from ..denominators import frozen_after_control
+from ..denominators import frozen_population
 from collections import defaultdict, Counter
 from functools import lru_cache
 import re
@@ -59,7 +59,7 @@ def absent_projections(exp, config):
     from ..dev_results import imported_for
     from .survive import raw_folder
     provenance, imported = imported_for(exp, config, 'cover')
-    frozen = frozen_after_control(exp, config)
+    frozen = frozen_population(exp, config)
     commits = read_csv(exp/'results/commits.csv')
     skipped = skipped_commits(exp, config, commits)
     absent = []
@@ -71,8 +71,7 @@ def absent_projections(exp, config):
         for g in group_names(config):
             if g in imported or result_exists(exp/f'results/coverage/{index}-{g}-lines.csv'):
                 continue
-            folder = 'control' if index == 0 else raw_folder(g, config, provenance)
-            raw = read_json(exp/f'results/{folder}/{index}-{g}.json')
+            raw = read_json(exp/f'results/{raw_folder(g, config, provenance)}/{index}-{g}.json')
             if not raw or raw.get('execution') != 'batch':
                 continue  # nothing measured: survive reports that
             wanted = {t['id'] for t in frozen[g]}
@@ -191,7 +190,7 @@ def run(exp,config):
             write_json(exp/f'results/changes/{i}.json',dict(index=i,sha=sha,parent=parent,pre_image=pre,post_image=post,diff=diff))
     write_json(exp/'results/coverage-index-aliases.json',aliases)
     write_csv(exp/'results/coverage-commits.csv',[dict(index=i) for i in sorted(indices)],['index'])
-    frozen=execution_groups(config, frozen_after_control(exp, config))
+    frozen=execution_groups(config, frozen_population(exp, config))
     def job(i,g):
         # Every group method runs: failing methods execute lines too.
         raw=adapter.coverage(i,[],frozen[g],group=g)

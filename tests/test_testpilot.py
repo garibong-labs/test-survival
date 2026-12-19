@@ -16,7 +16,7 @@ from test_survival.generators.parts import context, import_hints, testpilot_mate
 from test_survival.io import atomic_text, read_json, write_csv, write_json
 from test_survival.model.openrouter import OpenRouter
 from test_survival.progress import generation_progress, items
-from test_survival.stages.screen import screen_round
+from test_survival.stages.population import count_round
 
 
 FIXTURES = Path(__file__).parent/'fixtures/testpilot'
@@ -55,18 +55,17 @@ def test_config_and_existing_stage_hashes():
     with pytest.raises(ConfigError, match='not implemented'):
         validate(dict(name='x', project={'repo':'/p'}, anchor='t',
                       generators=[dict(name='tp', method='testpilot', impl='author-tool')]))
-    # Prepare through control keep the values of b1174d6. Survive, cover and report
-    # carry the survival rule, so the all-stage values of b1174d6 no longer occur.
-    for group, expected, cumulative in [
-        (dict(name='o', method='ouedraogo', impl='native'), '6361869c0355db2be9d5365a9535dd636048a3423e60722dbba29b3b0a068cef',
-         '49daa07b6890f2fcdba60818027a7d63b862f010aa5d1351b88b2400960e151c'),
-        (dict(name='k', method='ktester', tool_path='/k'), '40807b93c4fa7e1a32c4c41b64a8b02a40ea7c4724b2b671f2861256cfd31ede',
-         'cd00bb78d8a8af83fc044fd2e5cee908fe4df7aa2e856b13da0a9632c1381fc6'),
+    # Prepare and each generator group's own generate hash keep their values from
+    # before the screen stage was removed, so generated rounds are not generated again.
+    for group, generated in [
+        (dict(name='o', method='ouedraogo', impl='native'), '447a6eab7d16316aa69a36821ab623b7052a460d35a4612233a6aa40b51a4640'),
+        (dict(name='k', method='ktester', tool_path='/k'), '8a5aa7343b5943f4eebf9916bd4170c0fcd5d2cea2221eda9976bb27b54f19b5'),
     ]:
         c = validate(dict(name='hash', project={'repo':'/p'}, anchor='t', generators=[group]))
-        assert canonical_hash([stage_hash(c, stage) for stage in STAGES[:5]]) == expected
-        assert canonical_hash([stage_hash(c, stage) for stage in STAGES]) != cumulative
-    assert stage_hash(config('/p'), 'generate') != stage_hash(config('/p', screen={'stable_runs': 1}), 'generate')
+        assert stage_hash(c, 'prepare') == '86de2c0d2df95300f5d2303afb82555fd06d7bd31f3d7116f45847a80bf5083a'
+        assert stage_hash(c, 'generate', group['name']) == generated
+    with pytest.raises(ConfigError, match='screen.stable_runs has no replacement'):
+        config('/p', screen={'stable_runs': 1})
 
 
 def test_snippets_read_tracked_commit_and_preserve_matching_lines(tmp_path):
@@ -155,7 +154,7 @@ def java_response(name, body):
             f'public class {name} {{ @Test public void check() {{ {body} }} }}\n```\n')
 
 
-def test_completions_retry_resume_and_verified_screen_reuse(tmp_path, monkeypatch):
+def test_completions_retry_resume_and_verified_validation_reuse(tmp_path, monkeypatch):
     cfg, gen = round_fixture(tmp_path, monkeypatch, completions=2)
     calls = fake_transport(monkeypatch, lambda folder, prompt: java_response(
         re.search(r'public class (\w+)', prompt)[1], 'fail();' if 'R_c' not in folder.name else 'assertTrue(true);'))
@@ -193,7 +192,7 @@ def test_completions_retry_resume_and_verified_screen_reuse(tmp_path, monkeypatc
     summary = read_json(gen.directory/'refinement-summary.json')
     assert summary['prompts_by_label']['sig'] == 1 and summary['calls_by_label']['sig'] == 2
     assert len(set((tmp_path/r['prompt']).read_text() for r in record['prompts'][:2])) == 1
-    _, funnel = screen_round(tmp_path, cfg, cfg['generators'][0], gen.directory)
+    _, funnel = count_round(tmp_path, cfg, cfg['generators'][0], gen.directory)
     assert len(executions) == 8 and set(funnel['per_prompt']) == {'sig','sig-body','sig-retry','sig-body-retry'}
     assert generation_progress(tmp_path, cfg, {})['calls'] == 8
     assert len(items(tmp_path, 'generate', cfg, {})[0]) == 8
@@ -232,7 +231,7 @@ def test_recover_published_worker_result_and_invalidate_changed_inputs(tmp_path,
         screen.run(source)
     assert tp.outcome(screen.run(source)) == ('absent', 'Method not reported by launcher', True)
     assert len(executions) == 1
-    cfg['screen']['stable_runs'] += 1
+    atomic_text(source, 'public class Changed {}')
     tp.CandidateScreen(gen.screen_adapter, directory, 'tp').run(source)
     assert len(executions) == 2
     assert len(list(directory.glob('validation-history/*/*.json'))) == 1
@@ -304,7 +303,7 @@ class Counter {
 
 @pytest.mark.java_integration
 def test_testpilot_junit4_policy_pool(tmp_path, offline_java, monkeypatch):
-    """Generate and screen a pool at a later commit using the fixture's offline Maven classpath."""
+    """Generate and count a pool at a later commit using the fixture's offline Maven classpath."""
     from test_survival.policy.pools import build_pool
     image, libs = offline_java
     repo, exp = tmp_path/'repo', tmp_path/'experiment'
@@ -323,7 +322,7 @@ def test_testpilot_junit4_policy_pool(tmp_path, offline_java, monkeypatch):
     atomic_text(repo/'docs/example.md', '```java\nCounter.add(7);\n```\n')
     point = commit(repo, 'new implementation and example')
     atomic_text(repo/'docs/example.md', 'working copy')
-    cfg = config(repo, runner={'docker':{'image':image}}, screen={'stable_runs':1})
+    cfg = config(repo, runner={'docker':{'image':image}})
     write_json(exp/'state/run.json', {'status':'running', 'run_id':'fixture'})
 
     # The CI fixture image contains a JDK and verified libraries. Supply the
@@ -375,7 +374,8 @@ def test_testpilot_junit4_policy_pool(tmp_path, offline_java, monkeypatch):
     kept = build_pool(baseline, {'group':'tp', 'index':1, 'sha':point}, 1)
     root = exp/'results/policy/pools/tp/1'
     directory = root/'generated/tp/round1'
-    assert len(kept) == 2 and {r['unit'] for r in kept} == {'p.Counter#add(int)'}
+    # Every distinct test counts, passing or not: survive judges them from the regeneration commit.
+    assert len(kept) == 4 and {r['unit'] for r in kept} == {'p.Counter#add(int)'}
     assert len(calls) == 6 and len(executions) == len(set(executions)) == 5
     method = read_json(next(directory.glob('refinements/*/*.json')))
     assert method['method']['snippets'][0]['text'] == 'Counter.add(7);'
@@ -395,5 +395,5 @@ def test_testpilot_junit4_policy_pool(tmp_path, offline_java, monkeypatch):
         calls_by_label={r['technique']:1 for r in records}, tests_extracted=5, compiled=4, passed=2,
         retries_created=2, retries_passed=1, no_test=1, unique_tests=4)
     funnel = read_json(directory/'funnel.json')
-    assert funnel['stable_passed'] == funnel['total_kept'] == 2
+    assert funnel['total_kept'] == 4 and funnel['duplicates'] == 1
     assert funnel['per_prompt']['sig-body-usage']['files'] == 0

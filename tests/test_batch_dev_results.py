@@ -8,7 +8,7 @@ from test_survival.dev_results import import_results, imported_groups, imported_
 from test_survival.io import read_json, write_csv, write_json
 from test_survival.pipeline import PipelineError
 from test_survival.rules.dev_denominator import denominator_file
-from test_survival.stages import batch, control, survive, cover, scope
+from test_survival.stages import batch, survive, cover, scope
 
 
 @pytest.fixture
@@ -27,7 +27,7 @@ def experiments(tmp_path, monkeypatch):
         write_csv(exp/'dev/dev-methods-all.csv', [dict(t, stable='yes') for t in frozen['dev']], [*frozen['dev'][0], 'stable'])
         (exp/'experiment.yaml').write_text(yaml.safe_dump(config))
         configs[exp] = config
-    control.run(source, configs[source]); survive.run(source, configs[source]); cover.run(source, configs[source])
+    survive.run(source, configs[source]); cover.run(source, configs[source])
     return source, target, configs[target]
 
 
@@ -63,7 +63,7 @@ def test_batch_import_normalizes_scope_and_rechecks_consumers(experiments, monke
     monkeypatch.setattr(batch, 'measurement_session', lambda *args: pytest.fail('incompatible import launched Java'))
     resolved['classes'][0]['file'] = 'src/main/java/B.java'
     write_json(target/'population/scope.json', resolved)
-    for consumer in (control.run, survive.run, cover.run, imported_baseline):
+    for consumer in (survive.run, cover.run, imported_baseline):
         with pytest.raises(PipelineError, match='resolved coverage scope'):
             consumer(target, config)
     from test_survival.progress import items, snapshot

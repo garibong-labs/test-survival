@@ -8,7 +8,7 @@ import time
 from ..adapters.java_maven import JavaMavenAdapter
 from ..io import read_json, read_csv, write_json, write_csv, atomic_text
 from ..rules.scope import select_scope
-from ..rules.dev_denominator import denominator,coverage_scoped,validate_derived_subsets,frozen_method,denominator_file,identity
+from ..rules.dev_denominator import denominator,coverage_scoped,validate_derived_subsets,frozen_method,denominator_file,identity,ran
 from ..rules.matching import renumber
 
 
@@ -18,9 +18,9 @@ def candidate_coverage(exp, config, adapter, baseline):
     from ..policy.artifacts import tree_hash
     candidates = []
     for row in baseline:
-        # Source discovery historically measured stable methods only. Its
-        # audited overloads remain duplicate unstable rows, not executable IDs.
-        if config['dev'].get('discovery', 'source') == 'source' and row['stable'] != 'yes':
+        # Source discovery measures the methods the build ran. Its audited
+        # overloads remain duplicate rows without observations, not executable IDs.
+        if config['dev'].get('discovery', 'source') == 'source' and not ran(row):
             continue
         t = frozen_method(identity(row))
         t.update(source_root='dev/src-test-t/java', resource_root='dev/src-test-t',
@@ -78,7 +78,7 @@ def run(exp, config):
         test = cls+'Test'
         has_test = test in inventory['test']['classes'] and inventory['test']['classes'][test]['path']=='src/test/java/'+test.replace('.','/')+'.java'
         survey.append(dict(**{'class':cls}, file=file, m=len(members), has_test='yes' if has_test else 'no',
-                           d=sum(r['class']==test and r['stable']=='yes' for r in baseline), c=sum(prefix+file in paths for paths in touches.values()),
+                           d=sum(r['class']==test and ran(r) for r in baseline), c=sum(prefix+file in paths for paths in touches.values()),
                            accessors=counts[cls], accessor_fraction=counts[cls]/len(members), excluded_accessors='yes' if counts[cls]*2>len(members) else 'no'))
     survey.sort(key=lambda r:(-r['c'],-r['d'],r['class']))
     def table(path, rows, fields):
@@ -95,14 +95,14 @@ def run(exp, config):
         record = candidate_coverage(exp, config, adapter, baseline)
         seconds = record['measurement_seconds']
         measured = record['methods']
-    stable = {(r['class'],r['method']) for r in baseline if r['stable']=='yes'}
+    executed = {(r['class'],r['method']) for r in baseline if ran(r)}
     production_names = {n.rsplit('.',1)[-1] for n in inventory['main']['classes']}
     def dev_size(rows):
         files = {r['file'] for r in rows}
         sizes = []
         for group in scoped_groups:
             if group['denominator'] == 'coverage-scoped':
-                sizes.append(sum((m['class'],m['method']) in stable and m['state']=='pass' and
+                sizes.append(sum((m['class'],m['method']) in executed and
                                  any(f in files for f, _ in m.get('lines', [])) for m in measured))
             else:
                 sizes.append(len(denominator(baseline, 'scope-targeted', rows, production_names)))
@@ -144,7 +144,7 @@ def run(exp, config):
         else:
             selected_dev=denominator(baseline,g['denominator'],chosen,{n.rsplit('.',1)[-1] for n in inventory['main']['classes']})
             selected_methods={(r['class'],r['method']) for r in selected_dev}
-            excluded=[{**identity(r),'status':'pass','scope_lines_covered':'','reason':'not-scope-targeted'} for r in baseline if r['stable']=='yes' and (r['class'],r['method']) not in selected_methods]
+            excluded=[{**identity(r),'status':'pass','scope_lines_covered':'','reason':'not-scope-targeted'} for r in baseline if ran(r) and (r['class'],r['method']) not in selected_methods]
         denominators[g['name']]=selected_dev
         fields = ['class','method','kind']
         if any(r.get('file') for r in selected_dev): fields += ['file']
@@ -154,7 +154,7 @@ def run(exp, config):
         if any(r.get('file') for r in excluded): excluded_fields += ['file']
         if any(r.get('declaring_file') for r in excluded): excluded_fields += ['declaring_class','declaring_file']
         write_csv(exp/f"dev/{g['name']}-excluded.csv",excluded,excluded_fields)
-        excluded_counts[g['name']]=dict(excluded=len(excluded),failed_alone=sum(r['reason']=='failed-alone' for r in excluded))
+        excluded_counts[g['name']]=dict(excluded=len(excluded))
     validate_derived_subsets(groups,denominators)
     write_json(exp/'results/dev-group-selection.json',dict(denominators={g:len(rows) for g,rows in denominators.items()},exclusions=excluded_counts))
     dev=denominators[groups[0]['name']]
@@ -176,4 +176,4 @@ def run(exp, config):
         table(exp/'population/ktester-population.csv', renumber(entries), ['id','class','method-name','test-class','test-path'])
     if stop:
         raise RuntimeError(selection['stop_reason'])
-    return f'{len(chosen)} classes; {len(focal)} focal methods; {eligible} eligible classes; '+', '.join(f'{g}: {len(rows)} stable methods, {excluded_counts[g]["failed_alone"]} failed alone' for g,rows in denominators.items())
+    return f'{len(chosen)} classes; {len(focal)} focal methods; {eligible} eligible classes; '+', '.join(f'{g}: {len(rows)} methods' for g,rows in denominators.items())

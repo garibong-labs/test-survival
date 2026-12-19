@@ -59,7 +59,7 @@ def test_log_refresh_interval_starts_after_scan_finishes(tmp_path, monkeypatch, 
     with log_progress.run_logging(tmp_path, no_progress=False) as logs:
         logs.clock = lambda: clock[0]
         def log():
-            pipeline.log(tmp_path, 'screen: recorded', {}, display=UTC_DISPLAY)
+            pipeline.log(tmp_path, 'survive: recorded', {}, display=UTC_DISPLAY)
         log()
         clock[0] = cost + interval - .01
         log()
@@ -79,7 +79,7 @@ def test_workers_use_cached_suffix_while_refresh_runs_and_final_refreshes_again(
             assert release.wait(5)
         return Description(f'scan {len(calls)} ', 'unknown')
     def log(message, *, final=False):
-        pipeline.log(tmp_path, f'screen: {message}', {}, display=UTC_DISPLAY, refresh=final)
+        pipeline.log(tmp_path, f'survive: {message}', {}, display=UTC_DISPLAY, refresh=final)
     monkeypatch.setattr(pipeline, 'description', compute)
     with log_progress.run_logging(tmp_path, no_progress=False) as logs, ThreadPoolExecutor(3) as workers:
         logs.clock = lambda: 0
@@ -106,7 +106,7 @@ def test_first_scan_is_shared_and_other_pools_and_stages_can_log(tmp_path, monke
     calls = []
     def compute(exp, stage, config):
         calls.append((exp, stage))
-        if (exp, stage) == (first, 'screen'):
+        if (exp, stage) == (first, 'survive'):
             entered.set()
             assert release.wait(5)
         return Description(f'{exp.name} {stage} ', 'unknown')
@@ -114,18 +114,18 @@ def test_first_scan_is_shared_and_other_pools_and_stages_can_log(tmp_path, monke
         pipeline.log(exp, f'{stage}: item', {}, display=UTC_DISPLAY)
     monkeypatch.setattr(pipeline, 'description', compute)
     with log_progress.run_logging(tmp_path, no_progress=False), ThreadPoolExecutor(4) as workers:
-        initial = workers.submit(log, first, 'screen')
+        initial = workers.submit(log, first, 'survive')
         try:
             assert entered.wait(2)
-            same = workers.submit(log, first, 'screen')
-            workers.submit(log, second, 'screen').result(timeout=2)
+            same = workers.submit(log, first, 'survive')
+            workers.submit(log, second, 'survive').result(timeout=2)
             workers.submit(log, first, 'generate').result(timeout=2)
         finally:
             release.set()
         initial.result(timeout=2)
         same.result(timeout=2)
-    assert calls == [(first, 'screen'), (second, 'screen'), (first, 'generate')]
-    assert (first/'state/log.txt').read_text().count('screen: item | one screen unknown') == 2
+    assert calls == [(first, 'survive'), (second, 'survive'), (first, 'generate')]
+    assert (first/'state/log.txt').read_text().count('survive: item | one survive unknown') == 2
 
 
 def test_failed_scan_can_log_and_retry(tmp_path, monkeypatch):
@@ -139,7 +139,7 @@ def test_failed_scan_can_log_and_retry(tmp_path, monkeypatch):
     with log_progress.run_logging(tmp_path, no_progress=False) as logs:
         for second in (0, 1, 30, 60):
             logs.clock = lambda: second
-            pipeline.log(tmp_path, 'screen: item', {}, display=UTC_DISPLAY)
+            pipeline.log(tmp_path, 'survive: item', {}, display=UTC_DISPLAY)
     lines = (tmp_path/'state/log.txt').read_text().splitlines()
     assert len(calls) == 3
     assert all('0/? items; estimated finish unknown' in line for line in lines[:2])

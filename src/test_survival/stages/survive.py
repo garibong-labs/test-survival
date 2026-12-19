@@ -1,4 +1,4 @@
-from ..denominators import frozen_after_control
+from ..denominators import frozen_population
 from ..work import release_checkout
 from ..adapters.java_maven import JavaMavenAdapter
 from ..adapters.run_reuse import cached_survival_record
@@ -39,7 +39,7 @@ def aggregate(exp,config):
     provenance = load_provenance(exp)
     commits=read_csv(exp/'results/commits.csv');anchor=read_json(exp/'results/anchor.json')
     groups=group_names(config);skipped=skipped_commits(exp,config,commits)
-    frozen=frozen_after_control(exp, config)
+    frozen=frozen_population(exp, config)
     passing={g:{r['id'] for r in frozen[g]} for g in groups}
     never={g:set(ids) for g,ids in passing.items()}
     history={g:{r['id']:dict(broken_commits=0,first_broken_index='',last_state='pass') for r in frozen[g]} for g in groups}
@@ -53,7 +53,9 @@ def aggregate(exp,config):
         row={k:commit[k] for k in ['index','sha','date','subject']};row['evaluated']='yes' if ok else 'no'
         for g in groups:
             broken=[];recovered=[]
-            if i and build_ok:
+            # Index 0 is the anchor t. Every frozen method enters passing; one
+            # that does not pass at t is broken there, like at any later commit.
+            if build_ok:
                 raw=read_json(exp/f'results/{raw_folder(g,config,provenance)}/{i}-{g}.json')
                 if raw is None:
                     missing.append(dict(index=i,group=g));continue
@@ -80,8 +82,8 @@ def aggregate(exp,config):
     write_csv(exp/'results/state-changes.csv',changes,formats.STATE_CHANGES)
     write_csv(exp/'results/test-outcomes.csv',[dict(group=g,id=r['id'],outcome=outcome(seen['broken_commits'],seen['last_state']),**seen)
                                                for g in groups for r in frozen[g] for seen in [history[g][r['id']]]],formats.TEST_OUTCOMES)
-    counts={folder:sum(result_exists(exp/f'results/{folder}/{r["index"]}-{g}.json') for g in groups if raw_folder(g,config,provenance)==folder for r in commits if int(r['index']) not in failed) for folder in ['raw','raw-derived']}
-    n=len(commits)-len(failed)
+    counts={folder:sum(result_exists(exp/f'results/{folder}/{r["index"]}-{g}.json') for g in groups if raw_folder(g,config,provenance)==folder for r in [zero,*commits] if int(r['index']) not in failed) for folder in ['raw','raw-derived']}
+    n=len(commits)+1-len(failed)
     expected=sum(raw_folder(g,config,provenance)=='raw' for g in groups)*n
     derived_expected=sum(raw_folder(g,config,provenance)=='raw-derived' for g in groups)*n
     steps=list(zip(curves,curves[1:]))
@@ -89,7 +91,7 @@ def aggregate(exp,config):
                      alive_within_denominator=all(0<=r[g+'_alive']<=len(frozen[g]) for r in curves for g in groups),
                      never_failed_at_most_alive=all(r[g+'_never_failed']<=r[g+'_alive'] for r in curves for g in groups),
                      never_failed_nonincreasing=all(a[g+'_never_failed']>=b[g+'_never_failed'] for a,b in steps for g in groups),
-                     index_zero_equals_denominators=all(curves[0][g+'_alive']==len(frozen[g]) for g in groups),raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
+                     index_zero_from_anchor=all(curves[0][g+'_alive']+curves[0][g+'_broken']==len(frozen[g]) and curves[0][g+'_recovered']==0 for g in groups),raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
                      measured_raw_records=counts['raw'],derived_raw_records=counts['raw-derived'],expected_measured_raw_records=expected,expected_derived_raw_records=derived_expected,skipped_indices=sorted(skipped))
     write_json(exp/'results/survival-consistency.json',consistency)
     retire_cumulative(exp/'results')
@@ -103,11 +105,8 @@ def run(exp,config):
     from ..dev_results import imported_for, imported_record
     provenance, imported = imported_for(exp, config, 'survive')
     adapter=JavaMavenAdapter(exp,config)
-    frozen=frozen_after_control(exp, config);groups=group_names(config)
-    independent = {g for g in groups if config['survival'].get('control_failures') == 'exclude'
-                   and (source := derived_source(config, g))
-                   and not {t['id'] for t in frozen[g]} <= {t['id'] for t in frozen[source]}}
-    validate_derived_subsets([g for g in config['dev']['groups'] if g['name'] not in independent], frozen)
+    frozen=frozen_population(exp, config);groups=group_names(config)
+    validate_derived_subsets(config['dev']['groups'], frozen)
     commits=read_csv(exp/'results/commits.csv');skipped=skipped_commits(exp,config,commits)
     write_csv(exp/'results/skipped-commits.csv',[dict(index=r['index'],sha=r['sha'],reason=skipped[int(r['index'])]) for r in commits if int(r['index']) in skipped],['index','sha','reason'])
     for row in commits:
@@ -117,11 +116,13 @@ def run(exp,config):
                 imported_record(exp, f'results/{raw_folder(group,config,provenance)}/{row["index"]}-{group}.json', sha=row['sha'], provenance=provenance)
                 continue
             write_json(exp/f'results/{raw_folder(group,config,provenance)}/{row["index"]}-{group}.json',dict(index=int(row['index']),sha=row['sha'],group=group,phase='A',status='skipped-untouched'),compress=True)
-    evaluated=[r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build']=='ok']
+    # The anchor t is the first measured index (see aggregate).
+    anchor=read_json(exp/'results/anchor.json')
+    evaluated=[dict(index='0',sha=anchor['sha']),*(r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build']=='ok')]
     for row in evaluated:
         for g in imported:
             imported_record(exp, f'results/{raw_folder(g,config,provenance)}/{row["index"]}-{g}.json', sha=row['sha'], method_ids=[m['id'] for m in frozen[g]], provenance=provenance)
-    measured=[g for g in groups if (raw_folder(g,config,provenance)=='raw' or g in independent) and g not in imported]
+    measured=[g for g in groups if raw_folder(g,config,provenance)=='raw' and g not in imported]
     def prepare(item,pending):
         row,g=item
         cached=cached_survival_record(adapter,exp,int(row['index']),g,frozen[g])
@@ -139,14 +140,10 @@ def run(exp,config):
             raise RuntimeError('Worker killed; quarantined raw record')
         if {m['id'] for m in record['methods']} != {m['id'] for m in frozen[g]}:
             raise RuntimeError('Raw methods differ from the frozen denominator')
-        if g in independent:
-            # Keep the established child result path even when its reduced
-            # population can no longer be projected from the parent's rows.
-            write_json(exp/f'results/raw-derived/{i}-{g}.json', record, compress=True)
         log(exp,f'survive: {i} {g} recorded',config)
     with measurement_session(adapter, 'survive', bool(measured and evaluated)):
         dispatch([(row,g) for row in evaluated for g in measured],config['runner']['workers']['survive'],prepare,job,completed)
-    pending={g['name']:g['derive_from'] for g in config['dev']['groups'] if g['name'] in groups and derived_source(config, g['name']) and g['name'] not in imported and g['name'] not in independent}
+    pending={g['name']:g['derive_from'] for g in config['dev']['groups'] if g['name'] in groups and derived_source(config, g['name']) and g['name'] not in imported}
     while pending:
         ready=[g for g,source in pending.items() if source not in pending]
         if not ready:raise RuntimeError('Derived group cycle')
@@ -160,6 +157,6 @@ def run(exp,config):
     # Validate measured, imported and derived records before releasing anything.
     coverage, _ = coverage_indices(commits, skipped, config['coverage'])
     for row in evaluated:
-        if int(row['index']) not in coverage:
+        if int(row['index']) and int(row['index']) not in coverage:
             release_checkout(exp, config, row['index'])
     return 'Passing at the last index: '+', '.join(f'{g}={curves[-1][g+"_alive"]}' for g in groups)

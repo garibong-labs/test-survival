@@ -82,6 +82,26 @@ def test_classify_states():
     assert states == {'a.js::x': 'pass', 'a.js::y': 'fail', 'b.js::z': 'compile-fail', 'c.js::w': 'timeout', 'd.js::v': 'error'}
 
 
+def test_classify_judges_a_runtime_title_by_every_matching_test():
+    from test_survival.js.stages.population import units
+    expected = units('a.js', "describe('A', () => {\n  it('adds zero', f);\n"
+                     "  for (const n of [1, 2]) { it(`adds ${n}`, f); }\n  for (const m of [3]) { it(`adds ${m}`, f); }\n"
+                     "  for (const k of []) { it(`none ${k}`, f); }\n});\n")
+    def run(**states):
+        return dict(units={i: dict(id=i, file='a.js', titles=i.split('::')[1].split(' > '), state=s,
+                                   message='boom' if s != 'pass' else '', lines=[['src/a.js', len(i)]])
+                           for i, s in states.items()}, load_errors={}, timeouts=[], crashes={})
+    reported = run(**{'a.js::A > adds zero': 'pass', 'a.js::A > adds 1': 'pass', 'a.js::A > adds 2': 'pass', 'a.js::A > adds 3': 'pass'})
+    methods = classify(expected, reported)
+    # The exact title keeps its own test; two loops with one template share the rest;
+    # a loop that reported nothing did not run.
+    assert [(m['state'], m.get('instances')) for m in methods] == [('pass', None), ('pass', 3), ('pass', 3), ('fail', None)]
+    assert methods[1]['lines'] == [['src/a.js', 16]]
+    reported = run(**{'a.js::A > adds zero': 'pass', 'a.js::A > adds 1': 'pass', 'a.js::A > adds 2': 'error'})
+    methods = classify(expected, reported)
+    assert (methods[1]['state'], methods[1]['message']) == ('error', 'a.js::A > adds 2: boom')
+
+
 def test_extraction():
     from test_survival.js.generators.extraction import extract, json_block
     assert extract('x\n###Test START##\n```js\nit(1)\n```\n###Test END##')['code'] == 'it(1)\n'
@@ -124,7 +144,7 @@ PACKAGE = {'name': 'tiny-stats', 'version': '1.0.0', 'main': 'index.js', 'script
 SOURCE_V1 = 'function mean(x) {\n  if (x.length === 0) {\n    throw new Error("empty");\n  }\n  return sum(x) / x.length;\n}\nfunction sum(x) {\n  let s = 0;\n  for (const v of x) s += v;\n  return s;\n}\nmodule.exports = { mean, sum };\n'
 SOURCE_V2 = SOURCE_V1.replace('throw new Error("empty");', 'return 0;')
 DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.js");\n\ndescribe("mean", function () {\n  it("averages", function () { assert.strictEqual(stats.mean([1, 3]), 2); });\n  it("rejects empty input", function () { assert.throws(() => stats.mean([])); });\n});\n'
-GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('adds', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
+GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
 @pytest.mark.javascript_integration
@@ -178,6 +198,8 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     assert (last['dev_alive'], last['ouedraogo_alive']) == ('1', '1')
     frozen = json.loads((exp/'results/frozen-denominators.json').read_text())
     assert [r['id'] for r in frozen['dev']] == ['mean.test.js::mean > averages', 'mean.test.js::mean > rejects empty input']
+    # The title is counted from the source with its escape decoded, as Mocha reports it.
+    assert [r['title'] for r in frozen['ouedraogo']] == ["sum > doesn't drop items"]
     changed = (exp/'results/changed-lines.csv').read_text().splitlines()
     row = dict(zip(changed[0].split(','), changed[-1].split(',')))
     # The changed line (return 0) runs only for empty input: the developer test that
@@ -200,7 +222,8 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     generated = next((exp/'generated/ouedraogo').rglob('*.test.js'))
     generated.write_text(generated.read_text()+'// same ids, new body\n')
     survive.run(exp, config)
-    assert calls == [(2, 'ouedraogo')]
+    # The anchor (#0) is measured by survive too, so both indices run again.
+    assert sorted(calls) == [(0, 'ouedraogo'), (2, 'ouedraogo')]
     calls.clear()
     other = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD~1'], text=True).strip()
     rows = (exp/'results/commits.csv').read_text().splitlines()
@@ -212,7 +235,7 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     # A developer helper file owns no unit but is part of what the tests run.
     (exp/'dev/js-tests-t/helper.js').write_text('module.exports = 1;\n')
     survive.run(exp, config)
-    assert calls == [(2, 'dev')]
+    assert sorted(calls) == [(0, 'dev'), (2, 'dev')]
 
 
 @pytest.mark.parametrize('build', [None, 'pnpm'])
@@ -299,6 +322,45 @@ def test_install_keeps_sibling_package_links_of_a_nested_module(tmp_path):
     assert result['exit_code'] == 0 and result.get('shared') is False
     out = subprocess.run(['node', '-e', 'console.log(require("shared"))'], cwd=root, capture_output=True, text=True)
     assert out.stdout.strip() == '42', out.stderr
+
+
+COUNTED = """for (const n of []) { it(`case ${n}`, () => {}); }
+describe('case suite', () => { for (const n of [1]) { it(`ok ${n}`, () => {}); } });
+describe('A', () => {
+  it(/* a note */ 'literal', () => {});
+  it('pending' /* later */);
+  for (const n of ['a', 'b\\nc']) { it(`multi ${n}`, () => { if (n !== 'a') throw new Error('two'); }); }
+  for (const n of [1, 2]) { it(`adds ${n}`, () => { if (n === 2) throw new Error('two'); }); }
+  it.skip('skipped', () => {});
+  xit('crossed', () => {});
+  it('pending');
+  describe.skip('S', () => { it('in a skipped suite', () => {}); });
+  xdescribe('X', () => { it('in a crossed suite', () => {}); });
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_parsed_tests_match_what_mocha_reports(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.stages.population import units
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'a.test.js').write_text(COUNTED)
+    run = adapter.run_tests(1, 'count', 'mocha', base, [base/'a.test.js'], [], coverage=False)
+    assert sorted(run['units']) == ['a.test.js::A > adds 1', 'a.test.js::A > adds 2', 'a.test.js::A > literal',
+                                    'a.test.js::A > multi a', 'a.test.js::A > multi b\nc', 'a.test.js::case suite > ok 1']
+    expected = units('a.test.js', COUNTED)
+    # A substitution matches a line break, and never reaches across suites:
+    # the empty top-level loop did not run although `case suite > ok 1` did.
+    assert [(m['id'], m['state'], m.get('instances')) for m in classify(expected, run)] == [
+        ('a.test.js::case ${n}', 'fail', None), ('a.test.js::case suite > ok ${n}', 'pass', 1),
+        ('a.test.js::A > literal', 'pass', None), ('a.test.js::A > multi ${n}', 'fail', 2),
+        ('a.test.js::A > adds ${n}', 'fail', 2)]
 
 
 @pytest.mark.javascript_integration
@@ -464,7 +526,7 @@ def test_shrinking_scope_on_resume_matches_a_clean_run(tmp_path, monkeypatch):
     assert len(wide) == 2
     narrowed = experiment(resumed, ['src/stats.js'])
     clean = experiment(tmp_path/'clean', ['src/stats.js'])
-    assert narrowed[0] == clean[0] == ['round1/sources/src.stats/ZSL/stats.test.js::sum > adds']
+    assert narrowed[0] == clean[0] == ['round1/sources/src.stats/ZSL/stats.test.js::sum > doesn\'t drop items']
     assert [r.split(',')[5:] for r in narrowed[1].splitlines()] == [r.split(',')[5:] for r in clean[1].splitlines()]
 
 
@@ -587,3 +649,86 @@ def test_ktester_repair_prompts_name_the_package():
     for kind in ('repair-load', 'repair-run'):
         prompt = template(kind, code_to_fix='x', feedback='y', context='z', package='simple-statistics', variable='simple_statistics')
         assert "require('simple-statistics')" in prompt and 'do not implement, copy or modify the code under test' in prompt
+
+
+def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeypatch):
+    from test_survival.io import read_json
+    from test_survival.js.stages import scope
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                 dev={'stable_runs': 1}))
+    frozen = tmp_path/'dev/js-tests-t'
+    frozen.mkdir(parents=True)
+    (frozen/'ok.test.js').write_text("const test = require('tap').test;\ntest('runs', (t) => t.end());\n")
+    (frozen/'broken.test.js').write_text("const test = require('tap').test;\nrequire('./missing');\n"
+                                         "test('suite', (t) => { t.test('one', (t) => t.end()); t.end(); });\n")
+    class Adapter:
+        def place_dev_tests(self, index): return frozen
+        def root(self, index): return tmp_path
+        def production_files(self, root): return []
+        def run_tests(self, index, label, runner, base, paths, production, coverage):
+            return dict(units={'ok.test.js::runs': dict(id='ok.test.js::runs', file='ok.test.js', title='runs', state='fail')},
+                        load_errors={'broken.test.js': "Cannot find module './missing'"}, timeouts=[], crashes={})
+    reported = scope.developer_units(tmp_path, config, Adapter())
+    # A failing developer test stays; the file that did not load is counted by parsing.
+    assert [r['id'] for r in reported] == ['ok.test.js::runs', 'broken.test.js::suite > one']
+    assert read_json(tmp_path/'results/dev-at-t.json')['counted_by_parse'] == {'broken.test.js': 1}
+
+
+@pytest.mark.javascript_integration
+@pytest.mark.parametrize('same_line', [False, True])
+@pytest.mark.parametrize('loop_first', [True, False])
+def test_a_loop_and_a_literal_with_one_title_keep_their_own_verdicts(tmp_path, loop_first, same_line):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.common import declared_at
+    from test_survival.js.stages.population import units
+    loop = "for (const n of [1, 2]) { it(`case ${n}`, () => { require('../src/m.js').f(); throw new Error('loop'); }); }"
+    literal = "it('case 1', () => {});"
+    parts = [loop, literal] if loop_first else [literal, loop]
+    text = "describe('A', () => {\n" + ('  ' + ' '.join(parts) + '\n' if same_line else ''.join(f'  {p}\n' for p in parts)) + "});\n"
+    # A folder name with a space and parentheses: declaration positions are still read.
+    root = tmp_path/'space (probe)'
+    config = validate(javascript(project={'repo': str(root), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(root/'exp', config)
+    base = adapter.root(1)
+    (base/'src').mkdir(parents=True)
+    (base/'src/m.js').write_text('exports.f = function () {\n  return 1;\n};\n')
+    (base/'t').mkdir()
+    (base/'t/a.test.js').write_text(text)
+    run = adapter.run_tests(1, f'collide-{loop_first}-{same_line}', 'mocha', base, [base/'t/a.test.js'], ['src/m.js'], coverage=True)
+    # The harness numbers the duplicate title in run order; the declaration position tells them apart.
+    assert {i: u['state'] for i, u in run['units'].items()} == (
+        {'t/a.test.js::A > case 1': 'fail', 't/a.test.js::A > case 2': 'fail', 't/a.test.js::A > case 1 #2': 'pass'}
+        if loop_first else
+        {'t/a.test.js::A > case 1': 'pass', 't/a.test.js::A > case 1 #2': 'fail', 't/a.test.js::A > case 2': 'fail'})
+    assert all(u['line'] and u['column'] for u in run['units'].values())
+    rows = declared_at(units('t/a.test.js', text), {'t/a.test.js': base/'t/a.test.js'}, 'mocha')
+    methods = {m['id']: m for m in classify(rows, run)}
+    assert (methods['t/a.test.js::A > case ${n}']['state'], methods['t/a.test.js::A > case ${n}']['instances']) == ('fail', 2)
+    assert methods['t/a.test.js::A > case 1']['state'] == 'pass' and 'instances' not in methods['t/a.test.js::A > case 1']
+    # Lines follow the verdicts: only the loop's tests ran the production function.
+    assert methods['t/a.test.js::A > case ${n}']['lines'] and not methods['t/a.test.js::A > case 1']['lines']
+
+
+@pytest.mark.javascript_integration
+def test_a_declaration_that_moved_since_counting_keeps_its_verdict_and_lines(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.common import declared_at
+    from test_survival.js.stages.population import units
+    text = "describe('A', () => {\n  it('works', () => { require('../src/m.js').f(); });\n});\n"
+    counted = units('t/a.test.js', text)
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    (base/'src').mkdir(parents=True)
+    (base/'src/m.js').write_text('exports.f = function () {\n  return 1;\n};\n')
+    (base/'t').mkdir()
+    # The file changed after counting: the declaration is one line lower now.
+    (base/'t/a.test.js').write_text('// note\n' + text)
+    run = adapter.run_tests(1, 'moved', 'mocha', base, [base/'t/a.test.js'], ['src/m.js'], coverage=True)
+    assert counted[0]['line'] == 2 and run['units']['t/a.test.js::A > works']['line'] == 3
+    [method] = classify(declared_at(counted, {'t/a.test.js': base/'t/a.test.js'}, 'mocha'), run)
+    assert method['state'] == 'pass' and method['lines']

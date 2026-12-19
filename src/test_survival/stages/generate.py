@@ -7,10 +7,11 @@ from ..generators.testpilot_native import TestPilotNative
 from ..io import read_csv,read_json,write_json
 from ..pipeline import log
 from ..rules.stop import decision
-from .screen import screen_round
+from .population import count_round, freeze
 
 
-def run(exp,config,group=None,force=False):
+def run(exp,config,group=None,force=False,population=True):
+    """Generate each group's rounds, then fix the populations (a policy pool counts its own)."""
     from ..adapters.java_maven import JavaMavenAdapter
     JavaMavenAdapter(exp,config).setup_runner()
     ndev=len(read_csv(exp/'dev/dev-denominator.csv'))
@@ -41,8 +42,9 @@ def run(exp,config,group=None,force=False):
             result=generator.generate(round_no)
             label=f'round{round_no}'
             directory=exp/'generated'/g['name']/label
-            kept,funnel=screen_round(exp,config,g,directory,kept)
-            history.append(funnel['compiled'])
+            kept,funnel=count_round(exp,config,g,directory,kept)
+            # Rounds that produced no file with a countable test stop the group.
+            history.append(funnel['files_with_tests'])
             action=decision(g['rounds'],round_no,history,len(kept),ndev)
             entries.append(dict(round=round_no,directory=label,funnel=funnel,model_calls=len(result.calls)))
             if g['method'] == 'ouedraogo':
@@ -50,8 +52,15 @@ def run(exp,config,group=None,force=False):
             write_json(path,dict(config_hash=digest,rounds=entries,stopped=action if action!='next' else None))
             post = funnel.get('post_process')
             repair = f"; post-process {post['visited']}/{post['total']} visited, {post['skipped']} skipped" if post else ''
-            log(exp,f'generate: {g["name"]} {label}: {funnel["compiled"]} compiled files; {len(kept)} kept{repair}; {action}',config)
+            log(exp,f'generate: {g["name"]} {label}: {funnel["files_with_tests"]} files with tests; {len(kept)} tests counted{repair}; {action}',config)
             if action=='next':round_no+=1
             else:break
         summaries.append(g['name']+': '+action)
+    # Every round is counted again from its saved record, so a population
+    # setting change or an imported round needs no generation.
+    # A group-only run leaves the populations to the run that generates the last group.
+    if population and all((read_json(exp/'generated'/g['name']/'rounds.json') or {}).get('stopped') for g in config['generators']):
+        summaries.append(freeze(exp,config))
+    elif population:
+        summaries.append('populations fixed once every group is generated')
     return '; '.join(summaries)

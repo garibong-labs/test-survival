@@ -266,6 +266,12 @@ def test_survival_waits_for_every_index_consumer_before_release(tmp_path,monkeyp
         if message=='survive: 1 fast recorded':fast_validated.set()
     monkeypatch.setattr(survive,'log',log)
     def worker(self,job):
+        if job['index']==0:
+            # The anchor t (index 0) is measured first; it holds no checkout of index 1.
+            result=dict(index=0,sha='anchor',group=job['group'],status='evaluated',files=[],
+                        methods=[dict(method,state='pass',flaky=False)])
+            write_json(tmp_path/job['output'],result)
+            return result
         barrier.wait(timeout=5)
         if job['group']=='slow':
             assert fast_validated.wait(timeout=5)

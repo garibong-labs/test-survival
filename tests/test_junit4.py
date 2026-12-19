@@ -752,8 +752,9 @@ public class Production {
             assert result['methods'][0]['state']=='pass'
             rows=read_csv(tmp_path/f'results/dev-method-coverage-t/fixture.Shared#{name}-lines.csv')
             expected[name]={(r['file'],int(r['line'])) for r in rows if r['covered']=='yes'}
-    baseline=[dict(t,stable='yes') for t in members]
-    baseline += [dict({'class':'fixture.Shared'},method='overloaded',kind='parameterized',stable='no') for _ in range(2)]
+    baseline=[dict(t,run1='pass') for t in members]
+    # Audited overloads stay in the baseline as rows the build did not run under one identity.
+    baseline += [dict({'class':'fixture.Shared'},method='overloaded',kind='parameterized',run1='absent') for _ in range(2)]
     adapter.setup_runner=lambda:None  # Fixture JUnit/JaCoCo libraries are already provisioned.
     measured=candidate_coverage(tmp_path,config,adapter,baseline)
     assert len(measured['runs'])==1
@@ -768,7 +769,7 @@ def test_survive_isolates_frozen_tree_across_commits(tmp_path, java_environment,
     from test_survival.config import canonical_hash
     from test_survival.io import read_json, write_csv
     from test_survival.policy.artifacts import resource_tree_hash
-    from test_survival.stages import control, survive
+    from test_survival.stages import survive
 
     image, libs = java_environment
     config = validate(dict(name='writes', project={'repo':str(tmp_path)}, anchor='anchor',
@@ -808,7 +809,6 @@ def test_survive_isolates_frozen_tree_across_commits(tmp_path, java_environment,
     (tmp_path/'work/classpath.txt').write_text('')
     monkeypatch.setattr(JavaMavenAdapter, 'setup_runner', lambda self: None)
     monkeypatch.setattr(JavaMavenAdapter, 'build', lambda self, i, sha: read_json(tmp_path/f'results/builds/{i}.json'))
-    control.run(tmp_path, config)
     survive.run(tmp_path, config)
     for index in (0, 1, 2):
         measured, = read_json(tmp_path/f'results/baseline-batches/{index}.json')['methods']

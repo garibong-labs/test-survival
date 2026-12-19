@@ -3,12 +3,14 @@ from test_survival.rules.dev_denominator import coverage_scoped,validate_derived
 from test_survival.rules.commits import skip_reason
 
 
-def test_coverage_scoped_requires_passing_alone_and_scope_line():
-    methods=[dict(**{'class':'C'},method=str(i),kind='plain',stable='yes') for i in range(3)]
+def test_coverage_scoped_requires_a_scope_line_passing_or_not():
+    methods=[dict(**{'class':'C'},method=str(i),kind='plain',run1='pass') for i in range(3)]
     coverage=[dict(**{'class':'C'},method=str(i),scope_lines_covered=n,status=s) for i,n,s in [(0,3,'pass'),(1,0,'pass'),(2,4,'fail')]]
     kept,excluded=coverage_scoped(methods,coverage)
-    assert [r['method'] for r in kept]==['0']
-    assert [r['reason'] for r in excluded]==['no-scope-line-covered','failed-alone']
+    # Method 2 fails alone at t but reached scope lines: survive counts it as
+    # broken at index 0.
+    assert [r['method'] for r in kept]==['0','2']
+    assert [r['reason'] for r in excluded]==['no-scope-line-covered']
     validate_derived_subsets([{'name':'scope','derive_from':'dev'}],{'dev':methods,'scope':kept})
     with pytest.raises(ValueError,match='subset'):
         validate_derived_subsets([{'name':'dev','derive_from':'scope'}],{'dev':methods,'scope':kept})

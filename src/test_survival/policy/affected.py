@@ -269,7 +269,7 @@ def survive(b, plan, pools, step):
         selection_at[p].record(index,g,useful)
         if any(not usable_lines(r) for r in useful): missing[p][index,g] = 'missing usable per-test coverage'
     for commit in b.curves:
-        index = int(commit['index']); evaluable = index > 0 and b.evaluable(index)
+        index = int(commit['index']); evaluable = b.evaluable(index)
         consumers = [(p,g,s) for p,gs in current.items() for g,s in gs.items() if s['segment'] > 1]
         measured = decisions.measure(index,consumers) if evaluable else {}
         regenerated = []; boundary_rows = []

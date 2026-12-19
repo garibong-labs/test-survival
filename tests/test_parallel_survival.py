@@ -86,7 +86,7 @@ def test_four_baseline_workers_preserve_aggregate_and_coverage_bytes(tmp_path,mo
     exp=tmp_path/'parallel'; before={p:p.read_bytes() for p in (exp/'results/raw').glob('*.json')}
     config['runner']['workers']['survive']=1
     survive.run(exp,config)
-    assert len(jobs['parallel'])==6 and before=={p:p.read_bytes() for p in before}
+    assert len(jobs['parallel'])==7 and before=={p:p.read_bytes() for p in before}
     # Only the missing record is measured; a later cached record is kept.
     exp=tmp_path/'sequential'; prior=(exp/'results/raw/2-dev.json').read_bytes()
     (exp/'results/raw/1-dev.json').unlink(); config['runner']['workers']['survive']=4

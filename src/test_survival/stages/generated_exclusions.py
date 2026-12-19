@@ -1,4 +1,4 @@
-"""Filter already screened, deduplicated candidates and disclose the decisions."""
+"""Filter counted, deduplicated generated tests and disclose the decisions."""
 import json
 
 from ..io import atomic_text, read_csv, read_json, write_csv, write_json
@@ -6,7 +6,7 @@ from ..importer import rounds
 from ..rules.generated_exclusions import matches
 
 
-FIELDS = ['group', 'file', 'class', 'method', 'selector', 'screening_state', 'prior_admission', 'reason']
+FIELDS = ['group', 'file', 'class', 'method', 'selector', 'counted_by', 'prior_admission', 'reason']
 
 
 def identity(test):
@@ -16,16 +16,17 @@ def identity(test):
 def apply_exclusions(exp, config, group, kept):
     """Never promote a duplicate when an earlier accepted body is excluded."""
     name = group['name']
-    selectors = config['screen'].get('exclude', {}).get(name, [])
+    selectors = config['population'].get('exclude', {}).get(name, [])
     removed = [t for t in kept if any(matches(s, t, name, group['method']) for s in selectors)]
     denied = {identity(t) for t in removed}
     retained = [t for t in kept if identity(t) not in denied]
     audit = []; matched = set(); recorded = set()
     directories = rounds(exp/'generated'/name, group['rounds']['max'])
     for directory in directories:
-        for path in sorted((directory/'validation').glob('*.json')) if selectors else []:
-            record = read_json(path)
-            tests = record.get('methods') or [dict(file=record['file'], state='unparsed')]
+        counted = read_json(directory/'population.json', {}) if selectors else {}
+        for record in counted.get('files', []):
+            tests = [dict(file=record['file'], **{'class': m['cls']}, method=m['method'], counted_by=record['counted_by'])
+                     for m in record['methods']] or [dict(file=record['file'], counted_by=record['counted_by'])]
             for test in tests:
                 selected = [s for s in selectors if matches(s, test, name, group['method'])]
                 if not selected:
@@ -33,7 +34,7 @@ def apply_exclusions(exp, config, group, kept):
                 matched.update(selected); recorded.add(identity(test))
                 audit.append(dict(group=name, file=test['file'], **{'class':test.get('class', '')},
                                   method=test.get('method', ''), selector=';'.join(selected),
-                                  screening_state=test.get('state', ''),
+                                  counted_by=test['counted_by'],
                                   prior_admission='yes' if identity(test) in denied else 'no',
                                   reason='excluded-by-configuration'))
     for test in removed:
@@ -41,10 +42,10 @@ def apply_exclusions(exp, config, group, kept):
             selected = [s for s in selectors if matches(s, test, name, group['method'])]
             matched.update(selected)
             audit.append(dict(group=name, **{k:test[k] for k in ('file', 'class', 'method')},
-                              selector=';'.join(selected), screening_state=test.get('state', 'pass'),
+                              selector=';'.join(selected), counted_by=test.get('counted_by', ''),
                               prior_admission='yes', reason='excluded-by-configuration'))
     summary_path = exp/'results/generated-exclusions.json'
-    if 'exclude' in config['screen'] or summary_path.exists():
+    if 'exclude' in config['population'] or summary_path.exists():
         csv = exp/'results/generated-exclusions.csv'
         previous = read_csv(csv) if csv.exists() else []
         write_csv(csv, [r for r in previous if r['group'] != name] + audit, FIELDS)
@@ -52,7 +53,7 @@ def apply_exclusions(exp, config, group, kept):
         summary[name] = dict(before=len(kept), excluded=len(removed), after=len(retained),
                              selectors=selectors, unmatched=[s for s in selectors if s not in matched])
         write_json(summary_path, summary)
-    # Round funnels retain the original stability/dedup counts and add an
+    # Round funnels retain the original counts and add an
     # exclusion overlay. Generation stopping evidence is left untouched.
     through = set()
     for directory in directories:
@@ -61,7 +62,7 @@ def apply_exclusions(exp, config, group, kept):
             continue
         through.add(directory.name)
         current = [t for t in removed if t['round'] == directory.name]
-        if 'exclude' in config['screen'] or 'configured_excluded' in funnel:
+        if 'exclude' in config['population'] or 'configured_excluded' in funnel:
             cumulative = sum(t['round'] in through for t in removed)
             funnel.update(configured_excluded=len(current), configured_excluded_total=cumulative,
                           final_kept=funnel['total_kept']-cumulative)
@@ -74,6 +75,6 @@ def apply_exclusions(exp, config, group, kept):
 
 
 def exclusion_notes(summary):
-    return [f'{group}: screen.exclude removed {row["excluded"]} of {row["before"]} '
+    return [f'{group}: population.exclude removed {row["excluded"]} of {row["before"]} '
             f'deduplicated generated methods; {row["after"]} remain before denominator matching. '
             'See results/generated-exclusions.csv.' for group, row in summary.items() if row['selectors']]

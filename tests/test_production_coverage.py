@@ -12,7 +12,7 @@ from test_survival.policy.affected import logical_path
 from test_survival.policy.baseline import Baseline
 from test_survival.policy.segments import key, segment
 from test_survival.report import consistency
-from test_survival.stages import batch, control, cover, survive
+from test_survival.stages import batch, cover, survive
 
 
 A = 'src/main/java/p/Anchor.java'
@@ -28,7 +28,7 @@ def test_universe_stage_boundaries_and_default_serialization(coverage):
     assert as_written(scope) == as_written(old)
     assert dict(scope['coverage']) == dict(old['coverage'])
     assert [stage_hash(scope,s) for s in STAGES] == [stage_hash(old,s) for s in STAGES]
-    assert [s for s in STAGES if stage_hash(wide,s) != stage_hash(old,s)] == list(STAGES[4:])
+    assert [s for s in STAGES if stage_hash(wide,s) != stage_hash(old,s)] == list(STAGES[3:])
     with pytest.raises(ConfigError, match='coverage.universe'):
         validate({**raw, 'coverage':{'universe':'other'}})
 
@@ -74,7 +74,7 @@ def test_baseline_partitions_endpoints_and_carried_projection(tmp_path, monkeypa
     config = fixture(tmp_path)
     jobs = []
     setup_worker(monkeypatch,jobs)
-    control.run(tmp_path,config)
+    survive.run(tmp_path,config)
     assert not (tmp_path/'results/coverage-total.csv').exists()
     config['coverage']['universe'] = 'production'
     config['survival']['selection'] = 'affected'
@@ -100,7 +100,6 @@ def test_baseline_partitions_endpoints_and_carried_projection(tmp_path, monkeypa
         return dict(index=index, sha=job['sha'], status='evaluated', coverage_version=3, universe=universe, files=[],
                     methods=[dict(t,state='pass',lines=[[A,1]]) for t in job['methods']])
     monkeypatch.setattr(JavaMavenAdapter, 'worker', worker)
-    control.run(tmp_path,config)
     survive.run(tmp_path,config)
     cover.run(tmp_path,config)
     assert jobs[-4:] == [(0,3),(2,0),(4,0),(6,0)]
@@ -191,28 +190,29 @@ def test_scope_and_production_batch_caches_cannot_cross(tmp_path, monkeypatch):
     config = fixture(tmp_path)
     jobs = []
     setup_worker(monkeypatch,jobs)
-    control.run(tmp_path,config)
+    survive.run(tmp_path,config)
+    measured = len(jobs)
     scope_record = read_json(tmp_path/'results/baseline-batches/0.json')
     config['coverage']['universe'] = 'production'
-    assert not batch.stage_complete(tmp_path,config,'control')
-    control.run(tmp_path,config)
-    assert len(jobs) == 2
-    assert batch.stage_complete(tmp_path,config,'control')
+    assert not batch.stage_complete(tmp_path,config,'survive')
+    survive.run(tmp_path,config)
+    assert len(jobs) == 2*measured
+    assert batch.stage_complete(tmp_path,config,'survive')
     assert scope_record['input_sha256'] != read_json(tmp_path/'results/baseline-batches/0.json')['input_sha256']
     config['coverage'].pop('universe')
-    assert not batch.stage_complete(tmp_path,config,'control')
-    control.run(tmp_path,config)
+    assert not batch.stage_complete(tmp_path,config,'survive')
+    survive.run(tmp_path,config)
     assert read_json(tmp_path/'results/baseline-batches/0.json') == scope_record
 
 
-def test_switch_before_control_reuses_completed_stages(tmp_path):
+def test_switch_before_survive_reuses_completed_stages(tmp_path):
     from test_survival.pipeline import run
     config = validate(dict(name='switch', anchor='t', project={'repo':'.'}, survival={'execution':'batch'}))
     handlers = {s:lambda *args:'fixture' for s in STAGES}
-    assert run(tmp_path, config, until='screen', handlers=handlers, no_panel=True) == list(STAGES[:4])
-    states = {s:(tmp_path/f'state/{s}.json').read_bytes() for s in STAGES[:4]}
+    assert run(tmp_path, config, until='generate', handlers=handlers, no_panel=True) == list(STAGES[:3])
+    states = {s:(tmp_path/f'state/{s}.json').read_bytes() for s in STAGES[:3]}
     config['coverage']['universe'] = 'production'
-    assert run(tmp_path, config, until='control', handlers=handlers, no_panel=True) == ['control']
+    assert run(tmp_path, config, until='survive', handlers=handlers, no_panel=True) == ['survive']
     assert all((tmp_path/f'state/{s}.json').read_bytes() == data for s,data in states.items())
 
 

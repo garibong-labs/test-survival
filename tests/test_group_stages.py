@@ -36,14 +36,14 @@ def test_skipping_and_derived_survival_with_coverage_predecessor_alias(tmp_path,
     monkeypatch.setattr(survive,'JavaMavenAdapter',Adapter)
     monkeypatch.setattr(cover,'JavaMavenAdapter',Adapter)
     survive.run(tmp_path,config)
-    assert sorted(calls)==[(1,'dev'),(1,'o'),(3,'dev'),(3,'o')]
+    assert sorted(calls)==[(0,'dev'),(0,'o'),(1,'dev'),(1,'o'),(3,'dev'),(3,'o')]
     curves=read_csv(tmp_path/'results/survival.csv')
     assert curves[2]['evaluated']=='no' and curves[2]['dev_alive']=='2'
     assert curves[3]['dev_alive']=='1' and curves[3]['dev-scope_alive']=='0'
     assert read_json(tmp_path/'results/raw-derived/1-dev-scope.json')['derived_from']=='dev'
     assert read_json(tmp_path/'results/raw/2-dev.json')=={'index':2,'sha':'2','group':'dev','phase':'A','status':'skipped-untouched'}
     check=read_json(tmp_path/'results/survival-consistency.json')
-    assert check['measured_raw_records']==6 and check['derived_raw_records']==3 and check['raw_count_matches']
+    assert check['measured_raw_records']==8 and check['derived_raw_records']==4 and check['raw_count_matches']
     cover.run(tmp_path,config)
     assert {i for i,g in coverage_calls}=={0,1,3}
     assert len(coverage_calls)==9

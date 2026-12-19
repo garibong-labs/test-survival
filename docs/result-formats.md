@@ -8,7 +8,7 @@ Each attempt keeps a separate `results/runner-dependency-<group>.<jar-stem>-<att
 
 A cached jar with the wrong checksum is removed and fetched again. The attempt records its rejected checksum. Downloaded jars must still match the pinned checksum before they are copied into the experiment.
 
-CSV uses UTF-8, a header row, and LF line endings. JSON uses UTF-8 and two-space indentation. Paths in method records are experiment-relative. Default stable runs are three; configuring a different count changes the `runN` columns accordingly.
+CSV uses UTF-8, a header row, and LF line endings. JSON uses UTF-8 and two-space indentation. Paths in method records are experiment-relative. Default baseline runs (`dev.stable_runs`) are one; configuring a different count changes the `runN` columns accordingly.
 
 ## Experiment files
 
@@ -18,11 +18,11 @@ Headers below follow the archived experiment and are checked by `tests/test_form
 
 `results/anchor.json`: keys `tag`, `sha`, `origin_master` (the resolved range end sha), `n` (commit count), `started`, `date` (committer date of `t`), `deviations` (list of strings), `key_check` (`KEY_OK (value never logged)` or `KEY_MISSING`), plus `ktester_base` (the KTester tool commit) when a ktester group exists.
 
-`dev.unmapped` defaults to `error`, which stops preparation when an executed baseline case cannot map to exactly one source method. With `exclude`, preparation continues and excludes those cases (including unmapped skipped cases) from every Dev denominator. Mapped cases retain their existing stability rules. `dev/dev-unmapped-excluded.csv` contains one row per distinct `(class, name)`, with `runs_seen` counting distinct baseline runs and `reason` equal to `no-source-method` or `ambiguous-source-method`. `results/baseline-unmapped.json` retains per-run observations. `results/anchor.json` and generation funnels record the distinct-case count as `dev_unmapped_excluded`; anchor deviations, funnel notes, and report notes disclose the exclusion. `results/final-summary.json` also includes the count and notes.
+`dev.unmapped` defaults to `error`, which stops preparation when an executed baseline case cannot map to exactly one source method. With `exclude`, preparation continues and excludes those cases (including unmapped skipped cases) from every Dev denominator. Mapped cases enter as usual. `dev/dev-unmapped-excluded.csv` contains one row per distinct `(class, name)`, with `runs_seen` counting distinct baseline runs and `reason` equal to `no-source-method` or `ambiguous-source-method`. `results/baseline-unmapped.json` retains per-run observations. `results/anchor.json` and generation funnels record the distinct-case count as `dev_unmapped_excluded`; anchor deviations, funnel notes, and report notes disclose the exclusion. `results/final-summary.json` also includes the count and notes.
 
 `results/builds/<index>.json`: `index`, `sha`, `build` (`ok`|`fail`), `attempts` (list of `{command, cwd, exit_code, timeout, seconds, log}`). Attempt order: offline Maven first (`mvn -q -o -DskipTests compile`), then online if offline fails.
 
-`dev/dev-methods-all.csv`: `class,method,kind,stable,run1,run2,run3`, with `file` for inventoried concrete source paths in new records. `kind` is `plain`, `parameterized`, `test-factory`, or `test-template`. `stable` is `yes` when every run passed.
+`dev/dev-methods-all.csv`: `class,method,kind,stable,run1`, with one `runN` column per baseline run and `file` for inventoried concrete source paths in new records. `kind` is `plain`, `parameterized`, `test-factory`, or `test-template`. `stable` is `yes` when every run passed; it is kept for reference and no longer decides the denominator. A method enters the Dev denominators when some run executed it (a state other than `absent` or `skipped`), passing or not.
 
 Both `dev-baseline` and `dev-results` imports include `dev/dev-unmapped-excluded.csv` in `state/import.json` file checksums when the source has it, remove stale destination audits when absent, and immediately refresh the anchor count and deviation note. Imported audit bytes are verified before baseline reuse. `dev-results` compatibility records store the resolved policy as `measurement_settings.unmapped`; an omitted field in an older manifest means `error`.
 
@@ -45,9 +45,9 @@ compatibility records and layouts remain unchanged.
 
 `results/llm-<group>-denominator.csv`: `file,class,method,kind,body_hash,round,technique`. `file` is relative to the experiment folder. `technique` is the prompt type for Ouédraogo groups (`ZSL`, `FSL`, `CoT`, `ToT`, `GToT`) and `KTester` for the KTester group.
 
-`results/frozen-denominators.json`: object keyed by group; each value a list of `{class, method, kind, file, id}` with `id` = `<file>|<class>|<method>`. `results/denominators.json`: object keyed by group with integer counts used after control (screen counts until control runs).
+`results/frozen-denominators.json`: object keyed by group; each value a list of `{class, method, kind, file, id}` with `id` = `<file>|<class>|<method>`. `results/denominators.json`: object keyed by group with integer counts of the frozen population.
 
-`results/raw/<index>-<group>.json`: `index`, `sha`, `group`, `phase` (`A`), `status`, `input_sha256`, `runner_sha256` (object of file name to sha of the runner components used), `files` (list of `{file, compile: {command, cwd, exit_code, timeout, seconds, log}, runs: [same shape], methods: [...]}`), `methods` (flat list of `{class, method, kind, file, id, state, message, flaky, initial_state, selector, baseline_states}`), `requested_ids`, `whole_frozen_suite_compile` (Dev only; `{command, cwd, exit_code, timeout, seconds, log, source_count, diagnostics}`), `seconds`. A skipped commit's record is `{index, sha, group, phase: "A", status: "skipped-untouched"}` only.
+`results/raw/<index>-<group>.json` (index 0 is the anchor `t`; experiments measured with the removed `control` stage keep it in `results/control/0-<group>.json`, which policy baselines still read): `index`, `sha`, `group`, `phase` (`A`), `status`, `input_sha256`, `runner_sha256` (object of file name to sha of the runner components used), `files` (list of `{file, compile: {command, cwd, exit_code, timeout, seconds, log}, runs: [same shape], methods: [...]}`), `methods` (flat list of `{class, method, kind, file, id, state, message, flaky, initial_state, selector, baseline_states}`), `requested_ids`, `whole_frozen_suite_compile` (Dev only; `{command, cwd, exit_code, timeout, seconds, log, source_count, diagnostics}`), `seconds`. A skipped commit's record is `{index, sha, group, phase: "A", status: "skipped-untouched"}` only.
 
 Every survival job requests the full frozen denominator at every evaluated
 index, whatever earlier indices reported: a method that did not pass is run
@@ -105,7 +105,7 @@ and report formats, with these explicit differences:
   `coverage_status` is `missing` only when some group's own JVM also failed;
   its methods then come from the fallback and carry no `lines`.
   `<index>-measurement.json` retains the worker's latest measurement evidence.
-- Group raw/control records add `execution: batch`, `batch_input_sha256`,
+- Group raw records add `execution: batch`, `batch_input_sha256`,
   `measurement_source`, `coverage_version`, `coverage_status`, `coverage_reason`,
   and ignored retry settings. Methods retain baseline IDs and add source,
   resource and execution hashes plus `lines: [[file, line], ...]`. Missing
@@ -114,7 +114,7 @@ and report formats, with these explicit differences:
   not run and holds no executed line, with or without `lines` (the JVM-failure
   fallback records none), so it needs no coverage retry. Every frozen method is
   requested at every evaluated index. `coverage_status` in a batch record and
-  in these raw/control records is the status computed when the batch was
+  in these raw records is the status computed when the batch was
   measured; it is not rewritten when a later version reads the same rows as
   complete. The tool decides from the method rows, and the current status of an
   index is the one in `results/raw-coverage/<index>-<group>.json`.
@@ -150,9 +150,9 @@ and report formats, with these explicit differences:
   are empty/unavailable; `scope_*` values are populated where measured. Exposure
   counts and table 4 use pre-images in the configured universe. Skipped predecessors use the existing
   `coverage-index-aliases.json`; build failures remain unavailable.
-- Coverage aggregation and reports never execute Java tests. Index zero's hits
-  come from batch control; other indices' hits come from survival.
-- Batch control and survival publish `results/policy/excluded-sources.json`,
+- Coverage aggregation and reports never execute Java tests. Every index's
+  hits, index zero's included, come from survival.
+- Batch survival publishes `results/policy/excluded-sources.json`,
   the per-tree counts of kept, rejected and scratch sources. Status, progress
   and completed-stage audits calculate exclusions without publishing evidence,
   even when the summary is absent. Audits wait for the resolved scope, anchor,
@@ -293,11 +293,11 @@ The method's stored context always belongs to its last actual execution.
 
 Raw group projections add `selection_counts: {executed, carried}`. Baseline
 `final-summary.json` adds `selection`, post-anchor `selection_totals` per group,
-and separate `selection_control` counts. A selected compile-fail/absent method
+and separate `selection_anchor` counts for index 0. A selected compile-fail/absent method
 counts as executed for scheduling; compile/run evidence still shows whether
 its body actually ran. Repairs do not increase the logical method/index count.
 Imported pre-selection batch observations without `selection_action` use the
-same rule for summary totals, control counts, and local derived-group counts:
+same rule for summary totals, anchor counts, and local derived-group counts:
 actual pass/failure observations count as executed, explicit actions are
 preserved, and not-selected markers are excluded. Summary totals include
 only evaluable indices. Counting does not add tags to imported rows or rewrite
@@ -477,11 +477,13 @@ state, stage hashes, or execution provenance.
 
 `generated/<group>/rounds.json`: `source: imported` and `source_path` for imported data, or `config_hash` for new generation; `rounds` contains `round`, `directory`, `funnel`, and optional `model_calls`/`source`; `stopped` records the stop reason. Imported directories each get an independent ordinal `round`; `archived_round` and `archived_retry` retain the original numbering, with legacy `roundN-retry` mapping to archived retry 1.
 
-Funnel JSON records `group`, `round`, `files`, `compiled`, `methods`, `stable_runs`, `stable_passed`, `duplicates`, `kept_this_round`, `total_kept`, `developer_denominator`, `ratio_to_dev`, `per_prompt`. The stable count means methods passing every configured screening run. Readers accept old `stable_3_of_3` counts; new funnels explicitly state the run count. Developer pool funnels use the same two fields alongside `discovered`, `selected`, and `kept`. Reading old funnels does not rewrite their source files. Compile-failure records contain `file`, `category`, and `diagnostic`.
+Funnel JSON records `group`, `round`, `files`, `parsed_files`, `pattern_files`, `uncountable_files`, `files_with_tests`, `methods`, `duplicates`, `ambiguous_methods` and `ambiguous` (test methods of one class and file sharing a name with a different body, such as `works()` and `works(TestInfo)`: a run selects and reports both by that name, so they are audited and left out before deduplication, as ambiguous developer overloads are, and own no body that would make another test a duplicate), `kept_this_round`, `total_kept`, `developer_denominator`, `ratio_to_dev`, `uncountable` (the files where neither the parser nor the pattern found a test) and `per_prompt` (`files`, `files_with_tests`, `methods`, `duplicates`, `ambiguous`, `kept` per prompt technique). No count depends on compiling or running a test. Funnels written before the `screen` stage was removed hold `compiled`, `stable_runs` and `stable_passed` instead; readers accept them and do not rewrite them. Developer pool funnels record `discovered`, `selected`, `duplicates` and `kept`.
+
+`generated/<group>/round<N>/population.json`: `input_sha256` (the counting version, the test framework and the SHA-256 of every counted file) and `files`, one record per generated file with `file`, `counted_by` and `methods` (`cls`, `method`, `kind`, `body_hash`). `counted_by` is `parse` when the JDK parser read the file (with a whole-round parse, or the file alone when another file of the round failed to parse), `pattern` when the parser rejected the file and its `@Test`, `@ParameterizedTest`, `@RepeatedTest`, `@TestFactory` or `@TestTemplate` annotations were counted, and `none` when neither found a test. A pattern body hash is the SHA-256 of the brace-matched method body without whitespace, as the parser computes it. Unchanged files are not parsed again. For JavaScript groups the file holds `funnel` (`files`, `files_with_tests`, `tests`, `kept`, `uncountable`), the counted tests (`id`, `file`, `title`, `line` and `column` of the declaration, `round`, and `titles` and `patterns` when a title is a template with a substitution) and the counted files; a test is identified by its file and the titles of its enclosing suites, as the harness reports it, a string or template literal title is decoded (escapes such as `\'` included) without evaluating code, and a substitution in a template keeps its source text in the id and matches any text in that title's entry of `patterns` (null for a literal title), matched title by title against the title path the harness reports (see [JavaScript projects](javascript.md)). `results/frozen-denominators.json` keeps `line`, `column`, `titles` and `patterns` with the unit. Harness unit records carry `titles`, the title path, and `line` and `column`, where in the test file the test was declared (1-based, columns in UTF-16 code units as V8 reports them; null when no stack frame was in that file). A survive record of such a unit judged by matching tests adds `instances`, the number of tests it matched. A round counted for the first time after it was generated is counted from the files its `generation.json` lists, not from everything in its `sources/` folder.
 
 ### KTester post-process
 
-Each author round records `post_process` in `generated/<group>/round<N>/run.json` and `funnel.json`. After screening, the same object appears in the round's funnel in `rounds.json`.
+Each author round records `post_process` in `generated/<group>/round<N>/run.json` and `funnel.json`. After counting, the same object appears in the round's funnel in `rounds.json`.
 
 | Field | Meaning |
 |---|---|
@@ -491,11 +493,11 @@ Each author round records `post_process` in `generated/<group>/round<N>/run.json
 | `skipped` | Number of visited classes whose check raised an exception. A class can finish its allowed repair attempts with failing tests and still complete its check. |
 | `error` | Project-level failure or incomplete-loop diagnostic, otherwise the first class exception, otherwise `null`. |
 
-A completed loop can have skips. The patched KTester runtime records the class name and traceback in `generation.log`, and the adapter records the class and exception type in `progress/<id>.json`. An incomplete loop fails generation before screening. Its archive contains the model-call ledger, a failed round record, and a funnel with the post-process counts.
+A completed loop can have skips. The patched KTester runtime records the class name and traceback in `generation.log`, and the adapter records the class and exception type in `progress/<id>.json`. An incomplete loop fails generation before its tests are counted. Its archive contains the model-call ledger, a failed round record, and a funnel with the post-process counts.
 
 When generation encounters an older completed KTester round without full visit evidence, it retains that round's files under `work/generation-history/` and generates fresh output under the configured round rules. The check also applies to regenerated policy pools. Importing generated KTester output requires a verified round record for each active round.
 
-KTester uses the runner’s pinned Mockito core, Jupiter extension, Byte Buddy, Byte Buddy agent and Objenesis for every generation round. It moves project copies of these jars, including `mockito-inline`, `mockito-all` and `byte-buddy-dep`, outside the author launcher’s `libs/*` wildcard in its disposable project copy. Screen, control and survive already put runner jars first at every commit. A project that adds or changes its Mockito dependency later in the measured range therefore continues to run generated tests with the same Mockito version.
+KTester uses the runner’s pinned Mockito core, Jupiter extension, Byte Buddy, Byte Buddy agent and Objenesis for every generation round. It moves project copies of these jars, including `mockito-inline`, `mockito-all` and `byte-buddy-dep`, outside the author launcher’s `libs/*` wildcard in its disposable project copy. Survive already puts runner jars first at every commit. A project that adds or changes its Mockito dependency later in the measured range therefore continues to run generated tests with the same Mockito version.
 
 Each round’s `test-classpath.json` records the project, JUnit Platform version, filenames added to the classpath, and a `replaced` entry for every displaced jar. For example, `{"project_jar":"byte-buddy-1.12.21.jar","runner_jar":"byte-buddy-1.17.7.jar"}` records both versions. Where needed, KTester resolves a matching standalone JUnit Platform console into `work/libs`, trying Maven offline first. A project without a JUnit Platform release uses the pinned console. Conflicting project JUnit releases stop setup before model calls.
 
@@ -503,7 +505,7 @@ Before each new round, KTester compiles and runs a small program that mocks a co
 
 For older rounds that supplemented Mockito and omitted Byte Buddy, the adapter checks `generation.log` for a Byte Buddy version failure at Mockito’s `PremainAttachAccess.getInstrumentation`. Confirmed failures are preserved in generation history when the group is regenerated. Other completed rounds retain their existing reuse rules.
 
-The earlier introduction of the post-process visit record changed the KTester group’s generate hash, aggregate generate hash, and screen, control, survive, cover, and report hashes for configurations with KTester. The Mockito classpath check uses saved round evidence and preserves all stage and group configuration hashes.
+The earlier introduction of the post-process visit record changed the KTester group’s generate hash, aggregate generate hash, and the survive, cover, and report hashes for configurations with KTester (the hashes of the removed `screen` and `control` stages changed too). The Mockito classpath check uses saved round evidence and preserves all stage and group configuration hashes.
 
 ## Dashboard mappings
 
@@ -534,8 +536,8 @@ Command records use `command`, `cwd`, `exit_code`, `timeout`, `seconds`, and `lo
 
 ### Compilation reuse and execution history
 
-Group workers (survival, coverage, control, and per-method coverage) reuse **successful**
-compilations in `work/compile-cache/v1/`. Screening and import repair retain their existing
+Group workers (survival, coverage, and per-method coverage) reuse **successful**
+compilations in `work/compile-cache/v1/`. TestPilot candidate validation and import repair retain their existing
 paths. The key includes the commit, working directory, ordered explicit sources,
 sourcepath tree, ordered classpath contents (including production classes), JDK compiler
 contents/version, relevant environment digest, heap option, and timeout. File timestamps
@@ -649,8 +651,8 @@ checkouts and scratch; the option propagates through background runs and pools
 and is excluded from scientific/configuration fingerprints. By default the
 coordinator cleans owned worker scratch after successful stage validation:
 `work/phase-*`, `work/dev-method-coverage-t`, `work/validation`,
-`work/import-repair`, `work/policy-survive`, and pool selection/screening scratch.
-Missing/unverified outputs never authorize cleanup. Cached screening failures
+`work/import-repair`, `work/policy-survive`, and pool selection scratch.
+Missing/unverified outputs never authorize cleanup. Cached validation failures
 retain their original diagnostics for later classification. Baseline failed
 file subtrees remain whole; shared failed policy batches remain whole because
 multiple methods can share their compilation and coverage evidence. Failed
@@ -754,8 +756,8 @@ private default mode.
 
 Known pre-footprint runner fingerprints remain reusable and count toward progress.
 The compatibility map pins the exact main component hashes and accounts for new
-provenance entries; all unrelated component hashes still must match. Screening
-reuse checks the corresponding historical key without rewriting generated
+provenance entries; all unrelated component hashes still must match. TestPilot candidate
+validation reuse checks the corresponding historical key without rewriting generated
 validation evidence. Unknown provenance changes still invalidate reuse.
 
 On Linux, a host user may be unable to delete root-owned Maven/worker scratch.
@@ -800,11 +802,8 @@ New `dev-results` imports retain `scope_selection` (scope settings, population,
 and selection record) in `state/import.json`. An unchanged scope configuration
 reuses that validated selection without remeasuring imported candidates.
 
-With `survival.control_failures: exclude`, `results/control-excluded.json` maps every
-frozen group to its non-passing control method IDs (empty lists included).
-`results/control-excluded.csv` has columns `group,class,method,file,state,message`;
-`message` is the first line only. Full failure observations stay in
-`results/control-at-t.json`, and `control-at-t.md` adds the excluded count and used
-denominator per execution group. Frozen screen rows are never rewritten by control.
-The same counts appear as `control_excluded` in `results/final-summary.json` and
-in the experiment README and consistency report.
+Experiments measured before the `control` stage was removed may hold
+`results/control-at-t.json`, `results/control-at-t.md` and, with the removed
+`survival.control_failures: exclude`, `results/control-excluded.json` and
+`results/control-excluded.csv`. The current tool neither writes nor reads them:
+failures at `t` are broken at `#0` in `results/survival.csv`.

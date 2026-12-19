@@ -16,7 +16,7 @@ from statistics import median
 import tempfile
 
 from ..config import group_names
-from ..denominators import frozen_after_control
+from ..denominators import frozen_population
 from ..io import read_csv, read_json, resolve_path, write_csv
 from ..rules.coverage import coordinates
 from ..rules.survival import NOT_RUN
@@ -69,7 +69,7 @@ def build(exp, config):
             resolve_path(results/name).unlink(missing_ok=True)
         return None
     groups=group_names(config);part=partition(config)
-    provenance=load_provenance(exp);frozen=frozen_after_control(exp, config)
+    provenance=load_provenance(exp);frozen=frozen_population(exp, config)
     scope={r['file'] for r in read_json(exp/'population/scope.json')['classes']}
     commits=[];pairs=0
     totals={g:{t['id']:[0,0,0.0] for t in frozen[g]} for g in groups}

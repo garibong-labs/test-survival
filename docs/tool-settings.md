@@ -147,11 +147,11 @@ Compose) is ignored.
 - Unset, empty or `default`: no option is added and rows keep the key they have
   always had. Any other value than `first` is rejected.
 - Changing the value of a started experiment measures it again from the anchor:
-  the rows of the other profile are neither resumed nor mixed in, and the control
-  stage runs again before survive. Generation, screening and builds are not
-  measured by these JVMs and are kept. `survival run --stage survive` (or
-  `cover`, `report`) refuses to build on control or survive rows of the other
-  profile: run `--stage control` first, or a full `survival run`. Rows of the
+  the rows of the other profile, including the anchor rows, are neither resumed
+  nor mixed in. Generation and builds are not measured by these JVMs
+  and are kept. `survival run --stage cover` (or `report`) refuses to build on
+  survive rows of the other profile: run `--stage survive` first, or a full
+  `survival run`. Rows of the
   selected profile whose coverage could not be collected are accepted, and
   cover reports them as unavailable.
 - A policy experiment must run under its baseline's profile. Another value is
@@ -162,7 +162,7 @@ Compose) is ignored.
   added.
 
 The collector, heap and all thread counts stay as they are. Pool `policy-cover`
-launches, fallback test launchers and screening do not take the profile.
+launches, fallback test launchers and TestPilot candidate validation do not take the profile.
 
 The `SURVIVAL_JVM_JACOCO` override never enters stage hashes, build fingerprints or the policy digest.
 It does not affect compilation, fallback test launchers or legacy baseline coverage. Batch baseline launches use this override and
@@ -209,15 +209,15 @@ An already-running baseline coordinator also keeps its loaded orchestration
 code; changed dispatch rules apply when survival starts in a new process.
 
 
-## Baseline execution and screening runs
+## Baseline execution and baseline runs
 
 `survival.execution` accepts `legacy` (default) or `batch`. Batch uses the policy
-worker for control and survival, and records per-test line coverage in the same pass.
+worker for survival (the anchor included), and records per-test line coverage in the same pass.
 The `cover` stage aggregates existing lines without Java test execution. Batch
 ignores `survival.flaky_rerun` and `survival.environment_errors` for measurement;
 these settings continue to apply to legacy measurement and their existing
 preparation/selection consumers. An omitted execution setting retains legacy
-fingerprints. Changing the mode invalidates control and later stages.
+fingerprints. Changing the mode invalidates survive and later stages.
 
 For batch execution, set `coverage.universe` to `scope` (default) or
 `production`. Scope measures executable lines in the source files selected at
@@ -233,18 +233,19 @@ coverage:
   universe: production
 ```
 
-Switching to production changes the control, survive, cover and report hashes.
-Completed prepare, scope, generate and screen stages can be reused. Omitting
+Switching to production changes the survive, cover and report hashes.
+Completed prepare, scope and generate stages can be reused. Omitting
 the setting or explicitly selecting `scope` preserves the historical hashes.
 Policy runs inherit the baseline's universe. To use production coverage for
 policy pools and regenerated groups, point the policy run at a baseline with
 a completed production coverage report.
 
-`screen.stable_runs` controls generated-test screening, including generator
-pools. `dev.stable_runs` controls developer stability, including developer pool
-screening after full-suite coverage selection. Neither pool count is fixed at
-three. Defaults remain three for old configurations. Changing a run count is a
-measurement-input change; completed pools are not silently rescreened.
+`dev.stable_runs` (default 1) is the number of developer baseline runs at `t`.
+A developer method enters when any run executed it, passing or not. Neither
+generated tests nor regeneration pools are run before survival: generator pools
+count their tests by parsing like the end of `generate`, and a developer pool
+keeps every selected method. Changing the run count is a measurement-input
+change. `screen.stable_runs` was removed with the `screen` stage.
 
 `policies.set[].developer` accepts `regenerate` or `keep`. Omission uses the global
 `policies.regenerate_developer` value. Set `policies.groups: [dev-scope]` (or your
@@ -362,8 +363,8 @@ least one Surefire XML report. Custom report destinations, disabled XML reports,
 or test phases that produce no reports are currently unsupported and stop with
 an explicit error. An empty saved report directory is not reusable evidence.
 Reports containing only skipped cases can establish an empty candidate set.
-Failed methods still count as executed candidates,
-and the existing stability screen determines denominator eligibility. Parameterized
+Failed methods count as executed candidates
+and enter the denominator, passing or not. Parameterized
 and repeated invocations collapse to their source method. Skipped-only methods
 and unmappable report entries do not enter the candidate set.
 Source inventory expands inherited tests through concrete subclasses, including
@@ -380,13 +381,13 @@ superclasses and ambiguous overloaded methods remain audited exclusions.
 Exclusion reasons use skipped reports and literal module configuration/source
 annotations when available. Maven does not explain every omitted test; uncertain
 causes are recorded as `not-reported-by-build`, not guessed. The discovery phase
-provides the first stability observation; additional configured stability runs
+provides the first baseline observation; additional configured baseline runs
 retain the existing Maven baseline behavior. Regeneration runs discovery at its
 own commit before selecting pool candidates.
 Build-discovered pool coverage selects candidate methods explicitly, so an excluded
 slow or tagged method in the same class is not executed during pool measurement.
 
-Ranked selection checks the union of stable, passing developer methods that cover
+Ranked selection checks the union of developer methods the build ran at `t` that cover
 a selected source file (`coverage-scoped`) or match the existing class-name rule
 (`scope-targeted`). When several scoped groups are configured, every such group
 must fit the bound. Project-wide groups do not constrain Dev(scope).
@@ -396,10 +397,10 @@ result import preserves the already validated scope and skipped-class record whe
 scope settings are unchanged; it does not rerank after removing imported groups
 from the measurement set.
 
-For source discovery, coverage measurement retains the existing stable-only
-population; audited ambiguous overloads and other unstable source rows are not
-executed. Build discovery measures its full candidate set, then applies stability
-and passing-state requirements to the denominator.
+For source discovery, coverage measurement runs the methods the build ran at
+`t`, passing or not; audited ambiguous overloads and other source rows that no
+baseline run executed are not executed. Build discovery measures its full
+candidate set.
 
 The coverage worker selects only candidate methods, with at most 256 methods per
 snapshot group and eight groups per JVM chunk. It compiles the frozen suite once

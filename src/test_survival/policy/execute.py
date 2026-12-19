@@ -351,7 +351,7 @@ def survive(b, plan, pools, step):
         # baseline raw records and never reads them.
         return {key(t) for p in policies for s in current[p].values() if s['segment'] > 1 for t in s['tests']}
     for commit in b.curves:
-        index = int(commit['index']); evaluable = index > 0 and b.evaluable(index)
+        index = int(commit['index']); evaluable = b.evaluable(index)
         if index > prefetched_until:
             end = next((i for i in boundaries if i >= index),int(b.curves[-1]['index']))
             window_digests = {execution_id(t) for gs in current.values() for s in gs.values() if s['segment'] > 1 for t in s['tests']}
@@ -477,12 +477,17 @@ def screening_exclusion_details(exp, pools, frozen=None, baseline=None, methods=
         kept = {(exp/t['file']).resolve() for t in tests}
         rejected = set()
         from ..importer import rounds
-        paths = (path for directory in rounds(records_root/'generated'/group, (round_limits or {}).get(group))
-                 for path in (directory/'validation').glob('*.json'))
-        for path in paths:
-            record = read_json(path)
-            candidate = record.get('file')
-            # Every screening record is a generated test candidate. One without a
+        def candidates():
+            for directory in rounds(records_root/'generated'/group, (round_limits or {}).get(group)):
+                counted = read_json(directory/'population.json')
+                if counted is not None:
+                    yield from (r['file'] for r in counted['files'])
+                else:
+                    # A round counted before the population record existed
+                    # lists its candidates in its screening records.
+                    yield from (read_json(p).get('file') for p in (directory/'validation').glob('*.json'))
+        for candidate in candidates():
+            # Every counted file is a generated test candidate. One without a
             # kept method is excluded even when it compiled at generation time: a
             # candidate whose tests the generator commented out still breaks the
             # whole-root compile, and the selected-and-helpers retry, once the

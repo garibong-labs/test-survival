@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import range_fingerprint, execution_groups, derived_source
-from .denominators import frozen_after_control
+from .denominators import frozen_population
 from .display import UTC_DISPLAY
 from .io import result_exists, resolve_path, read_csv, read_json
 from .progress_evidence import FileMemo, file_stamp
@@ -16,7 +16,6 @@ def csv_rows(path):
     return read_csv(path) if path.exists() else []
 
 
-_screen_checks = FileMemo()
 _generation_records = FileMemo()
 _raw_checks = FileMemo()
 _batch_projections = FileMemo()
@@ -28,23 +27,6 @@ def generation_record(path):
         return {key: value for key, value in read_json(path, {}).items()
                 if key in ('status', 'class', 'class_name', 'technique')}
     return _generation_records.get(path, (), fields)
-
-
-def screen_complete(exp, source, path, adapter, repeats, provenance, historical):
-    relative = str(source.relative_to(exp))
-    inputs = relative, file_stamp(source), repeats, provenance, historical
-    def check():
-        record = read_json(path, {})
-        if record.get('file') != relative:
-            return False
-        if historical:
-            return True
-        saved = record.get('input_sha256')
-        # Most records use the current layout. Try the entire compatibility
-        # set only when that first fingerprint does not match.
-        return (saved == adapter.screen_fingerprint(source, repeats, provenance=provenance)
-                or saved in adapter.screen_fingerprints(source, repeats, provenance=provenance))
-    return _screen_checks.get(path, inputs, check)
 
 
 def raw_complete(path, sha, *, skipped=False, coverage=False, imported=False, historical=False,
@@ -74,20 +56,19 @@ def items(exp, stage, config, state):
     completed = []
     if stage in ('survive', 'cover') and (exp/'state/range-builds.json').exists():
         return [], None, UNITS[stage]
-    if stage in ('control', 'survive') and config['survival'].get('execution') == 'batch':
+    if stage == 'survive' and config['survival'].get('execution') == 'batch':
         from .stages.batch import completed_items
         from .pipeline import PipelineError
-        total = 1
-        if stage == 'survive':
-            path = exp/'results/commits.csv'
-            total = len(csv_rows(path)) if path.exists() else None
+        # Index 0, the anchor t, is the first measured index.
+        path = exp/'results/commits.csv'
+        total = len(csv_rows(path))+1 if path.exists() else None
         try:
             completed, _ = completed_items(exp, config, stage, historical=historical, projection_memo=_batch_projections)
         except PipelineError:
             # Incompatible imports are pending, not reusable evidence. The
             # measuring stage reports the actionable compatibility error.
             completed = []
-        return completed, total, 'commits' if stage == 'survive' else 'items'
+        return completed, total, 'commits'
     if stage in ('prepare', 'range-builds'):
         from .adapters.java_maven import JavaMavenAdapter
         from .rules.commits import skip_reason
@@ -130,34 +111,17 @@ def items(exp, stage, config, state):
             if record.get('build') in ('ok', 'fail') and (historical or fresh or cached):
                 completed.append([path])
         return completed, total, 'builds'
-    if stage in ('generate', 'screen'):
+    if stage == 'generate':
         # Import locally: importer uses pipeline logging.
         from .importer import rounds
         total = 0
         unknown = False
         scope = read_json(exp/'population/scope.json', {})
-        if stage == 'screen':
-            from .adapters.java_maven import JavaMavenAdapter
-            adapter = JavaMavenAdapter(exp, config)
-            provenance = adapter.provenance()
         for group in config['generators']:
             if stage == 'generate' and state.get('group') not in (None, group['name']):
                 continue
             root = exp/'generated'/group['name']
             directories = rounds(root, group['rounds']['max'])
-            if stage == 'screen':
-                for directory in directories:
-                    trees = sorted(directory.glob('*/test_classes')) if group['method'] == 'ktester' else []
-                    sources = sorted(trees[0].glob('*.java')) if trees else sorted((directory/'sources').rglob('*.java'))
-                    total += len(sources)
-                    for number, source in enumerate(sources):
-                        if group['method'] == 'testpilot':
-                            from .generators.testpilot_native import validation_id
-                            number = validation_id(source, directory)
-                        path = directory/f'validation/{number}.json'
-                        if screen_complete(exp, source, path, adapter, config['screen']['stable_runs'], provenance, historical):
-                            completed.append([path])
-                continue
             manifest = read_json(root/'rounds.json', {})
             paths = {}
             if group['method'] in ('ouedraogo', 'testpilot'):
@@ -197,7 +161,10 @@ def items(exp, stage, config, state):
         provenance = adapter.provenance()
         filename = 'commits.csv' if stage == 'survive' else 'coverage-commits.csv'
         rows = csv_rows(exp/'results'/filename)
-        frozen = execution_groups(config, frozen_after_control(exp, config, {}))
+        if stage == 'survive' and (exp/'results'/filename).exists():
+            # Index 0, the anchor t, is the first measured index.
+            rows = [dict(index='0'), *rows]
+        frozen = execution_groups(config, frozen_population(exp, config, {}))
         groups = list(frozen)
         changes = read_json(exp/'results/commit-paths.json', {})
         fingerprints = {}
@@ -208,7 +175,7 @@ def items(exp, stage, config, state):
         for row in rows:
             index = row['index']
             build = read_json(exp/f'results/builds/{index}.json', {})
-            if build.get('build') == 'fail':
+            if index != '0' and build.get('build') == 'fail':
                 completed.append([])
                 continue
             paths = []
@@ -292,7 +259,7 @@ def describe(exp, stage, config, *, at=None, display=UTC_DISPLAY):
 
 
 UNITS = {'prepare': 'builds', 'range-builds': 'builds', 'scope': 'items', 'generate': 'methods',
-         'screen': 'files', 'control': 'methods', 'survive': 'commits', 'cover': 'indices', 'report': 'tables'}
+         'survive': 'commits', 'cover': 'indices', 'report': 'tables'}
 
 
 def duration(seconds):
@@ -409,33 +376,6 @@ def panel_items(exp, stage, config, state):
     if stage == 'generate':
         p = generation_progress(exp, config, state)
         return p['completed'], p['total'], UNITS[stage], p
-    if stage == 'control':
-        if config['survival'].get('execution') == 'batch':
-            completed, _, _ = items(exp, stage, config, state)
-            frozen = read_json(exp/'results/frozen-denominators.json')
-            total = sum(map(len, execution_groups(config, frozen).values())) if frozen is not None else None
-            return completed * (total or 0), total, 'methods', {}
-        from .dev_results import imported_file_valid, load_provenance
-        imports = load_provenance(exp)
-        imported_files = imports.get('files', {})
-        from .adapters.java_maven import JavaMavenAdapter
-        adapter = JavaMavenAdapter(exp, config)
-        frozen = read_json(exp/'results/frozen-denominators.json')
-        if frozen is not None:
-            frozen = execution_groups(config, frozen)
-        completed = []
-        provenance = adapter.provenance()
-        anchor = read_json(exp/'results/anchor.json', {}).get('sha')
-        historical = state.get('status') == 'completed' and read_json(exp/'state/report.json', {}).get('status') == 'completed'
-        for group, methods in (frozen or {}).items():
-            path = exp/f'results/control/0-{group}.json'
-            record = read_json(path, {})
-            if ((historical or imported_file_valid(exp, str(path.relative_to(exp)), imported_files) or
-                 (record.get('input_sha256') in adapter.run_fingerprints(methods)
-                  and record.get('runner_sha256') == provenance))
-                    and record.get('sha') == anchor):
-                completed.extend([path] for _ in record.get('methods', []))
-        return completed, sum(map(len, frozen.values())) if frozen is not None else None, 'methods', {}
     if stage == 'report':
         names = ['table1-survival-by-event.md', 'table2-breaking-commits.md',
                  'table3-changed-line-coverage.md', 'table4-exposure-vs-break.md', 'coverage-t.md',

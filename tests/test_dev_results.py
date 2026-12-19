@@ -8,10 +8,10 @@ import yaml
 from test_survival.config import load
 from test_survival.dev_results import file_hash
 from test_survival.importer import import_experiment
-from test_survival.io import read_bytes, read_csv, read_json, write_csv, write_json
+from test_survival.io import resolve_path, read_bytes, read_csv, read_json, write_csv, write_json
 from test_survival.pipeline import PipelineError
 from test_survival.rules.dev_denominator import denominator_file, frozen_method
-from test_survival.stages import control, cover, screen, survive
+from test_survival.stages import cover, population, survive
 
 
 @pytest.fixture
@@ -65,8 +65,7 @@ def experiments(tmp_path, monkeypatch):
             result = dict(index=index, group=group, sha='anchor' if index == 0 else f'sha{index}',
                           status='evaluated', methods=methods, phase=phase, input_sha256='archived-fingerprint',
                           runner_sha256='archived-runner', files=[{'compile': {'exit_code': 0}, 'runs': [], 'methods': methods}])
-            folder = 'control' if phase == 'control' else 'raw'
-            write_json(self.exp/f'results/{folder}/{index}-{group}.json', result)
+            write_json(self.exp/f'results/raw/{index}-{group}.json', result)
             return result
         def git(self, *args):
             return 'parent' if args[0] == 'rev-parse' else '--- a/src/main/java/A.java\n+++ b/src/main/java/A.java\n@@ -1 +1 @@\n-old\n+new'
@@ -79,9 +78,9 @@ def experiments(tmp_path, monkeypatch):
                           input_sha256='archived-fingerprint', runner_sha256='archived-runner')
             write_json(self.exp/f'results/raw-coverage/{index}-{group}.json', result)
             return result
-    for stage in (control, survive, cover, screen):
+    for stage in (survive, cover):
         monkeypatch.setattr(stage, 'JavaMavenAdapter', Adapter)
-    for stage in (control, survive, cover):
+    for stage in (survive, cover):
         stage.run(source, load(source))
     calls.clear()
     return source, target, calls
@@ -103,11 +102,11 @@ def test_reuses_matching_dev_groups_and_reports_their_source(experiments):
     assert provenance['source'] == str(source)
     assert provenance['files']['results/raw-derived/1-dev-scope.json']
     assert provenance['files']['results/coverage/0-dev-all.xml']
-    for stage in (control, survive, cover):
+    for stage in (survive, cover):
         stage.run(target, config)
     executed = [call for call in calls if call[0] != 'setup']
     assert {call[2] for call in executed} == {'llm', 'local'}
-    assert {call[0] for call in executed} == {'A', 'B', 'control'}
+    assert {call[0] for call in executed} == {'A', 'B'}
     assert all(file_hash(target/path) == digest for path, digest in provenance['files'].items())
     source_curve = read_csv(source/'results/survival.csv')
     target_curve = read_csv(target/'results/survival.csv')
@@ -119,8 +118,9 @@ def test_reuses_matching_dev_groups_and_reports_their_source(experiments):
     assert summary['imported_dev_results']['groups'] == ['dev-all', 'dev-scope']
     assert summary['final_survivors']['dev-all'] == 1
     assert summary['final_survivors']['dev-scope'] == 0
-    # Imported evidence is counted even with its original runner fingerprint.
-    assert snapshot(target, 'control', config)['done'] >= 3
+    # Imported evidence, the anchor record included, is valid with its original runner fingerprint.
+    from test_survival.dev_results import imported_file_valid
+    assert all(imported_file_valid(target, f'results/raw/0-{g}.json', provenance['files']) for g in ('dev-all',))
     assert original == {str(p.relative_to(source)): file_hash(p) for p in source.rglob('*') if p.is_file()}
 
 
@@ -177,10 +177,10 @@ def test_refuses_incompatible_experiments_before_copying(experiments, change, me
     assert not (target/'state/import.json').exists()
 
 
-def test_no_matching_groups_and_missing_source_control_are_clear(experiments):
+def test_no_matching_groups_and_missing_source_anchor_are_clear(experiments):
     source, target, _ = experiments
-    (source/'results/control/0-dev-all.json').unlink()
-    with pytest.raises(PipelineError, match='missing control result for dev-all'):
+    resolve_path(source/'results/raw/0-dev-all.json').unlink()
+    with pytest.raises(PipelineError, match=r'missing anchor survival result \(index 0\) for dev-all'):
         import_experiment(target, source, 'dev-results')
     settings = yaml.safe_load((target/'experiment.yaml').read_text())
     settings['dev']['groups'] = [{'name': 'different', 'denominator': 'project'}]
@@ -209,12 +209,12 @@ def test_invalidated_import_cannot_silently_skip_measurement(experiments, change
     assert calls == []
 
 
-def test_screen_keeps_imported_frozen_population(experiments, monkeypatch):
+def test_counting_keeps_imported_frozen_population(experiments, monkeypatch):
     source, target, _ = experiments
     import_experiment(target, source, 'dev-results')
     original = read_json(target/'results/frozen-denominators.json')['dev-all']
     write_csv(target/'dev/dev-all-denominator.csv', [], ['class', 'method', 'kind'])
-    screen.run(target, load(target))
+    population.freeze(target, load(target))
     assert read_json(target/'results/frozen-denominators.json')['dev-all'] == original
 
 
@@ -227,7 +227,7 @@ def test_imported_groups_need_no_runner_when_they_are_the_only_groups(experiment
     frozen = read_json(target/'results/frozen-denominators.json')
     write_json(target/'results/frozen-denominators.json', {g: frozen[g] for g in ('dev-all', 'dev-scope')})
     import_experiment(target, source, 'dev-results')
-    for stage in (control, survive, cover):
+    for stage in (survive, cover):
         stage.run(target, load(target))
     assert calls == []
 
@@ -269,7 +269,7 @@ def test_import_survives_source_removal_and_changed_derived_execution(experiment
     import_experiment(target, source, 'dev-results')
     assert read_bytes(target/'results/raw/1-dev-scope.json') == read_bytes(source/'results/raw-derived/1-dev-scope.json')
     source.rename(source.with_name('archived-elsewhere'))
-    for stage in (control, survive, cover):
+    for stage in (survive, cover):
         stage.run(target, load(target))
     assert all(call[2] in ('llm', 'local') for call in calls if len(call) == 3)
     assert read_json(target/'results/survival-consistency.json')['raw_count_matches']
@@ -442,7 +442,7 @@ def test_import_invalidates_scope_and_rebuilds_llm_subsampling_and_funnels(exper
     from test_survival.config import STAGES, stage_hash
     source, target, _ = experiments
     settings = yaml.safe_load((target/'experiment.yaml').read_text())
-    settings['screen'] = {'matching': 'subsample-to-dev'}
+    settings['population'] = {'matching': 'subsample-to-dev'}
     (target/'experiment.yaml').write_text(yaml.safe_dump(settings))
     config = load(target)
     for stage in STAGES:
@@ -451,17 +451,12 @@ def test_import_invalidates_scope_and_rebuilds_llm_subsampling_and_funnels(exper
     root = target/'generated/llm/round1'
     java = root/'sources/ZSL/L.java'
     java.parent.mkdir(parents=True)
-    java.write_text('class L {}')
+    java.write_text('class L { @Test void one() { one(); } @Test void two() { two(); } }')
     write_json(root/'funnel.json', {'developer_denominator': 0, 'ratio_to_dev': None})
-    def screen_file(self, group, round_name, source_file, repeats, number):
-        methods = [dict(file=str(source_file.relative_to(target)), **{'class': 'L'}, method=m,
-                        kind='plain', id=m, body_hash=m, round='round1', technique='ZSL', state='pass') for m in ('one', 'two')]
-        return {'compile': {'exit_code': 0}, 'methods': methods, 'file': str(source_file.relative_to(target))}
-    monkeypatch.setattr(screen.JavaMavenAdapter, 'screen_file', screen_file, raising=False)
     import_experiment(target, source, 'dev-results')
     assert read_json(target/'state/prepare.json')['status'] == 'completed'
     assert all(read_json(target/f'state/{s}.json')['status'] == 'pending' for s in STAGES[1:])
-    screen.run(target, config)
+    population.freeze(target, config)
     assert len(read_json(target/'results/frozen-denominators.json')['llm']) == 1
     funnel = read_json(root/'funnel.json')
     assert funnel['developer_denominator'] == 1 and funnel['ratio_to_dev'] == 2
@@ -490,7 +485,8 @@ def test_refuses_sources_measured_under_the_cumulative_rule(experiments):
     assert state['dev-results']['survival_rule'] == 'per-commit'
     # An import recorded by the old tool is refused where its per-commit records would be read.
     del state['dev-results']['survival_rule']; write_json(target/'state/import.json', state)
-    assert imported_for(target, load(target), 'control')[1].keys() == {'dev-all', 'dev-scope'}
+    from test_survival.dev_results import imported_groups
+    assert imported_groups(target, load(target)).keys() == {'dev-all', 'dev-scope'}
     for stage in ('survive', 'cover'):
         with pytest.raises(PipelineError, match='removed cumulative survival rule.*b1174d6'):
             imported_for(target, load(target), stage)
@@ -655,7 +651,7 @@ def test_import_preserves_unmapped_audit_and_refreshes_disclosures(experiments, 
     assert anchor['dev_unmapped_excluded'] == (source_count or 0)
     assert anchor['deviations'] == ['unrelated deviation'] + ([unmapped_note(1)] if source_count else [])
     # A normal resume can skip prepare; funnels must already see the new count.
-    _, funnel = screen.screen_round(target, load(target), load(target)['generators'][0], target/'generated/llm/round1')
+    _, funnel = population.count_round(target, load(target), load(target)['generators'][0], target/'generated/llm/round1')
     assert funnel['dev_unmapped_excluded'] == (source_count or 0)
     assert funnel['notes'] == ([unmapped_note(1)] if source_count else [])
     # Explicit preparation must preserve the imported count without rerunning tests.
@@ -752,7 +748,7 @@ def test_selection_only_parent_preserves_imported_child_routing(experiments, whe
     assert survive.raw_folder('dev-scope',load(target),provenance)==folder
     source.rename(source.with_name('archived'))
     assert 'dev-all' in imported_groups(target,load(target))  # Still available for selection.
-    for stage in (control,survive,cover):
+    for stage in (survive,cover):
         stage.run(target,load(target))
     assert before == {p:read_bytes(target/p) for p in before}
     assert {c[2] for c in calls if len(c)==3} == {'local','llm'}
@@ -762,7 +758,7 @@ def test_selection_only_parent_preserves_imported_child_routing(experiments, whe
     from test_survival.adapters.java_maven import JavaMavenAdapter
     monkeypatch.setattr(JavaMavenAdapter,'provenance',lambda _: 'archived-runner')
     monkeypatch.setattr(JavaMavenAdapter,'run_fingerprints',lambda *a: ('archived-fingerprint',))
-    assert snapshot(target,'survive',load(target))['done']==3
+    assert snapshot(target,'survive',load(target))['done']==4  # index 0 and three commits
     summary=build(target,load(target))
     assert summary['imported_dev_results']['groups']==['dev-scope']
     assert summary['final_survivors']['dev-scope']==0
@@ -784,7 +780,7 @@ def test_selection_only_import_is_filtered_when_child_is_local(experiments):
     (target/'results/raw-coverage/0-dev-all.json').unlink()
     assert 'dev-all' in imported_groups(target,config)
     assert imported_for(target,config,'cover')[1]=={}
-    for stage in (control,survive,cover):stage.run(target,config)
+    for stage in (survive,cover):stage.run(target,config)
     assert {c[2] for c in calls if len(c)==3}=={'dev-scope','local','llm'}
     assert 'dev-all_alive' not in read_csv(target/'results/survival.csv')[0]
     assert 'scope_dev-all_covered' not in read_csv(target/'results/changed-lines.csv')[0]

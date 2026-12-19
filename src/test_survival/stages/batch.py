@@ -7,7 +7,7 @@ from collections import defaultdict, OrderedDict
 import hashlib
 from pathlib import Path
 
-from ..denominators import finish_control, frozen_after_control
+from ..denominators import frozen_population
 from ..adapters.run_reuse import frozen_tree_fingerprint, scope_compatible_fingerprint
 from ..adapters.java_maven import JavaMavenAdapter
 from ..adapters.policy_coverage import COVERAGE_VERSION
@@ -28,18 +28,15 @@ def identity(t):
     return (t['execution_hash'], t['class'], t['method'])
 
 
-def complete_lines(raw, *, retained_only=False):
-    """Every row has usable lines; with retained_only, every row control keeps.
-
-    Control with `control_failures: exclude` drops the methods that did not pass
-    at the anchor, so their lines are never read. A passing row stays in the
-    denominator and needs its lines like any other."""
-    return all(usable_lines(t) for t in raw['methods'] if not retained_only or t['state'] == 'pass')
+def complete_lines(raw):
+    """Every row has usable lines."""
+    return all(usable_lines(t) for t in raw['methods'])
 
 
-def control_lines(config):
-    """The `require_lines` of the anchor control measurement."""
-    return 'retained' if config['survival'].get('control_failures') == 'exclude' else True
+def anchor_row(exp):
+    """Index 0 of survive: the anchor t, measured like every evaluated commit."""
+    anchor = read_json(exp/'results/anchor.json')
+    return dict(index='0', sha=anchor['sha'])
 
 
 def catalog(exp, config, frozen, *, record=True):
@@ -69,8 +66,7 @@ class Measurements:
         self.history = {}
         self.origins = OrderedDict()
         self.provenance, self.imported = imported_for(exp, config, phase)
-        self.frozen = execution_groups(config, read_json(exp/'results/frozen-denominators.json') if phase == 'control'
-                                       else frozen_after_control(exp, config))
+        self.frozen = execution_groups(config, frozen_population(exp, config))
         self.tests = catalog(exp, config, self.frozen, record=record)
         self.scope = read_json(exp/'population/scope.json')['classes']
         methods = {g['name']: g['method'] for g in config['generators']}
@@ -88,19 +84,17 @@ class Measurements:
             inputs['implementation'] = scope_compatible_fingerprint(inputs['implementation'])
         # A test can observe the JIT tiers of its JVM. Rows measured under one
         # profile are a different measurement from rows measured under another:
-        # control and survive both resume by this digest. The default profile
+        # survive resumes by this digest. The default profile
         # adds no key, so its published rows keep their identity.
         self.tiers = test_jvm_tiers()
         if self.tiers != 'default':
             inputs['test_jvm'] = dict(tiers=self.tiers)
         self.digest = canonical_hash(inputs)
-        self.control_digests = {self.digest}
-        if phase == 'control':
-            # 66ac379 used the whole module as its implementation fingerprint.
-            # Admit that exact implementation at the anchor only, while still
-            # requiring identical tests, scope, exclusions, runner and inputs.
-            self.control_digests.add(canonical_hash(dict(inputs, implementation=
-                '38007c6b03cd27c081f193b7af9b266b687c5ac2adfa5ee38522a781bd1c3531')))
+        # 66ac379 used the whole module as its implementation fingerprint.
+        # Admit that exact implementation at the anchor only, while still
+        # requiring identical tests, scope, exclusions, runner and inputs.
+        self.anchor_digests = {self.digest, canonical_hash(dict(inputs, implementation=
+            '38007c6b03cd27c081f193b7af9b266b687c5ac2adfa5ee38522a781bd1c3531'))}
         self.derived = {g:source for g in self.tests if g not in self.imported
                         if (source := derived_source(config, g))}
         self.unique = {identity(t):t for g,ts in self.tests.items()
@@ -143,7 +137,7 @@ class Measurements:
 
     def cached(self, index, sha, *, require_lines=True, historical=False):
         raw = read_json(self.exp/f'results/baseline-batches/{index}.json', {})
-        digests = self.control_digests if self.phase == 'control' else {self.digest}
+        digests = self.anchor_digests if index == 0 else {self.digest}
         if (raw.get('coverage_universe', 'scope') != self.universe or raw.get('sha') != sha
                 or (not historical and raw.get('input_sha256') not in digests)
                 or raw.get('coverage_version') != COVERAGE_VERSION or 'universe' not in raw):
@@ -154,7 +148,7 @@ class Measurements:
         universe = set(map(tuple, raw['universe'])) if self.universe == 'production' and self.selector else None
         if any(not self.valid_origin(row, universe=universe, historical=historical) for row in rows.values()):
             return None
-        if require_lines and not complete_lines(raw, retained_only=require_lines == 'retained'):
+        if require_lines and not complete_lines(raw):
             return None
         return raw
 
@@ -168,14 +162,9 @@ class Measurements:
         prior_universe = set(map(tuple, prior.get('universe', []))) if current and self.universe == 'production' and self.selector else None
         kept = {}; requested = []; verdicts = {}
         context = self.selector.context(index, sha) if self.selector and self.unique else None
-        # Control in exclusion mode drops the methods that did not pass at the
-        # anchor: their saved verdicts stand and their lines are never read, so
-        # a repair of the passing rows does not execute them again.
-        excluded = lambda row: (self.phase == 'control' and control_lines(self.config) == 'retained'
-                                and row['state'] != 'pass' and row.get('selection_action') != 'carried')
         for k,t in self.unique.items():
             row = old.get(k)
-            if (row and (usable_lines(row) or excluded(row)) and self.valid_origin(row, universe=prior_universe)
+            if (row and usable_lines(row) and self.valid_origin(row, universe=prior_universe)
                     and not self.stale_carry(row)):
                 kept[k] = row
             elif row and row.get('selection_action') != 'carried':
@@ -195,7 +184,7 @@ class Measurements:
             from ..dev_results import imported_record
             from .survive import raw_folder
             group = next(iter(self.imported))
-            folder = 'control' if self.phase == 'control' else raw_folder(group, self.config, self.provenance)
+            folder = raw_folder(group, self.config, self.provenance)
             source = f'results/{folder}/{index}-{group}.json'
             inherited = imported_record(self.exp, source, sha=sha, provenance=self.provenance)
             measured = dict(index=index, sha=sha, status='evaluated', universe=inherited['universe'],
@@ -240,8 +229,7 @@ class Measurements:
         from .survive import raw_folder
         observed = {identity(t):t for t in raw.get('methods', [])}
         def path_for(group):
-            folder = 'control' if self.phase == 'control' else raw_folder(group, self.config, self.provenance)
-            return self.exp/f'results/{folder}/{index}-{group}.json'
+            return self.exp/f'results/{raw_folder(group, self.config, self.provenance)}/{index}-{group}.json'
         for g, tests in self.tests.items():
             path = path_for(g)
             if g in self.imported:
@@ -251,12 +239,12 @@ class Measurements:
             if g in self.derived:
                 continue
             rows = [{**observed[identity(t)], **t} for t in tests]
-            record = {**raw, 'group':g, 'phase':'control' if self.phase == 'control' else 'A',
+            record = {**raw, 'group':g, 'phase':'A',
                       'methods':rows, 'selection_counts':counts(rows), 'requested_ids':[t['id'] for t in rows],
                       'input_sha256':self.adapter.run_fingerprint(self.frozen[g]), 'batch_input_sha256':self.digest,
                       'measurement_source':f'results/baseline-batches/{index}.json'}
             if read_json(path) != record:
-                write_json(path, record, compress=self.phase != 'control')
+                write_json(path, record, compress=True)
         pending = dict(self.derived)
         while pending:
             ready = [g for g,source in pending.items() if source not in pending]
@@ -271,24 +259,7 @@ class Measurements:
                               measurement_source=str(path_for(source).relative_to(self.exp)),
                               requested_ids=[t['id'] for t in record['methods']])
                 if read_json(path_for(g)) != record:
-                    write_json(path_for(g), record, compress=self.phase != 'control')
-
-
-def control(exp, config):
-    m = Measurements(exp, config, 'control')
-    write_json(exp/'results/policy/excluded-sources.json', m.exclusion_summary)
-    sha = read_json(exp/'results/anchor.json')['sha']
-    with measurement_session(m.adapter, 'control', bool(m.unique or not m.imported)):
-        raw = m.cached(0, sha, require_lines=control_lines(config)) or m.measure(0, sha)
-        m.project(0, sha, raw)
-    records = {}
-    for g in m.tests:
-        rows = read_json(exp/f'results/control/0-{g}.json')['methods']
-        records[g] = dict(requested=len(rows), passed=sum(t['state']=='pass' for t in rows), failures=[t for t in rows if t['state']!='pass'])
-    excluded = finish_control(exp, config, records)
-    project_coverage(exp, config, 0)
-    return (f'Excluded {excluded} frozen methods after control at t (batch)' if excluded else
-            f'All frozen methods passed at the anchor (batch; {m.universe} coverage recorded)')
+                    write_json(path_for(g), record, compress=True)
 
 
 def survive(exp, config):
@@ -308,12 +279,10 @@ def survive(exp, config):
                     imported_record(exp,path,sha=r['sha'],provenance=m.provenance)
                 else:
                     write_json(exp/path,dict(index=i,sha=r['sha'],group=g,phase='A',status='skipped-untouched'),compress=True)
-    evaluated = [r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build']=='ok']
-    if m.selector:
-        anchor = read_json(exp/'results/anchor.json')['sha']
-        control = m.cached(0, anchor)
-        if control:
-            m.history.update({identity(t):t for t in control['methods'] if t['state'] == 'pass'})
+    # The anchor t is the first measured index. A method that does not pass
+    # there stays in the denominator and counts as broken at index 0.
+    evaluated = [anchor_row(exp), *(r for r in commits if int(r['index']) not in skipped
+                                    and read_json(exp/f'results/builds/{r["index"]}.json')['build']=='ok')]
     def prepare(row, pending):
         cached = m.cached(int(row['index']), row['sha'])
         if cached is not None and any(m.stale_carry(t) for t in cached['methods']):
@@ -329,13 +298,14 @@ def survive(exp, config):
                 if t['state'] == 'pass': m.history[identity(t)] = t
                 else: m.history.pop(identity(t), None)
         log(exp,f'survive: {i} batch recorded',config)
-    with measurement_session(m.adapter, 'survive', bool(evaluated and (m.unique or not m.imported))):
+    with measurement_session(m.adapter, 'survive', bool(m.unique or not m.imported)):
         dispatch(evaluated,1 if m.selector else config['runner']['workers']['survive'],prepare,
                  lambda r,context:m.measure(int(r['index']),r['sha']),completed)
     curves = aggregate(exp, config)
     for row in evaluated:
         i=int(row['index']); project_coverage(exp,config,i)
-        release_checkout(exp,config,i)
+        if i:
+            release_checkout(exp,config,i)
     return 'Passing at the last index: '+', '.join(f'{g}={curves[-1][g+"_alive"]}' for g in group_names(config))
 
 
@@ -350,7 +320,7 @@ def project_coverage(exp, config, index):
     from .survive import raw_folder
     provenance, imported = imported_for(exp,config,'cover')
     adapter = JavaMavenAdapter(exp, config)
-    frozen = frozen_after_control(exp, config)
+    frozen = frozen_population(exp, config)
     for g in group_names(config):
         output = exp/f'results/coverage/{index}-{g}-lines.csv'
         wanted = {t['id'] for t in frozen[g]}
@@ -358,10 +328,9 @@ def project_coverage(exp, config, index):
             imported_record(exp,f'results/raw-coverage/{index}-{g}.json',method_ids=wanted,provenance=provenance)
             require_record(exp,provenance,str(output.relative_to(exp)))
             continue
-        folder = 'control' if index == 0 else raw_folder(g,config,provenance)
-        raw = read_json(exp/f'results/{folder}/{index}-{g}.json')
+        raw = read_json(exp/f'results/{raw_folder(g,config,provenance)}/{index}-{g}.json')
         if raw is None or raw.get('execution') != 'batch':
-            raise RuntimeError('Missing batch measurement; resume control/survive')
+            raise RuntimeError('Missing batch measurement; resume survive')
         rows = [t for t in raw['methods'] if t['id'] in wanted]
         if {t['id'] for t in rows} != wanted:
             raise RuntimeError('Batch omitted a group method at the index')
@@ -405,39 +374,30 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
     from .survive import skipped_commits, raw_folder
     # Status visits every stage, including those whose inputs have not been
     # produced yet. Missing inputs are pending, not an empty completed batch.
-    frozen = (read_json(exp/'results/frozen-denominators.json') if stage == 'control'
-              else frozen_after_control(exp, config))
+    frozen = frozen_population(exp, config)
     scope = read_json(exp/'population/scope.json')
     anchor = read_json(exp/'results/anchor.json')
     if (not isinstance(frozen, dict) or not isinstance(scope, dict)
             or not isinstance(scope.get('classes'), list)
             or not isinstance(anchor, dict) or not anchor.get('sha')):
         return [], None
-    commits = []
-    if stage == 'survive':
-        path = exp/'results/commits.csv'
-        changes = read_json(exp/'results/commit-paths.json')
-        if not path.exists() or not isinstance(changes, dict):
-            return [], None
-        commits = read_csv(path)
-        if any(r['index'] not in changes for r in commits):
-            return [], None
+    path = exp/'results/commits.csv'
+    changes = read_json(exp/'results/commit-paths.json')
+    if not path.exists() or not isinstance(changes, dict):
+        return [], None
+    commits = read_csv(path)
+    if any(r['index'] not in changes for r in commits):
+        return [], None
     m = Measurements(exp, config, stage, record=False)
     skipped = skipped_commits(exp,config,commits) if commits else {}
-    rows = commits if stage == 'survive' else [dict(index=0,sha=anchor['sha'])]
-    if not rows:
-        return [], 0
+    rows = [dict(index='0', sha=anchor['sha']), *commits]
     method_ids = {g: frozenset(t['id'] for t in tests) for g, tests in m.frozen.items() if g not in m.imported}
     digest = None if historical else m.digest
-    folders = {g: 'control' if stage == 'control' else raw_folder(g, config, m.provenance) for g in m.frozen}
+    folders = {g: raw_folder(g, config, m.provenance) for g in m.frozen}
     completed = []
     # Index of each method's most recent execution, while that execution passed.
     # A carry must continue it: the survive loop applies the same rule (stale_carry).
     latest = {}
-    if stage == 'survive' and m.selector:
-        control = m.cached(0, anchor['sha'], historical=historical)
-        if control:
-            latest = {identity(t):t.get('last_executed_index') for t in control['methods'] if t['state'] == 'pass'}
     for r in rows:
         i=int(r['index'])
         paths = {g: exp/f'results/{folder}/{i}-{g}.json' for g, folder in folders.items()}
@@ -453,8 +413,8 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
         record = m.cached(i,r['sha'],require_lines=False,historical=historical)
         if record is None:
             continue
-        valid = not require_lines or complete_lines(record, retained_only=stage == 'control' and control_lines(config) == 'retained')
-        if stage == 'survive' and m.selector:
+        valid = not require_lines or complete_lines(record)
+        if m.selector:
             for t in record['methods']:
                 k = identity(t)
                 if t.get('selection_action') == 'carried':
@@ -471,7 +431,7 @@ def completed_items(exp, config, stage, *, historical=False, projection_memo=Non
 
 def stage_complete(exp, config, stage):
     """Completed aggregate state must not hide a batch needing coverage repair."""
-    if stage not in ('control', 'survive'):
+    if stage != 'survive':
         return True
     completed, total = completed_items(exp, config, stage)
     return total is not None and len(completed) == total
@@ -483,7 +443,7 @@ def stage_evidence_current(exp, config, stage):
     A later stage run on its own builds on these rows. They must carry the
     current key (inputs, tool and JIT profile) and membership; coverage a batch
     could not collect is reported as unavailable by cover and is no obstacle."""
-    if stage not in ('control', 'survive'):
+    if stage != 'survive':
         return True
     completed, total = completed_items(exp, config, stage, require_lines=False)
     return total is not None and len(completed) == total

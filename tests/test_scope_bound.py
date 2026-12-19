@@ -41,7 +41,7 @@ def test_scope_tuning_reuses_full_candidate_measurement_but_source_changes_do_no
         return dict(coverage_status='complete',methods=[dict(m,state='pass',lines=[['src/main/java/A.java',1]]) for m in job['methods']],runs=[dict(seconds=2)])
     adapter=SimpleNamespace(provenance=lambda:dict(helper='hash'),setup_runner=lambda:None,
         worker=worker,runner=SimpleNamespace(session=lambda _:nullcontext()))
-    baseline=[dict({'class':'p.Test'},method='test',kind='plain',stable='yes')]
+    baseline=[dict({'class':'p.Test'},method='test',kind='plain',run1='pass')]
     first=candidate_coverage(tmp_path,config,adapter,baseline)
     config['scope']['max_dev_scope']=1
     assert candidate_coverage(tmp_path,config,adapter,baseline)==first
@@ -61,10 +61,10 @@ def test_scope_stage_records_skips_and_selected_denominator(tmp_path,monkeypatch
              for cls in ('p.Popular','p.Focused') for i in range(3)]
     write_json(tmp_path/'results/source-inventory.json',dict(main=dict(classes={cls:dict(path=f'src/main/java/{cls}.java') for cls in ('p.Popular','p.Focused')},methods=methods),test=dict(classes={})))
     write_json(tmp_path/'results/commit-paths.json',{'1':['src/main/java/p.Popular.java'],'2':['src/main/java/p.Popular.java','src/main/java/p.Focused.java']})
-    baseline=[dict({'class':'p.Tests'},method=f't{i}',kind='plain',stable='yes',
+    baseline=[dict({'class':'p.Tests'},method=f't{i}',kind='plain',run1='pass',
                    file='dev/src-test-t/java/p/Family.java',
                    declaring_class='p.Base',declaring_file='dev/src-test-t/java/p/Base.java') for i in range(401)]
-    write_csv(tmp_path/'dev/dev-methods-all.csv',baseline,['class','method','kind','stable','file','declaring_class','declaring_file'])
+    write_csv(tmp_path/'dev/dev-methods-all.csv',baseline,['class','method','kind','run1','file','declaring_class','declaring_file'])
     def execute(command,cwd,log,timeout):
         log.parent.mkdir(parents=True,exist_ok=True)
         log.write_text('class\tmethod\taccessor\np.Popular\tm0\tfalse\np.Focused\tm0\tfalse\n')
@@ -113,8 +113,10 @@ def test_source_excluded_overloads_never_reach_candidate_measurement(tmp_path):
         dev=dict(discovery='source',unmapped='exclude',denominator='coverage-scoped')))
     source=tmp_path/'dev/src-test-t/java/p/Tests.java';source.parent.mkdir(parents=True);source.write_text('fixture')
     write_json(tmp_path/'results/anchor.json',dict(sha='t'))
-    baseline=[dict({'class':'p.Tests'},method=n,kind='plain',stable=stable)
-              for n,stable in [('works','yes'),('overloaded','no'),('overloaded','no'),('failing','no')]]
+    # Audited overloads stay as rows the build never mapped; a method that ran
+    # and failed at t is measured and enters like one that passed.
+    baseline=[dict({'class':'p.Tests'},method=n,kind='plain',run1=state)
+              for n,state in [('works','pass'),('overloaded','absent'),('overloaded','absent'),('failing','fail')]]
     measured=[]
     def worker(job):
         measured.extend(job['methods'])
@@ -124,8 +126,8 @@ def test_source_excluded_overloads_never_reach_candidate_measurement(tmp_path):
     result=candidate_coverage(tmp_path,config,adapter,baseline)
     observations=[dict(t,status=t['state'],scope_lines_covered=len(t['lines'])) for t in result['methods']]
     kept,_=coverage_scoped(baseline,observations)
-    assert [m['method'] for m in measured]==['works']
-    assert [m['method'] for m in kept]==['works']
+    assert [m['method'] for m in measured]==['works','failing']
+    assert [m['method'] for m in kept]==['works','failing']
 
 
 def test_build_coverage_still_measures_unique_unstable_candidates(tmp_path):

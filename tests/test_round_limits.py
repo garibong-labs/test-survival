@@ -14,7 +14,7 @@ from test_survival.importer import rounds
 from test_survival.io import atomic_text, read_csv, read_json, write_csv, write_json
 from test_survival.model.openrouter import OpenRouter
 from test_survival.pipeline import _run
-from test_survival.stages import generate, screen
+from test_survival.stages import generate, population
 
 
 def snapshot(root):
@@ -25,7 +25,7 @@ def snapshot(root):
 @pytest.fixture
 def archived(tmp_path, monkeypatch):
     c = validate(dict(name='round-limits', anchor='t', project={'repo':str(tmp_path)},
-                      screen={'exclude':{}}, generators=[
+                      population={'exclude':{}}, generators=[
                           dict(name='ktester', method='ktester', tool_path='/unused'),
                           dict(name='ouedraogo', method='ouedraogo', impl='native',
                                params={'prompts':['ZSL']}, rounds={'max':2})]))
@@ -42,11 +42,8 @@ def archived(tmp_path, monkeypatch):
                dict(config_hash=stage_hash(c,'generate','ktester'), stopped='max-rounds', rounds=[dict(round=1,directory='round1',funnel=dict(post_process=post))]))
     for n in (1,2):
         directory=tmp_path/f'generated/ouedraogo/round{n}'
-        source=directory/f'sources/A/ZSL/Test{n}.java'; atomic_text(source, f'class Test{n} {{}}')
+        source=directory/f'sources/A/ZSL/Test{n}.java'; atomic_text(source, f'class Test{n} {{ @Test void works() {{ a({n}); }} }}')
         file=str(source.relative_to(tmp_path))
-        row=dict(file=file, **{'class':f'Test{n}'}, method='works', kind='plain', body_hash=str(n),
-                 state='pass', id=file+f'|Test{n}|works', round=f'round{n}', technique='ZSL')
-        write_json(directory/'validation/0.json', dict(file=file, compile={'exit_code':0}, methods=[row]))
         write_json(directory/'generation.json', [dict(file=file, class_name='A', target_class='A',
                    technique='ZSL', calls=[{'status':'ok'}], status='ok')])
         prompt=render('ZSL', 'A', 'class A {}', '', g['prompt']['api_constraint'])
@@ -63,11 +60,13 @@ def archived(tmp_path, monkeypatch):
     monkeypatch.setattr(JavaMavenAdapter, 'worker', unexpected)
     monkeypatch.setattr(JavaMavenAdapter, 'setup_runner', lambda *a:None)
     screened=[]
-    def saved_screen(self, group, label, source, repeats, number):
-        screened.append(label)
-        return read_json(source.parents[3]/f'validation/{number}.json')
-    monkeypatch.setattr(JavaMavenAdapter, 'screen_file', saved_screen)
-    _run(tmp_path,c,selected=['generate','screen'])
+    original=population.count_round
+    def counted(exp, config, group, directory, prior=()):
+        screened.append(directory.name)
+        return original(exp, config, group, directory, prior)
+    monkeypatch.setattr(population, 'count_round', counted)
+    monkeypatch.setattr(generate, 'count_round', counted)
+    _run(tmp_path,c,selected=['generate'])
     screened.clear()
     return tmp_path,c,screened
 
@@ -75,12 +74,12 @@ def archived(tmp_path, monkeypatch):
 def test_lower_and_raise_reuse_archives_without_calls_or_credentials(archived):
     exp,old,screened=archived
     c=deepcopy(old);c['generators'][1]['rounds']['max']=1
-    assert [stage_hash(old,s)!=stage_hash(c,s) for s in STAGES] == [False,False,True,True,True,True,True,True]
+    assert [stage_hash(old,s)!=stage_hash(c,s) for s in STAGES] == [False,False,True,True,True,True]
     assert stage_hash(old,'generate','ktester')==stage_hash(c,'generate','ktester')
     assert stage_hash(old,'generate','ouedraogo')!=stage_hash(c,'generate','ouedraogo')
     higher=exp/'generated/ouedraogo/round2'; before=snapshot(higher)
-    write_json(exp/'state/control.json', dict(status='failed',config_hash=stage_hash(old,'control')))
-    _run(exp,c,selected=['generate','screen'])
+    write_json(exp/'state/survive.json', dict(status='failed',config_hash=stage_hash(old,'survive')))
+    _run(exp,c,selected=['generate'])
     assert screened and set(screened)=={'round1'}
     manifest=read_json(exp/'generated/ouedraogo/rounds.json')
     assert [r['round'] for r in manifest['rounds']]==[1] and manifest['stopped']=='max-rounds'
@@ -88,8 +87,7 @@ def test_lower_and_raise_reuse_archives_without_calls_or_credentials(archived):
     assert read_json(exp/'results/denominators.json')['ouedraogo']==1
     assert all('round2' not in t['file'] for t in read_json(exp/'results/frozen-denominators.json')['ouedraogo'])
     assert len(read_csv(exp/'results/llm-ouedraogo-denominator.csv'))==1
-    from test_survival.progress import items, generation_progress
-    assert items(exp,'screen',c,{})[1]==1
+    from test_survival.progress import generation_progress
     assert generation_progress(exp,c,{'group':'ouedraogo'})['total']==1
     from test_survival.report.consistency import build
     write_csv(exp/'results/survival.csv', [dict(index=0, dev_alive=0, ktester_alive=0, ouedraogo_alive=1)],
@@ -99,7 +97,7 @@ def test_lower_and_raise_reuse_archives_without_calls_or_credentials(archived):
     assert len(build(exp,c)['model_rounds']['ouedraogo']['rounds'])==1
     assert snapshot(higher)==before
     # Raising back to two selects the retained second archive again, still without model access.
-    screened.clear();_run(exp,old,selected=['generate','screen'])
+    screened.clear();_run(exp,old,selected=['generate'])
     assert set(screened)=={'round1','round2'}
     assert [r['round'] for r in read_json(exp/'generated/ouedraogo/rounds.json')['rounds']]==[1,2]
     assert read_json(exp/'results/denominators.json')['ouedraogo']==2

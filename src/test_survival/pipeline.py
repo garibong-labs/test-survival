@@ -185,7 +185,7 @@ def _stop(exp, *, idle, wait, display):
     return pid
 
 
-JAVASCRIPT_STAGES = ('prepare', 'scope', 'generate', 'screen', 'control', 'survive', 'cover')
+JAVASCRIPT_STAGES = ('prepare', 'scope', 'generate', 'survive', 'cover')
 
 
 def default_handler(stage):
@@ -227,7 +227,7 @@ def run(exp, config, *, until=None, stage=None, force=False, group=None, handler
             # of its test JVMs among them). A full run revisits such a stage; a
             # single stage must not build on rows of another measurement. Rows of
             # this one whose coverage is unavailable stay usable: cover reports the gap.
-            if config['survival'].get('execution') == 'batch' and handlers is None and earlier in ('control', 'survive') and config['project']['language'] == 'java':
+            if config['survival'].get('execution') == 'batch' and handlers is None and earlier == 'survive' and config['project']['language'] == 'java':
                 from .stages.batch import stage_evidence_current
                 if not stage_evidence_current(exp, config, earlier):
                     raise PipelineError(f'{stage} requires completed, current stage {earlier}: its batch records are not of the current measurement; run --stage {earlier} first')
@@ -284,9 +284,6 @@ def _run(exp, config, *, selected, force=False, group=None, handlers=None, resen
                 if current == 'cover':
                     from .stages.cover import projections_current
                     batch_current = projections_current(exp, config)
-            if current == 'control' and handlers is None and java:
-                from .denominators import control_policy_current
-                batch_current = batch_current and control_policy_current(exp, config)
             unverified = set()
             if current == 'generate' and handlers is None and java:
                 from .generators.ktester_tool import verified_archives

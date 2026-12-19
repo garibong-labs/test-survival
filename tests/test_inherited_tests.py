@@ -31,8 +31,8 @@ def test_build_mapping_and_denominators_keep_inherited_identity(tmp_path):
     observed, unmapped, counts = report_methods(tmp_path,tests)
     assert observed == {('q.Two','packageTest'):['pass']} and not unmapped
     row = next(m for m in tests if m['class']=='q.Two' and m['method']=='packageTest')
-    selected = denominator([dict(row,stable='yes')],'project',[],set())
-    covered, excluded = coverage_scoped([dict(row,stable='yes')],[dict(row,status='pass',scope_lines_covered=1)])
+    selected = denominator([dict(row,run1='pass')],'project',[],set())
+    covered, excluded = coverage_scoped([dict(row,run1='pass')],[dict(row,status='pass',scope_lines_covered=1)])
     assert covered == selected and not excluded
     test = frozen_method(selected[0])
     assert test['class']=='q.Two' and test['file'].endswith('/q/Two.java')
@@ -63,7 +63,7 @@ def test_concrete_source_file_survives_mapping_freezing_and_snapshot(tmp_path):
     (tmp_path/'TEST-p.One.xml').write_text('<testsuite><testcase classname="p.One" name="protectedTest"/></testsuite>')
     observed, unmapped, _ = report_methods(tmp_path, methods)
     assert observed=={('p.One','protectedTest'):['pass']} and not unmapped
-    kept, _ = coverage_scoped([dict(methods[0], stable='yes')], [dict(methods[0], status='pass', scope_lines_covered=1)])
+    kept, _ = coverage_scoped([dict(methods[0], run1='pass')], [dict(methods[0], status='pass', scope_lines_covered=1)])
     frozen = frozen_method(kept[0])
     assert frozen['file']=='dev/src-test-t/java/p/Family.java'
     assert frozen['declaring_file']=='dev/src-test-t/java/p/Base.java'
@@ -114,7 +114,8 @@ def test_regeneration_build_filter_preserves_concrete_inherited_pool_members(tmp
     write_json(tmp_path/'state/run.json',dict(status='running',run_id='test'))
     pool=pools.build_pool(b,dict(group='dev',index=2,sha='next'),2)
     assert {t['id'] for t in pool}=={'p.One#works','p.Two#works'}
-    assert len(selected)==2 and all(t['declaring_file'].endswith('/p/Base.java') for t in pool)
+    # No separate pass run: every selected member enters the pool.
+    assert not selected and all(t['declaring_file'].endswith('/p/Base.java') for t in pool)
     assert all(t['file'].endswith('/p/Family.java') for t in pool)
 
 

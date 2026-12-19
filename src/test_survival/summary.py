@@ -33,18 +33,14 @@ def show(exp, stage):
         for path in sorted((exp/'generated').glob('*/rounds.json')):
             record = read_json(path)
             rows.append((path.parent.name, len(record.get('rounds', [])), record.get('stopped', '')))
-    elif stage in ['screen', 'control', 'survive', 'report']:
+    elif stage in ['survive', 'report']:
         config_path = exp/'experiment.yaml'
         config = yaml.safe_load(config_path.read_text()) if config_path.exists() else None
-        counts = (denominator_counts(exp, {'survival':config.get('survival', {})}) if config
+        counts = (denominator_counts(exp) if config
                   else read_json(exp/'results/denominators.json', saved.get('denominators', {})))
         headers = ['Group', 'Denominator']
         extra = {}
-        if stage == 'control':
-            headers.append('Passed at anchor')
-            extra = {g:r['passed'] for g,r in read_json(exp/'results/control-at-t.json', {}).items()}
-            counts = {g:n for g,n in counts.items() if g in extra}
-        elif stage in ['survive', 'report'] and (exp/'results/survival.csv').exists():
+        if stage in ['survive', 'report'] and (exp/'results/survival.csv').exists():
             curve = read_csv(exp/'results/survival.csv')
             if curve:
                 headers.append('Alive at index '+curve[-1]['index'])

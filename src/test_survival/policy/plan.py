@@ -19,7 +19,12 @@ def threshold_indices(curves, group, denominator, threshold, maximum=1):
     start_alive = denominator
     for row in curves:
         alive = int(row[group+'_alive'])
-        if int(row['index']) and start_alive > 0 and start_alive - alive >= threshold * start_alive:
+        if not int(row['index']):
+            # Tests broken at t (#0) never counted toward a threshold: the
+            # decline is measured from the tests passing there.
+            start_alive = alive
+            continue
+        if start_alive > 0 and start_alive - alive >= threshold * start_alive:
             if len(points) >= maximum:
                 break
             points.append(int(row['index']))

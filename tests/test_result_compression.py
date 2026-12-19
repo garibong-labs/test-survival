@@ -70,7 +70,7 @@ def test_import_report_progress_and_coverage_accept_both_layouts(experiments, co
     from test_survival.importer import import_experiment
     from test_survival.report.consistency import build
     from test_survival.progress import snapshot
-    from test_survival.stages import control, survive, cover
+    from test_survival.stages import survive, cover
     from test_survival.dev_results import imported_groups
     source,target,calls=experiments
     if compressed:
@@ -79,12 +79,15 @@ def test_import_report_progress_and_coverage_accept_both_layouts(experiments, co
                 io.compress_file(path)
     import_experiment(target,source,'dev-results')
     config=load(target)
-    for stage in (control,survive,cover):stage.run(target,config)
+    for stage in (survive,cover):stage.run(target,config)
     summary=build(target,config)
     assert summary['final_survivors']['dev-all'] == 1
     assert summary['final_survivors']['dev-scope'] == 0
     assert summary['final_verification']['raw_count_matches']
-    assert snapshot(target,'control',config)['done'] >= 3
+    from test_survival.dev_results import imported_file_valid
+    from test_survival.io import read_json
+    provenance=read_json(target/'state/import.json')['dev-results']
+    assert imported_file_valid(target,'results/raw/0-dev-all.json',provenance['files'])
     assert imported_groups(target,config,'cover')
     if compressed:
         assert (target/'results/coverage/0-dev-all.xml.gz').is_file()
@@ -135,11 +138,10 @@ def test_container_result_permissions_preserve_host_readability(tmp_path):
     assert stat.S_IMODE(io.compress_file(xml).stat().st_mode)==0o640
 
 
-def test_finished_main_evidence_remains_readable_without_hash_migration(tmp_path,monkeypatch):
+def test_finished_main_provenance_is_not_mistaken_for_the_current_one(tmp_path):
     from test_survival.adapters.java_maven import JavaMavenAdapter
     from test_survival.adapters.run_reuse import survival_provenance_matches,pre_footprint_provenance
     from test_survival.config import validate
-    from test_survival.progress import snapshot
     previous=io.read_json(Path(__file__).parent/'fixtures/footprint-main-provenance.json')
     config=validate(dict(name='old',anchor='t',project={'repo':str(tmp_path)},
                          generators=[dict(name='llm',method='ouedraogo',impl='native')]))
@@ -148,13 +150,4 @@ def test_finished_main_evidence_remains_readable_without_hash_migration(tmp_path
     assert not survival_provenance_matches(previous,current)
     for key in previous:
         assert not survival_provenance_matches({**previous,key:'unknown'},current)
-    source=tmp_path/'generated/llm/round1/sources/T.java';source.parent.mkdir(parents=True);source.write_text('class T {}')
-    record=dict(file=str(source.relative_to(tmp_path)),input_sha256=adapter.screen_fingerprint(source,3,provenance=previous),methods=[])
-    io.write_json(tmp_path/'generated/llm/round1/validation/0.json',record)
-    io.write_json(tmp_path/'state/screen.json',dict(status='completed'))
-    io.write_json(tmp_path/'state/report.json',dict(status='completed'))
-    before={p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
-    monkeypatch.setattr(JavaMavenAdapter,'worker',lambda *a:pytest.fail('status must not execute'))
-    assert io.read_json(tmp_path/'generated/llm/round1/validation/0.json')==record
-    assert snapshot(tmp_path,'screen',config)['done']==1
-    assert before=={p:p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+

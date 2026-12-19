@@ -1,6 +1,6 @@
 # Regeneration policies
 
-Policies run after a completed baseline; both legacy and batch baselines are accepted. The baseline's survival and coverage must both come from the per-commit rule: a baseline whose `survival.csv` or `changed-lines.csv` has the columns of the removed cumulative rule, or whose cover stage is not completed for its current configuration, is refused. Policy outputs use a separate
+Policies run after a completed baseline; both legacy and batch baselines are accepted. The baseline's survival and coverage must both come from the per-commit rule: a baseline whose `survival.csv` or `changed-lines.csv` has the columns of the removed cumulative rule, or whose cover stage is not completed for its current configuration, is refused. A baseline finished while the removed `control` stage measured `t` (up to tool commit `4cc0b43`, with its anchor records in `results/control/`) is accepted with the cover hash of that time, including one whose configuration wrote `survival.control_failures` before the key was removed from it. Row `#0` of the baseline must hold every frozen method of a group, as passing or broken; a method broken at `#0` recovers in segment 1 like at any other commit. Policy outputs use a separate
 experiment directory from the read-only baseline. Add a `policies` section to a new experiment's
 `experiment.yaml` (the ordinary experiment settings are still required). Paths in
 `baseline` and `baseline_config` resolve relative to `project.repo`.
@@ -38,8 +38,10 @@ containing that tag by Git ancestry, including tags on merged side branches.
 Tags already contained in the baseline anchor are outside the observation window
 and do not create a checkpoint.
 Thresholds are detected from the baseline `survival.csv` with an inclusive
-comparison: a threshold of 0.5 fires at the first index where the number of
-baseline methods passing there is at most half the denominator. The passing
+comparison: a threshold of 0.5 fires at the first index after `t` where the
+number of baseline methods passing there is at most half of those passing at
+`t` (row `#0`). Methods broken at `#0` never count toward a threshold; a group
+with none passing at `#0` cannot trigger. The passing
 count can rise again afterwards, so a group that is broken at a single commit
 and recovers at the next one still triggers. With multiple threshold triggers,
 the baseline population passing at the preceding trigger is the next *planning*
@@ -58,14 +60,17 @@ containers also mount the baseline read-only, including when its parent
 repository is mounted writable.
 
 Each pool has an isolated checkout at its regeneration commit, fresh source
-inventory, the baseline scope, and its own generation/screening evidence beneath
+inventory, the baseline scope, and its own generation and counting evidence beneath
 `results/policy/pools/<group>/<index>/`. Missing scope classes are omitted without
 substituting other classes. KTester rebuilds its index and focal-method dataset;
 Ouédraogo rebuilds class prompts and dependency signatures. Baseline settings plus
-validated overrides drive generation. Generator pool screening uses the baseline experiment's `screen.stable_runs`;
-developer screening uses `dev.stable_runs`. Every configured run must pass, with
-no flaky rescue, followed by exact-body deduplication. Funnels record
-`stable_runs` and `stable_passed`; old `stable_3_of_3` funnels remain readable. Matching targets use the Dev-scope pool at the same
+validated overrides drive generation. A generator pool counts its tests by
+parsing, like the end of `generate`, and a developer pool keeps every selected
+method, passing or not; neither is run before survival, and both drop exact
+duplicate bodies. Survival judges every pool member from the regeneration commit,
+so one that does not compile or pass there is broken at that point. Funnels of
+pools built before the `screen` stage was removed keep `stable_runs` and
+`stable_passed` (or `stable_3_of_3`) and remain readable. Matching targets use the Dev-scope pool at the same
 point when available, otherwise the Dev-scope segment denominator in force for
 the requesting policy (the maximum if a pool serves policies with different
 targets). For `until_dev_matched` after multiple Dev fill checkpoints, a same-index
@@ -86,7 +91,7 @@ execution applies each point only to policies that regenerate that group.
 If every policy keeps developers, no developer pools or full-suite selection run.
 Existing developer artifacts remain on disk. Developer regeneration first runs
 full-suite per-test coverage at the checkpoint, selects by the configured
-denominator rule, then screens for the configured number of strict passes.
+denominator rule, and keeps every selected method.
 
 For generator matching, a same-index developer pool takes precedence. Otherwise
 use the requesting policy's current developer denominator: fixed at t for keep,
@@ -119,29 +124,29 @@ lines, because the policies evaluated the commit from them; the next run's
 window measures those rows again. A batch baseline's current per-test lines can
 seed matching shared source records at the same commit. Source, helper and
 resource execution hashes must match; no test JVM is launched for imported
-usable rows. Legacy baseline records and pool screening without reusable
+usable rows. Legacy baseline records and pool counting without reusable
 per-index lines still require measurement for regenerated compositions.
-The frozen snapshot a fill policy executes is subject to the same screening
+The frozen snapshot a fill policy executes is subject to the same source
 exclusions as a pool (scratch subtrees, rejected candidates), read from the
 baseline experiment's records. The worker compiles each developer source root (snapshot) once,
 with its own sourcepath and class output directory. A generated test file compiles
 with the non-test helpers of its folder and without the folder's other test files,
 with the folder as the sourcepath and a class output directory of its own:
 generators put unrelated candidates in one folder (KTester puts a whole pool in one),
-screening compiled each candidate by itself, and a candidate that declares its own
+and a candidate that declares its own
 stand-in for a production class must not fail or redirect the tests of its neighbours.
 Different regeneration points
 can therefore contain different versions of the same class without duplicate-class
 errors or access to another snapshot's helpers. If compilation fails, every file
 with a javac error is removed from a scratch copy and the remaining files compile
 together again, until success or no files remain. A method is compile-fail only
-when its own source was removed; healthy reflection-only helpers stay available. Screening
-validation records exclude rejected test files before snapshot inventory or
-compilation, and so do generator scratch subtrees beneath a kept test's source
+when its own source was removed; healthy reflection-only helpers stay available. Counting
+records exclude test files without a kept method (duplicates, excluded or
+uncountable files) before snapshot inventory or compilation, and so do generator scratch subtrees beneath a kept test's source
 root (`temp/`: KTester keeps every repair attempt under `<test_classes>/temp/`,
 hundreds of files per pool, some unparsable). The pool snapshot copies every
 sibling of a kept test, so without this exclusion the whole-root compile fails
-at every index and polluted candidates can affect diagnostic removal. Other unscreened siblings (helpers, providers, package
+at every index and polluted candidates can affect diagnostic removal. Other siblings (helpers, providers, package
 subdirectories) remain available to javac and `SourceInventory` as before.
 `results/policy/excluded-sources.json` counts kept, rejected and scratch sources
 per pool. Scratch copies leave pool sources and stored execution hashes intact.
@@ -321,15 +326,14 @@ dev:
 ```
 
 The default is `true`. Selection-only groups still drive Maven baseline and
-per-method scope selection at t. This setting leaves prepare, scope, generate,
-and screen hashes unchanged. Later stages filter old frozen-denominator artifacts
-at read time, so screen need not run again. A scoped child of a selection-only
-parent executes its selected methods directly in control, survive, and cover.
+per-method scope selection at t. This setting leaves the prepare, scope and
+generate hashes unchanged. Later stages filter old frozen-denominator artifacts
+at read time, so generate need not run again. A scoped child of a selection-only
+parent executes its selected methods directly in survive and cover.
 The whole frozen developer test tree is still compiled, including helpers loaded
 only by reflection, method-provider strings, or service loading. A sourcepath
 alone would not compile those helpers. It keeps its existing
-selection and denominator, and no longer needs parent raw records. Control,
-survival, coverage, and report outputs omit the selection-only group. Imported
+selection and denominator, and no longer needs parent raw records. Survival, coverage, and report outputs omit the selection-only group. Imported
 developer observations use their recorded raw/raw-derived provenance even after
 the parent becomes selection-only. New imports record the effective destination
 folder. Measurement stages exclude selection-only imports before validating or
@@ -353,7 +357,7 @@ policy overwriting the other's lines or state. Logical rows live under
 
 Reset entrants and retained fill survivors execute at the regeneration boundary;
 a compatible actual execution already performed at that index can satisfy the
-new segment. A selection carry from an older index cannot. Pool screening is
+new segment. A selection carry from an older index cannot. Pool counting is
 not a segment dependency certificate. Carried composition membership
 (`carried_alive`) remains different from skipping execution with selection.
 Segment 1, `none`, and kept developer references consume the read-only baseline;
