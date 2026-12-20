@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -391,6 +392,39 @@ def test_premature_exit_runs_files_alone(tmp_path):
             dict(id='b.test.js::b > passes', file='b.test.js')]
     assert [m['state'] for m in classify(rows, run)] != ['pass', 'pass', 'pass']
     assert classify(rows, run)[2]['state'] == 'pass'
+
+
+@pytest.mark.javascript_integration
+def test_endless_test_is_stopped_and_its_file_set_aside(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js import adapter as module
+    monkeypatch.setattr(module, 'STALL_GRACE', 2)
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                 runner={'timeouts': {'build': 600, 'compile': 300, 'test_class': 1}}))
+    adapter = module.JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'a.test.js').write_text("describe('a', () => { it('passes', () => {}); });\n")
+    (base/'b.test.js').write_text("describe('b', () => { it('ok', () => {}); it('loops', () => { for (;;) {} }); });\n")
+    (base/'c.test.js').write_text("describe('c', () => { it('passes', () => {}); });\n")
+    (base/'d.test.js').write_text("for (;;) {}\n")
+    files = [base/name for name in ('a.test.js', 'b.test.js', 'c.test.js', 'd.test.js')]
+    started = time.monotonic()
+    run = adapter.run_tests(1, 'stall', 'mocha', base, files, [], coverage=False)
+    # Far below the limit of the whole run (test_class for every file, plus 60 seconds).
+    assert time.monotonic()-started < 45
+    assert run['timeouts'] == ['b.test.js', 'd.test.js'] and not run['crashes']
+    assert {i: u['state'] for i, u in run['units'].items()} == {'a.test.js::a > passes': 'pass', 'c.test.js::c > passes': 'pass'}
+    # The files that finish were run together, never one at a time.
+    runs = tmp_path/'exp/work/js/runs/stall'
+    assert sorted(p.name for p in runs.iterdir()) == ['all', 'all-2', 'all-3', 'file-1', 'file-3']
+    rows = [dict(id='b.test.js::b > ok', file='b.test.js'), dict(id='a.test.js::a > passes', file='a.test.js')]
+    assert [m['state'] for m in classify(rows, run)] == ['timeout', 'pass']
+    # A file that runs alone and does not finish is not run a second time.
+    run = adapter.run_tests(1, 'stall-one', 'mocha', base, [base/'b.test.js'], [], coverage=False)
+    assert run['timeouts'] == ['b.test.js']
+    assert [p.name for p in (tmp_path/'exp/work/js/runs/stall-one').iterdir()] == ['all']
 
 
 def test_measurement_key_names_the_package_folder(tmp_path):
