@@ -148,10 +148,8 @@ DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.j
 GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
-@pytest.mark.javascript_integration
-def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
-    if not shutil.which('node') or not shutil.which('npm'):
-        pytest.skip('Node.js and npm are required')
+def tiny_experiment(tmp_path, monkeypatch, generated, **settings):
+    """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
     (repo/'test').mkdir()
@@ -178,7 +176,7 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
             'range': {'branch': 'main', 'skip_untouched': 'main-sources'},
             'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
             'scope': {'rule': 'explicit', 'classes': ['src/stats.js']},
-            'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'},
+            'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'}, **settings,
             'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']}}]}
     (exp/'experiment.yaml').write_text(json.dumps(data))
     monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
@@ -186,12 +184,19 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     from test_survival.model import openrouter
 
     def fake_send(self, directory, body, prompt, key):
-        text = '###Test START##\n'+GENERATED+'###Test END##'
+        text = '###Test START##\n'+generated+'###Test END##'
         (directory/'response.md').write_text(text)
         return dict(status='ok', http_status=200), text
 
     monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
-    config = cfg.load(exp)
+    return exp, cfg.load(exp), repo, pipeline
+
+
+@pytest.mark.javascript_integration
+def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED)
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
     curve = [r for r in (exp/'results/survival.csv').read_text().splitlines()]
     assert curve[0].startswith('index,sha,date,subject,evaluated,dev_alive')
@@ -240,6 +245,46 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     (exp/'dev/js-tests-t/helper.js').write_text('module.exports = 1;\n')
     survive.run(exp, config)
     assert sorted(calls) == [(0, 'dev'), (2, 'dev')]
+
+
+
+# All three tests pass at t, where mean([]) throws. After the change mean([])
+# returns 0: the first test executes the changed line, the second never ends,
+# and the third is never reached.
+STALLING = """const tiny_stats = require('tiny-stats');
+describe('mean of nothing', function () {
+  it('is tolerated', function () { try { tiny_stats.mean([]); } catch (error) {} });
+  it('is retried', function () { try { while (tiny_stats.mean([]) === 0) {} } catch (error) {} });
+  it('comes last', function () {});
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_lines_lost_with_a_stopped_run_are_unmeasured(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_csv, read_json
+    from test_survival.js import adapter as module
+    monkeypatch.setattr(module, 'STALL_GRACE', 2)
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, STALLING,
+                                                  runner={'timeouts': {'build': 600, 'compile': 300, 'test_class': 1}})
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    curve = read_csv(exp/'results/survival.csv')
+    assert [r['ouedraogo_alive'] for r in curve if r['evaluated'] == 'yes'] == ['3', '0']
+    raw = read_json(exp/'results/raw/2-ouedraogo.json')
+    assert [(m['state'], 'lines' in m) for m in raw['methods']] == [('timeout', False)]*3
+    # The stopped process took the lines of all three tests with it, also those
+    # of the test that executed the changed line. None of them is a measured
+    # zero: no pair, and each break is unmeasured.
+    assert not [r for r in read_csv(exp/'results/per-test-changed-lines.csv') if r['group'] == 'ouedraogo']
+    commits = {r['group']: r for r in read_csv(exp/'results/per-test-changed-lines-commits.csv')}
+    assert (commits['ouedraogo']['executed'], commits['ouedraogo']['union_covered']) == ('0', '0')
+    assert commits['dev']['executed'] == '2'
+    tests = [r for r in read_csv(exp/'results/per-test-changed-lines-tests.csv') if r['group'] == 'ouedraogo']
+    assert [(r['commits_executed'], r['broke_touching'], r['broke_not_touching'], r['broke_unmeasured']) for r in tests] == [('0', '0', '0', '1')]*3
+    changed = read_csv(exp/'results/changed-lines.csv')[-1]
+    assert (changed['all_executable'], changed['all_ouedraogo_covered']) == ('1', '0')
 
 
 @pytest.mark.parametrize('build', [None, 'pnpm'])

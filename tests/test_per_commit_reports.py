@@ -78,17 +78,24 @@ def test_survival_outcomes_and_tables(tmp_path, monkeypatch):
     assert not (tmp_path/'results/first-failures.csv').exists()
 
 
-def test_per_test_files_accept_a_row_without_lines(tmp_path, monkeypatch):
-    # A JavaScript test of a file that timed out or crashed ran, and has no recorded lines.
+def test_per_test_files_leave_out_a_row_without_lines(tmp_path, monkeypatch):
+    # A JavaScript test of a file that timed out or crashed has no recorded lines:
+    # what it executed is unknown, which is not a measured zero.
     config, _ = measured(tmp_path, monkeypatch)
     path = next((tmp_path/'results/raw').glob('2-o.json*'))
     raw = read_json(path)
     (row,) = raw['methods']
     row['state'] = 'timeout'; del row['lines']
     write_json(path.with_name('2-o.json'), raw, compress=path.suffix == '.gz')
+    changes = read_csv(tmp_path/'results/state-changes.csv')
+    changes.append(dict(changes[0], group='o', id=row['id'], index='2', state='timeout', change='broke'))
+    write_csv(tmp_path/'results/state-changes.csv', changes, list(changes[0]))
     per_test.build(tmp_path, config)
-    pairs = {(int(r['index']), r['group']):r for r in read_csv(tmp_path/'results/per-test-changed-lines.csv') if r['group'] == 'o'}
-    assert (pairs[2,'o']['state'], pairs[2,'o']['covered']) == ('timeout','0')
+    assert not [r for r in read_csv(tmp_path/'results/per-test-changed-lines.csv') if (r['index'], r['group']) == ('2','o')]
+    commits = {(int(r['index']), r['group']):r for r in read_csv(tmp_path/'results/per-test-changed-lines-commits.csv')}
+    assert (commits[2,'o']['executed'], commits[4,'o']['executed']) == ('0','1')
+    (test,) = [r for r in read_csv(tmp_path/'results/per-test-changed-lines-tests.csv') if r['group'] == 'o']
+    assert (test['commits_executed'], test['broke_touching'], test['broke_not_touching'], test['broke_unmeasured']) == ('2','0','0','1')
 
 
 def test_per_test_files_agree_with_changed_lines(tmp_path, monkeypatch):

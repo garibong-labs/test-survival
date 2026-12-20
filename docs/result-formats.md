@@ -224,6 +224,12 @@ verdict decides this, also for a row whose coverage was repaired by a retry
 that ran: such a row contributes no line to the group union either. An index
 where a group's coverage is unavailable contributes no pairs for that group.
 
+A method whose record holds no lines at all forms no pair either: a JavaScript
+test of a file that timed out or crashed, whose lines went with the stopped
+process. What it executed is unknown, which is not a measured zero (a record
+with an empty list of lines is one), and it contributes no line to the group
+union.
+
 - `results/per-test-changed-lines.csv.gz`: `index,sha,group,id,state,executable,covered`,
   one row per pair. `executable` is the index's executable changed-line count
   and `covered` the number of those lines the method executed. Rows are written
@@ -243,7 +249,8 @@ where a group's coverage is unavailable contributes no pairs for that group.
   or an absent method counts as not touching, as does an index without an
   executable changed line). `broke_unmeasured` counts the `broke` events of a
   method that ran at an index whose changed-line coverage is unavailable for
-  the group: it may have executed a changed line.
+  the group, or whose own lines were not recorded there: it may have executed a
+  changed line.
 
 In Table 6 the union is line-weighted over all commits, while the per-test
 means are pair-weighted, so the two are not directly comparable.
