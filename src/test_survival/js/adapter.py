@@ -26,10 +26,8 @@ INSTALL_INPUTS = ('package.json', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.j
                   '.npmrc', '.yarnrc', '.yarnrc.yml', 'pnpm-workspace.yaml', '.pnpmfile.cjs')
 GENERATED_DIR = '.survival-generated'
 # A test run is stopped when no test has started for the test_class limit plus
-# this many seconds, and at most this many files are set aside for stopping a
-# group's run before the rest of the group is run one file at a time.
+# this many seconds.
 STALL_GRACE = 30
-STALL_RETRIES = 5
 
 
 class JavaScriptError(RuntimeError):
@@ -176,7 +174,13 @@ class JavaScriptAdapter:
                 stream.write(f'\n{exc}\n')
                 code = 'missing-tool'
             else:
-                code = self._wait(process, started+timeout, stall)
+                try:
+                    code = self._wait(process, started+timeout, stall)
+                except BaseException:
+                    # An interrupted wait must not leave the command running.
+                    process.kill()
+                    process.wait()
+                    raise
         return dict(command=command, exit_code=code, seconds=round(time.monotonic()-started, 3),
                     log=str(log.relative_to(self.exp)))
 
@@ -415,13 +419,10 @@ class JavaScriptAdapter:
 
     # Test runs -----------------------------------------------------------
     def run_tests(self, index, label, runner, base, files, production, *, coverage=True):
-        """Run test files in one process.
+        """Run test files in one process; on a crash or timeout, run each file alone.
 
-        A run that stops moving (a test in an endless loop) is stopped; the file
-        it was in is set aside and the other files are run again together. After
-        a crash or a timeout of the whole run, or when it is not known which
-        file stopped the run, each file is run alone. Files set aside are run
-        alone too, and are a timeout only when they do not finish alone either.
+        A run that stops moving (a test in an endless loop) is stopped without
+        waiting for the limit of the whole run, and counts as timed out.
 
         Returns {'units': {id: row}, 'load_errors': {file: message},
         'timeouts': [file], 'crashes': {file: excerpt}}.
@@ -433,33 +434,21 @@ class JavaScriptAdapter:
         result = dict(units={}, load_errors={}, timeouts=[], crashes={})
         if not files:
             return result
-        names = {file: Path(file).relative_to(base).as_posix() for file in files}
-        together, alone, singles = list(files), set(), {}
-        while together:
-            folder = runs/('all' if not alone else f'all-{len(alone)+1}')
-            batch = self._harness(index, folder, runner, base, together, production, coverage)
-            if batch['done']:
-                self._merge(result, batch)
-                break
-            # A test that hangs or kills the process hides the rest of the batch.
-            if len(together) == 1:
-                singles[together[0]] = batch  # this run was the file alone
-            stalled = next((f for f in together if names[f] == batch['stalled']), None)
-            if stalled is None or len(alone) == STALL_RETRIES:
-                alone.update(together)
-                break
-            alone.add(stalled)
-            together.remove(stalled)
+        batch = self._harness(index, runs/'all', runner, base, files, production, coverage)
+        if batch['done']:
+            self._merge(result, batch)
+            return result
+        # A test that hangs or kills the process hides the rest of the batch.
         for number, file in enumerate(files):
-            if file not in alone:
-                continue
-            single = singles.get(file) or self._harness(index, runs/f'file-{number}', runner, base, [file], production, coverage)
+            # A run of one file was that file alone already.
+            single = batch if len(files) == 1 else self._harness(index, runs/f'file-{number}', runner, base, [file], production, coverage)
             self._merge(result, single)
+            relative = Path(file).relative_to(base).as_posix()
             if not single['done']:
                 if single['exit'] in ('timeout', 'stalled'):
-                    result['timeouts'].append(names[file])
+                    result['timeouts'].append(relative)
                 else:
-                    result['crashes'][names[file]] = single['excerpt']
+                    result['crashes'][relative] = single['excerpt']
         return result
 
     @staticmethod
@@ -494,11 +483,9 @@ class JavaScriptAdapter:
                     events.append(json.loads(line))
                 except ValueError:
                     pass
-        starts = [e.get('file') for e in events if e.get('event') == 'start']
         return dict(units=[e for e in events if e.get('event') == 'unit'],
                     load_errors={e['file']: e['message'] for e in events if e.get('event') == 'load-error'},
                     done=any(e.get('event') == 'done' for e in events), exit=run['exit_code'],
-                    stalled=starts[-1] if run['exit_code'] == 'stalled' and starts else None,
                     excerpt=tail(folder/'output.log', 2000))
 
     def release(self, index):

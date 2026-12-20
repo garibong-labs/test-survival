@@ -78,6 +78,19 @@ def test_survival_outcomes_and_tables(tmp_path, monkeypatch):
     assert not (tmp_path/'results/first-failures.csv').exists()
 
 
+def test_per_test_files_accept_a_row_without_lines(tmp_path, monkeypatch):
+    # A JavaScript test of a file that timed out or crashed ran, and has no recorded lines.
+    config, _ = measured(tmp_path, monkeypatch)
+    path = next((tmp_path/'results/raw').glob('2-o.json*'))
+    raw = read_json(path)
+    (row,) = raw['methods']
+    row['state'] = 'timeout'; del row['lines']
+    write_json(path.with_name('2-o.json'), raw, compress=path.suffix == '.gz')
+    per_test.build(tmp_path, config)
+    pairs = {(int(r['index']), r['group']):r for r in read_csv(tmp_path/'results/per-test-changed-lines.csv') if r['group'] == 'o'}
+    assert (pairs[2,'o']['state'], pairs[2,'o']['covered']) == ('timeout','0')
+
+
 def test_per_test_files_agree_with_changed_lines(tmp_path, monkeypatch):
     config, jobs = measured(tmp_path, monkeypatch)
     count = len(jobs)

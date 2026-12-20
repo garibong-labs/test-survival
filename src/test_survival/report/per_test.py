@@ -104,7 +104,7 @@ def build(exp, config):
                 for t in raw['methods']:
                     if t['state'] in NOT_RUN:
                         continue
-                    hits={(f,n) for f,n in t['lines'] if n in executable.get(f,())}
+                    hits={(f,n) for f,n in t.get('lines') or () if n in executable.get(f,())}
                     union|=hits;covered.append(len(hits))
                     writer.writerow(dict(index=index,sha=row['sha'],group=g,id=t['id'],state=t['state'],executable=count,covered=len(hits)))
                     pairs+=1
