@@ -25,6 +25,9 @@ LOCKFILES = (('pnpm-lock.yaml', 'pnpm'), ('yarn.lock', 'yarn'), ('package-lock.j
 INSTALL_INPUTS = ('package.json', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json',
                   '.npmrc', '.yarnrc', '.yarnrc.yml', 'pnpm-workspace.yaml', '.pnpmfile.cjs')
 GENERATED_DIR = '.survival-generated'
+# A test run is stopped when no test has started for the test_class limit plus
+# this many seconds.
+STALL_GRACE = 30
 
 
 class JavaScriptError(RuntimeError):
@@ -155,7 +158,9 @@ class JavaScriptAdapter:
             env.update(extra)
         return env
 
-    def execute(self, command, cwd, log, timeout, env=None):
+    def execute(self, command, cwd, log, timeout, env=None, stall=None):
+        """Run a command. stall is (file, seconds): the command is also stopped,
+        with exit code 'stalled', when the file has not grown for that long."""
         log = Path(log)
         log.parent.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
@@ -163,16 +168,47 @@ class JavaScriptAdapter:
             stream.write('$ '+' '.join(command)+'\n')
             stream.flush()
             try:
-                process = subprocess.run(command, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, timeout=timeout,
-                                         env=env or self.environment(), stdin=subprocess.DEVNULL)
-                code = process.returncode
-            except subprocess.TimeoutExpired:
-                code = 'timeout'
+                process = subprocess.Popen(command, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT,
+                                           env=env or self.environment(), stdin=subprocess.DEVNULL)
             except FileNotFoundError as exc:
                 stream.write(f'\n{exc}\n')
                 code = 'missing-tool'
+            else:
+                try:
+                    code = self._wait(process, started+timeout, stall)
+                except BaseException:
+                    # An interrupted wait must not leave the command running.
+                    process.kill()
+                    process.wait()
+                    raise
         return dict(command=command, exit_code=code, seconds=round(time.monotonic()-started, 3),
                     log=str(log.relative_to(self.exp)))
+
+    @staticmethod
+    def _wait(process, deadline, stall):
+        watched, quiet = stall or (None, None)
+        size, moved = -1, time.monotonic()
+        while True:
+            current = time.monotonic()
+            if watched is not None:
+                try:
+                    grown = watched.stat().st_size
+                except OSError:
+                    grown = -1
+                if grown != size:
+                    size, moved = grown, current
+            if current >= deadline:
+                code = 'timeout'
+            elif watched is not None and current-moved >= quiet:
+                code = 'stalled'
+            else:
+                try:
+                    return process.wait(1 if watched is not None else deadline-current)
+                except subprocess.TimeoutExpired:
+                    continue
+            process.kill()
+            process.wait()
+            return code
 
     @contextmanager
     def install_lock(self):
@@ -385,6 +421,9 @@ class JavaScriptAdapter:
     def run_tests(self, index, label, runner, base, files, production, *, coverage=True):
         """Run test files in one process; on a crash or timeout, run each file alone.
 
+        A run that stops moving (a test in an endless loop) is stopped without
+        waiting for the limit of the whole run, and counts as timed out.
+
         Returns {'units': {id: row}, 'load_errors': {file: message},
         'timeouts': [file], 'crashes': {file: excerpt}}.
         """
@@ -401,11 +440,12 @@ class JavaScriptAdapter:
             return result
         # A test that hangs or kills the process hides the rest of the batch.
         for number, file in enumerate(files):
-            single = self._harness(index, runs/f'file-{number}', runner, base, [file], production, coverage)
+            # A run of one file was that file alone already.
+            single = batch if len(files) == 1 else self._harness(index, runs/f'file-{number}', runner, base, [file], production, coverage)
             self._merge(result, single)
             relative = Path(file).relative_to(base).as_posix()
             if not single['done']:
-                if single['exit'] == 'timeout':
+                if single['exit'] in ('timeout', 'stalled'):
                     result['timeouts'].append(relative)
                 else:
                     result['crashes'][relative] = single['excerpt']
@@ -429,8 +469,13 @@ class JavaScriptAdapter:
         Path(spec['out']).unlink(missing_ok=True)
         timeout = self.config['runner']['timeouts']['test_class']*max(len(files), 1)+60
         timeout = min(timeout, self.config['runner']['timeouts']['build']*4)
+        # The harness writes a record whenever a file starts to load and a test
+        # or hook starts, so a run that writes nothing for longer than one test
+        # may take is stuck in a test that will not end.
+        quiet = self.config['runner']['timeouts']['test_class']+STALL_GRACE
         run = self.execute(['node', str(runtime/'harness.js'), str(folder/'spec.json')], root, folder/'output.log', timeout,
-                           env=self.environment({'TAP_TIMEOUT': '0', 'TAP_BUFFER': '0', 'TAP_JOBS': '1', 'NO_COLOR': '1'}))
+                           env=self.environment({'TAP_TIMEOUT': '0', 'TAP_BUFFER': '0', 'TAP_JOBS': '1', 'NO_COLOR': '1'}),
+                           stall=(Path(spec['out']), quiet))
         events = []
         if Path(spec['out']).is_file():
             for line in Path(spec['out']).read_text().splitlines():

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -147,10 +148,8 @@ DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.j
 GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
-@pytest.mark.javascript_integration
-def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
-    if not shutil.which('node') or not shutil.which('npm'):
-        pytest.skip('Node.js and npm are required')
+def tiny_experiment(tmp_path, monkeypatch, generated, **settings):
+    """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
     (repo/'test').mkdir()
@@ -177,7 +176,7 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
             'range': {'branch': 'main', 'skip_untouched': 'main-sources'},
             'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
             'scope': {'rule': 'explicit', 'classes': ['src/stats.js']},
-            'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'},
+            'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'}, **settings,
             'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']}}]}
     (exp/'experiment.yaml').write_text(json.dumps(data))
     monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
@@ -185,12 +184,19 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     from test_survival.model import openrouter
 
     def fake_send(self, directory, body, prompt, key):
-        text = '###Test START##\n'+GENERATED+'###Test END##'
+        text = '###Test START##\n'+generated+'###Test END##'
         (directory/'response.md').write_text(text)
         return dict(status='ok', http_status=200), text
 
     monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
-    config = cfg.load(exp)
+    return exp, cfg.load(exp), repo, pipeline
+
+
+@pytest.mark.javascript_integration
+def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED)
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
     curve = [r for r in (exp/'results/survival.csv').read_text().splitlines()]
     assert curve[0].startswith('index,sha,date,subject,evaluated,dev_alive')
@@ -239,6 +245,46 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     (exp/'dev/js-tests-t/helper.js').write_text('module.exports = 1;\n')
     survive.run(exp, config)
     assert sorted(calls) == [(0, 'dev'), (2, 'dev')]
+
+
+
+# All three tests pass at t, where mean([]) throws. After the change mean([])
+# returns 0: the first test executes the changed line, the second never ends,
+# and the third is never reached.
+STALLING = """const tiny_stats = require('tiny-stats');
+describe('mean of nothing', function () {
+  it('is tolerated', function () { try { tiny_stats.mean([]); } catch (error) {} });
+  it('is retried', function () { try { while (tiny_stats.mean([]) === 0) {} } catch (error) {} });
+  it('comes last', function () {});
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_lines_lost_with_a_stopped_run_are_unmeasured(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_csv, read_json
+    from test_survival.js import adapter as module
+    monkeypatch.setattr(module, 'STALL_GRACE', 2)
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, STALLING,
+                                                  runner={'timeouts': {'build': 600, 'compile': 300, 'test_class': 1}})
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    curve = read_csv(exp/'results/survival.csv')
+    assert [r['ouedraogo_alive'] for r in curve if r['evaluated'] == 'yes'] == ['3', '0']
+    raw = read_json(exp/'results/raw/2-ouedraogo.json')
+    assert [(m['state'], 'lines' in m) for m in raw['methods']] == [('timeout', False)]*3
+    # The stopped process took the lines of all three tests with it, also those
+    # of the test that executed the changed line. None of them is a measured
+    # zero: no pair, and each break is unmeasured.
+    assert not [r for r in read_csv(exp/'results/per-test-changed-lines.csv') if r['group'] == 'ouedraogo']
+    commits = {r['group']: r for r in read_csv(exp/'results/per-test-changed-lines-commits.csv')}
+    assert (commits['ouedraogo']['executed'], commits['ouedraogo']['union_covered']) == ('0', '0')
+    assert commits['dev']['executed'] == '2'
+    tests = [r for r in read_csv(exp/'results/per-test-changed-lines-tests.csv') if r['group'] == 'ouedraogo']
+    assert [(r['commits_executed'], r['broke_touching'], r['broke_not_touching'], r['broke_unmeasured']) for r in tests] == [('0', '0', '0', '1')]*3
+    changed = read_csv(exp/'results/changed-lines.csv')[-1]
+    assert (changed['all_executable'], changed['all_ouedraogo_covered']) == ('1', '0')
 
 
 @pytest.mark.parametrize('build', [None, 'pnpm'])
@@ -391,6 +437,73 @@ def test_premature_exit_runs_files_alone(tmp_path):
             dict(id='b.test.js::b > passes', file='b.test.js')]
     assert [m['state'] for m in classify(rows, run)] != ['pass', 'pass', 'pass']
     assert classify(rows, run)[2]['state'] == 'pass'
+
+
+@pytest.mark.javascript_integration
+def test_endless_test_is_stopped_before_the_limit_of_the_run(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js import adapter as module
+    monkeypatch.setattr(module, 'STALL_GRACE', 2)
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                 runner={'timeouts': {'build': 600, 'compile': 300, 'test_class': 1}}))
+    adapter = module.JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    # a.test.js registers a hook on the root suite, which reaches b.test.js only
+    # when the two files run in one process.
+    (base/'a.test.js').write_text("beforeEach(function () { this.value = 42; });\ndescribe('a', () => { it('passes', () => {}); });\n")
+    (base/'b.test.js').write_text("describe('b', () => { it('reads', function () { if (this.value !== 42) throw new Error('no value'); }); });\n")
+    (base/'c.test.js').write_text("describe('c', () => { it('ok', () => {}); it('loops', () => { for (;;) {} }); });\n")
+    (base/'d.test.js').write_text("for (;;) {}\n")
+    names = ('a.test.js', 'b.test.js', 'c.test.js', 'd.test.js')
+    started = time.monotonic()
+    run = adapter.run_tests(1, 'stall', 'mocha', base, [base/name for name in names], [], coverage=False)
+    # Far below the limit of the whole run (test_class for every file, plus 60 seconds).
+    assert time.monotonic()-started < 45
+    assert run['timeouts'] == ['c.test.js', 'd.test.js'] and not run['crashes']
+    # As after any run that does not finish, every file was run alone.
+    runs = tmp_path/'exp/work/js/runs/stall'
+    assert sorted(p.name for p in runs.iterdir()) == ['all', 'file-0', 'file-1', 'file-2', 'file-3']
+    rows = [dict(id='a.test.js::a > passes', file='a.test.js'), dict(id='b.test.js::b > reads', file='b.test.js'),
+            dict(id='c.test.js::c > ok', file='c.test.js'), dict(id='c.test.js::c > loops', file='c.test.js')]
+    assert [m['state'] for m in classify(rows, run)] == ['pass', 'fail', 'timeout', 'timeout']
+    # Without the endless files the same two files finish together, and the hook reaches b.test.js.
+    run = adapter.run_tests(1, 'together', 'mocha', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
+    assert [m['state'] for m in classify(rows[:2], run)] == ['pass', 'pass']
+    # A file that runs alone and does not finish is not run a second time.
+    run = adapter.run_tests(1, 'stall-one', 'mocha', base, [base/'c.test.js'], [], coverage=False)
+    assert run['timeouts'] == ['c.test.js']
+    assert [p.name for p in (tmp_path/'exp/work/js/runs/stall-one').iterdir()] == ['all']
+
+
+def test_interrupted_command_is_stopped(tmp_path, monkeypatch):
+    import signal
+    import sys
+    from test_survival.js import adapter as module
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = module.JavaScriptAdapter(tmp_path/'exp', config)
+    started, real = [], subprocess.Popen
+
+    def recording(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module.subprocess, 'Popen', recording)
+    previous = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        for stall in (None, (tmp_path/'events.jsonl', 30)):
+            signal.setitimer(signal.ITIMER_REAL, 0.5)
+            with pytest.raises(KeyboardInterrupt):
+                adapter.execute([sys.executable, '-c', 'import time; time.sleep(60)'], tmp_path, tmp_path/'exp/sleep.log', 60, stall=stall)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    # Both commands were killed and reaped before the interrupt went on.
+    assert [process.returncode for process in started] == [-signal.SIGKILL, -signal.SIGKILL]
 
 
 def test_measurement_key_names_the_package_folder(tmp_path):

@@ -7,6 +7,10 @@
 //        coverage, mocha}
 // The output file receives one JSON object per line: {"event": "load-error"},
 // {"event": "unit"} for every finished test, and {"event": "done"} at the end.
+// {"event": "start", "file": ...} is written at once whenever a file starts to
+// load and a test or hook starts to run. Verdicts are written only when the run
+// ends, so these records are how the adapter sees that the run still moves, and
+// which file it was in when it stopped moving (a test in an endless loop).
 const fs = require('fs');
 const path = require('path');
 const { LineCoverage, NoCoverage } = require('./coverage');
@@ -23,6 +27,12 @@ function emit(record) {
 
 function relative(file) {
   return path.relative(spec.base, file).split(path.sep).join('/');
+}
+
+// file: the test file the run is entering, relative to the base, or null when
+// it is not known (a hook of the root suite).
+function start(file) {
+  emit({ event: 'start', file: file || null });
 }
 
 function message(error) {
@@ -140,6 +150,7 @@ async function runMocha() {
     const before = snapshot();
     suite.emit('pre-require', global, file, mocha);
     registering = relative(file);
+    start(registering);
     try {
       suite.emit('require', await requireOrImport(file), file, mocha);
     } catch (error) {
@@ -171,7 +182,11 @@ async function runMocha() {
   };
   process.on('exit', settle);
   const runner = mocha.run(() => { settle(); done(); realExit.call(process, 0); });
-  runner.on('test', () => coverage.reset());
+  runner.on('test', (test) => { start(fileOf(test)); coverage.reset(); });
+  runner.on('hook', (hook) => {
+    const owner = hook.file || (hook.ctx && hook.ctx.currentTest && hook.ctx.currentTest.file) || (hook.parent && hook.parent.file);
+    start(owner ? relative(owner) : null);
+  });
   runner.on('test end', (test) => {
     const lines = coverage.take();
     if (test.isPending()) return;
@@ -221,7 +236,7 @@ function runTap() {
           }
         });
       });
-      parent.on('subtestStart', () => coverage.reset());
+      parent.on('subtestStart', (child) => { start(child && child.__survival ? child.__survival.file : null); coverage.reset(); });
       parent.on('subtestEnd', (child) => {
         const own = child.__survival;
         if (!own || own.children) return;
@@ -245,6 +260,7 @@ function runTap() {
   // when that test creates its first subtest.
   for (const file of spec.files) {
     current = relative(file);
+    start(current);
     try {
       require(file);
     } catch (error) {

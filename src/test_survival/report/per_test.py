@@ -4,6 +4,11 @@ No Java is launched. A (method, index) pair exists for every group method that
 ran at an evaluated index with at least one executable changed line: passing
 or failing, executed there or carried by affected selection. Compile failures
 and absent methods did not run and form no pair.
+
+A method whose record holds no lines at all (a JavaScript test of a file that
+timed out or crashed: the process ended before its lines were written) forms
+no pair either. Its lines are unknown, not empty, so a break there is counted
+as unmeasured. A record with an empty list of lines is a measured zero.
 """
 from collections import defaultdict
 from contextlib import contextmanager
@@ -76,7 +81,7 @@ def build(exp, config):
     # Only a pair where the method broke is looked up again after the scan.
     breaks=[(c['group'],c['id'],int(c['index']),c['state']) for c in read_csv(results/'state-changes.csv') if c['change'] == 'broke']
     wanted={b[:3] for b in breaks}
-    touched=set();unmeasured=set()
+    touched=set();unmeasured=set();unknown=set()
     with pair_stream(results/FILES[0]) as writer:
         for row in read_csv(results/'changed-lines.csv'):
             index=int(row['index'])
@@ -104,6 +109,9 @@ def build(exp, config):
                 for t in raw['methods']:
                     if t['state'] in NOT_RUN:
                         continue
+                    if 'lines' not in t:
+                        unknown.add((g,t['id'],index))
+                        continue
                     hits={(f,n) for f,n in t['lines'] if n in executable.get(f,())}
                     union|=hits;covered.append(len(hits))
                     writer.writerow(dict(index=index,sha=row['sha'],group=g,id=t['id'],state=t['state'],executable=count,covered=len(hits)))
@@ -122,7 +130,7 @@ def build(exp, config):
         broke=defaultdict(lambda:[0,0,0])
         for group,name,index,state in breaks:
             # A method that did not compile or is absent executed no line at all.
-            known=state in NOT_RUN or (group,index) not in unmeasured
+            known=state in NOT_RUN or ((group,index) not in unmeasured and (group,name,index) not in unknown)
             broke[group,name][0 if (group,name,index) in touched else 1 if known else 2]+=1
         outcomes={(r['group'],r['id']):r['outcome'] for r in read_csv(results/'test-outcomes.csv')}
         tests=[dict(group=g,id=name,commits_executed=executed,commits_touching=touching,
