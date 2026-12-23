@@ -69,7 +69,8 @@ def developer_units(exp, config, adapter):
     runs = []
     production = adapter.production_files(adapter.root(0))
     for number in range(config['dev']['stable_runs']):
-        result = adapter.run_tests(0, f'scope/dev-run-{number+1}', runner, base, [base/f for f in files], production, coverage=False)
+        result = adapter.run_tests(0, f'scope/dev-run-{number+1}', runner, base, [base/f for f in files], production,
+                                   coverage=False, ui=config['javascript']['dev_mocha_ui'])
         runs.append(result)
         log(exp, f'scope: developer run {number+1}/{config["dev"]["stable_runs"]}: '
                  f'{sum(u["state"] == "pass" for u in result["units"].values())} passing tests', config)

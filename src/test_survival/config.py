@@ -190,7 +190,8 @@ DEV_GROUP = {
 JAVASCRIPT = {
     'sources': Field(list, ['src']), 'extensions': Field(list, ['.js', '.mjs', '.cjs']),
     'test_dir': Field(str, 'test'), 'test_pattern': Field(str, '**/*.test.js'),
-    'dev_runner': enum('tap', 'tap', 'mocha'), 'import_rewrite': Field(dict, {}),
+    'dev_runner': enum('tap', 'tap', 'mocha'), 'dev_mocha_ui': enum('bdd', 'bdd', 'tdd', 'exports'),
+    'import_rewrite': Field(dict, {}),
     'build_script': Field(str, 'build', nullable=True),
     'install': {'ignore_scripts': Field(bool, True)},
 }
@@ -408,6 +409,12 @@ LAST_CONTROL_COMMIT = '4cc0b43'
 # Every generated test counted by parsing and every developer test the build
 # runs at t enter the denominator; nothing is filtered by running it first.
 POPULATION_RULE = 'every-test-at-t'
+# node-tap developer files run one per process. While they shared a process, a
+# plan or an early end of one file's root test dropped the tests of the files
+# after it, so a scope completed then may have frozen only part of the
+# developer tests. Part of the identity of scope and of the stages that read
+# the frozen developer tests, for experiments whose developer runner is node-tap.
+TAP_RULE = 'process-per-file'
 LAST_SCREEN_COMMIT = '90066f8'
 
 
@@ -767,6 +774,10 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
         # The rule is a default the YAML may omit, so the written keys alone
         # cannot tell these results from ones measured under the removed rule.
         data = {**data, 'survival_rule': SURVIVAL_RULE, 'anchor_rule': ANCHOR_RULE}
+    if ((index == 1 or index >= 3) and c.get('project', {}).get('language') == 'javascript'
+            and c.get('javascript', {}).get('dev_runner', 'tap') == 'tap'):
+        # Not at the generate slot: what a group generated does not depend on it.
+        data = {**data, 'tap_rule': TAP_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
     return data

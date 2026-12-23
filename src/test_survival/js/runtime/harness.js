@@ -1,10 +1,12 @@
 'use strict';
 // Run JavaScript test files in one process and record, for each test (a Mocha
-// `it`, or a tap test without subtests), its verdict and the production lines
+// test, or a tap test without subtests), its verdict and the production lines
 // it executed. Usage: node harness.js <spec.json>
 //
 // spec: {root, production, runner: "mocha"|"tap", base, files, out, timeout_ms,
-//        coverage, mocha}
+//        coverage, mocha, ui}
+// ui is the Mocha interface the files are written for: "bdd" (the default),
+// "tdd" or "exports". The adapter gives a tap run one file at a time.
 // The output file receives one JSON object per line: {"event": "load-error"},
 // {"event": "unit"} for every finished test, and {"event": "done"} at the end.
 // {"event": "start", "file": ...} is written at once whenever a file starts to
@@ -120,7 +122,7 @@ const HOOK = /^"(before|after) (each|all)" hook/;
 async function runMocha() {
   const Mocha = require(spec.mocha);
   const { requireOrImport } = require(path.join(path.dirname(require.resolve(spec.mocha)), 'lib/nodejs/esm-utils'));
-  const mocha = new Mocha({ timeout: spec.timeout_ms, reporter: Mocha.reporters.Base, color: false });
+  const mocha = new Mocha({ ui: spec.ui || 'bdd', timeout: spec.timeout_ms, reporter: Mocha.reporters.Base, color: false });
   const suite = mocha.suite;
   // Everything a file can register on the root suite: suites, tests, root
   // hooks, exclusive (.only) selections and root settings. A file that fails to
@@ -158,8 +160,12 @@ async function runMocha() {
       restore(before);
       // An error thrown inside a describe callback leaves that suite on the
       // interface's stack, so every later file would declare its tests inside
-      // the discarded suite and they would never run. Bind a fresh interface.
+      // the discarded suite and they would never run. Bind a fresh interface,
+      // after removing the old one's listener: bdd and tdd listen on
+      // "pre-require", exports on "require". A listener left behind would
+      // register every test of the later files a second time.
       suite.removeAllListeners('pre-require');
+      suite.removeAllListeners('require');
       mocha.ui(mocha.options.ui);
     }
     registering = null;

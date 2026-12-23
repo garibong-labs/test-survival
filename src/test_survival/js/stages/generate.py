@@ -10,9 +10,51 @@ from ...tool_source import verify as verify_tools
 from ..generators.ktester import KTesterJavaScript
 from ..generators.ouedraogo import OuedraogoJavaScript
 from ..generators.testpilot import TestPilotJavaScript
-from .population import count_round, freeze, generated
+from .population import count_round, freeze, generated_files
 
 IMPLEMENTATIONS = {'ktester': KTesterJavaScript, 'ouedraogo': OuedraogoJavaScript, 'testpilot': TestPilotJavaScript}
+
+
+def saved_rounds(exp, config, generator, record):
+    """What the stop rule saw after a group's last saved round: the files with
+    tests of every round, and the tests counted over all rounds."""
+    history, kept = [], []
+    for entry in record['rounds']:
+        directory = exp/'generated'/generator['name']/entry['directory']
+        counted = read_json(directory/'population.json')
+        if counted is None:
+            # A round generated before tests were counted here (see freeze).
+            count_round(exp, config, generator, directory, [], files=generated_files(exp, directory))
+            counted = read_json(directory/'population.json')
+        known = {row['id'] for row in kept}
+        kept.extend(row for row in counted['kept'] if row['id'] not in known)
+        history.append(counted['funnel']['files_with_tests'])
+    return history, kept
+
+
+def standing_stop(exp, config, generator, record, ndev):
+    """The stop of a group's saved rounds as the stop rule decides it now, with
+    what the rule saw; 'next' when the saved rounds no longer end generation.
+
+    The group's fingerprint does not cover the number of developer tests, which
+    a repeated scope can change, so a stop decided by that number is decided again."""
+    history, kept, action = [], [], record['stopped']
+    if action == 'dev-matched':
+        history, kept = saved_rounds(exp, config, generator, record)
+        action = decision(generator['rounds'], len(record['rounds']), history, len(kept), ndev)
+    return action, history, kept
+
+
+def unfinished(exp, config):
+    """The generator groups whose saved rounds do not end generation: no stop is
+    recorded, or the number of developer tests no longer supports the stop."""
+    ndev = len(read_csv(exp/'dev/dev-denominator.csv'))
+    names = []
+    for g in config['generators']:
+        record = read_json(exp/'generated'/g['name']/'rounds.json') or {}
+        if not record.get('stopped') or standing_stop(exp, config, g, record, ndev)[0] == 'next':
+            names.append(g['name'])
+    return names
 
 
 def run(exp, config, group=None, force=False):
@@ -35,12 +77,20 @@ def run(exp, config, group=None, force=False):
         path = exp/'generated'/g['name']/'rounds.json'
         old = read_json(path, {})
         trusted = stage_current or saved.get('group_hashes', {}).get(g['name']) == digest
+        history, entries, kept, round_no = [], [], [], 1
         if (trusted or old.get('config_hash') in (digest, legacy_stage_hash(config, 'generate', g['name']))) and old.get('stopped'):
-            summaries.append(g['name']+': already generated')
-            continue
+            # The rounds already generated stay, also when generation continues.
+            action, history, kept = standing_stop(exp, config, g, old, ndev)
+            if action != 'next':
+                if action != old['stopped']:
+                    write_json(path, dict(old, stopped=action))
+                summaries.append(g['name']+': already generated')
+                continue
+            entries, round_no = list(old['rounds']), len(old['rounds'])+1
+            log(exp, f'generate: {g["name"]}: {len(kept)} tests counted no longer match {ndev} developer tests; '
+                     f'continuing with round{round_no}', config)
         if not force:
             verify_tools(exp, config, g['name'])
-        history, entries, kept, round_no = [], [], [], 1
         while True:
             result = IMPLEMENTATIONS[g['method']](exp, config, g).generate(round_no)
             label = f'round{round_no}'
@@ -56,6 +106,8 @@ def run(exp, config, group=None, force=False):
             else:
                 break
         summaries.append(g['name']+': '+action)
-    # A group-only run leaves the populations to the run that generates the last group.
-    summaries.append(freeze(exp, config) if generated(exp, config) else 'populations fixed once every group is generated')
+    # A group-only run leaves the populations to the run that generates the last
+    # group, and does not generate for the groups it was not asked for.
+    waiting = unfinished(exp, config)
+    summaries.append('populations fixed once every group is generated (not yet: '+', '.join(waiting)+')' if waiting else freeze(exp, config))
     return '; '.join(summaries)

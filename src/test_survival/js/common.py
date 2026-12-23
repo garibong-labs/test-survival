@@ -203,15 +203,16 @@ def run_group(adapter, index, group, rows, label, *, coverage=True, production=N
     if group in dev_groups(config):
         base = adapter.place_dev_tests(index)
         runner = config['javascript']['dev_runner']
+        ui = config['javascript']['dev_mocha_ui']
         paths = [base/f for f in files]
     else:
         base, placed = adapter.place_generated(index, group, files)
-        runner = 'mocha'
+        runner, ui = 'mocha', 'bdd'
         paths = [placed[f] for f in files]
     if production is None:
         production = adapter.production_files(adapter.root(index))
     expected = declared_at(rows, dict(zip(files, paths)), runner)
-    run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage)
+    run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage, ui=ui)
     return classify(expected, run), run
 
 

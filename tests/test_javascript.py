@@ -29,6 +29,8 @@ def test_javascript_configuration_and_generators():
         {'name': 'k', 'method': 'ktester', 'impl': 'native'},
         {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'}]))
     assert c['javascript']['sources'] == ['src'] and c['javascript']['dev_runner'] == 'tap'
+    assert c['javascript']['dev_mocha_ui'] == 'bdd'
+    assert validate(javascript(javascript={'dev_runner': 'mocha', 'dev_mocha_ui': 'exports'}))['javascript']['dev_mocha_ui'] == 'exports'
     assert c['generators'][2]['params']['max_snippets'] == 3
 
 
@@ -38,6 +40,7 @@ def test_javascript_configuration_and_generators():
     ({'generators': [{'name': 't', 'method': 'testpilot', 'impl': 'native'}]}, 'not implemented for javascript'),
     ({'range': {'skip_untouched': 'module'}}, 'range.skip_untouched'),
     ({'javascript': {'sources': ['../src']}}, 'relative paths'),
+    ({'javascript': {'dev_mocha_ui': 'qunit'}}, 'javascript.dev_mocha_ui'),
     ({'dev': {'groups': [{'name': 'dev'}, {'name': 'sub', 'derive_from': 'dev'}]}}, 'derived'),
 ])
 def test_javascript_rejects_java_only_settings(patch, message):
@@ -148,8 +151,11 @@ DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.j
 GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
-def tiny_experiment(tmp_path, monkeypatch, generated, **settings):
-    """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file."""
+def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=None, groups=('ouedraogo',), **settings):
+    """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file.
+
+    dev_tests replaces the developer test files of t: {file name: content};
+    rounds are the round settings of every generator group, groups their names."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
     (repo/'test').mkdir()
@@ -162,7 +168,8 @@ def tiny_experiment(tmp_path, monkeypatch, generated, **settings):
     (repo/'package.json').write_text(json.dumps(PACKAGE))
     (repo/'src/stats.js').write_text(SOURCE_V1)
     (repo/'index.js').write_text('module.exports = require("./src/stats.js");\n')
-    (repo/'test/mean.test.js').write_text(DEV_TEST)
+    for name, text in (dev_tests or {'mean.test.js': DEV_TEST}).items():
+        (repo/'test'/name).write_text(text)
     commit('t')
     subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
     (repo/'README.md').write_text('docs\n')
@@ -177,7 +184,8 @@ def tiny_experiment(tmp_path, monkeypatch, generated, **settings):
             'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
             'scope': {'rule': 'explicit', 'classes': ['src/stats.js']},
             'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'}, **settings,
-            'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']}}]}
+            'generators': [{'name': name, 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']},
+                            **({'rounds': rounds} if rounds else {})} for name in groups]}
     (exp/'experiment.yaml').write_text(json.dumps(data))
     monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
     from test_survival import config as cfg, pipeline
@@ -246,6 +254,152 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     survive.run(exp, config)
     assert sorted(calls) == [(0, 'dev'), (2, 'dev')]
 
+
+
+EXPORTS_DEV_TEST = """const assert = require('assert');
+const stats = require('../index.js');
+module.exports = { mean: {
+  averages: () => assert.strictEqual(stats.mean([1, 3]), 2),
+  'rejects empty input': () => assert.throws(() => stats.mean([])),
+} };
+"""
+
+
+@pytest.mark.javascript_integration
+def test_exports_tests_are_counted_once_after_a_file_that_fails_to_load(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    # a.test.js is loaded first and throws. The interface bound again after it
+    # must not leave a second listener that registers the next file's tests twice.
+    exp, config, repo, pipeline = tiny_experiment(
+        tmp_path, monkeypatch, GENERATED,
+        dev_tests={'a.test.js': "throw new Error('does not load');\n", 'mean.test.js': EXPORTS_DEV_TEST},
+        javascript={'dev_runner': 'mocha', 'dev_mocha_ui': 'exports', 'import_rewrite': {'../index.js': 'tiny-stats'}})
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    at_t = json.loads((exp/'results/dev-at-t.json').read_text())
+    assert list(at_t['load_errors']) == ['a.test.js'] and at_t['observed'] == 2
+    frozen = json.loads((exp/'results/frozen-denominators.json').read_text())
+    assert [r['id'] for r in frozen['dev']] == ['mean.test.js::mean > averages', 'mean.test.js::mean > rejects empty input']
+    curve = (exp/'results/survival.csv').read_text().splitlines()
+    rows = [dict(zip(curve[0].split(','), line.split(','))) for line in curve[1:]]
+    # Both tests pass at t; the change of mean breaks the second one.
+    assert [(r['dev_alive'], r['dev_broken']) for r in rows if r['evaluated'] == 'yes'] == [('2', '0'), ('1', '1')]
+
+
+@pytest.mark.javascript_integration
+def test_a_dev_matched_stop_is_decided_again_when_scope_finds_more_developer_tests(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages import scope
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, rounds={'max': 3, 'until_dev_matched': True})
+    # A finished experiment whose scope found one of the two developer tests, as
+    # a scope did while node-tap files shared a process. Each round generates one
+    # test, so generation stopped after round 1.
+    found = scope.developer_units
+    monkeypatch.setattr(scope, 'developer_units', lambda *arguments: found(*arguments)[:1])
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    first = read_json(exp/'generated/ouedraogo/rounds.json')
+    assert ([r['directory'] for r in first['rounds']], first['stopped']) == (['round1'], 'dev-matched')
+    response = next((exp/'generated/ouedraogo/round1').rglob('response.md'))
+    written = response.stat().st_mtime_ns
+    # Scope is repeated and finds both. The group's fingerprint is unchanged, so
+    # round 1 is kept, but one test no longer matches two developer tests.
+    monkeypatch.setattr(scope, 'developer_units', found)
+    write_json(exp/'state/scope.json', dict(read_json(exp/'state/scope.json'), config_hash='another identity'))
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['scope', 'generate', 'survive', 'cover', 'report']
+    second = read_json(exp/'generated/ouedraogo/rounds.json')
+    assert ([r['directory'] for r in second['rounds']], second['stopped']) == (['round1', 'round2'], 'dev-matched')
+    assert second['rounds'][0] == first['rounds'][0] and second['config_hash'] == first['config_hash']
+    assert response.stat().st_mtime_ns == written
+    frozen = read_json(exp/'results/frozen-denominators.json')
+    assert (len(frozen['dev']), len(frozen['ouedraogo'])) == (2, 2)
+    curve = (exp/'results/survival.csv').read_text().splitlines()
+    assert dict(zip(curve[0].split(','), curve[-1].split(',')))['ouedraogo_alive'] == '2'
+    # Decided again against the same number of developer tests, the stop holds.
+    write_json(exp/'state/generate.json', dict(read_json(exp/'state/generate.json'), config_hash='another identity'))
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['generate', 'survive', 'cover', 'report']
+    assert read_json(exp/'generated/ouedraogo/rounds.json') == second
+
+
+@pytest.mark.javascript_integration
+def test_a_group_only_run_leaves_another_group_whose_dev_matched_stop_no_longer_holds_unfinished(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages import scope
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, groups=('ouedraogo', 'other'),
+                                                  rounds={'max': 3, 'until_dev_matched': True})
+
+    def rounds(name):
+        record = read_json(exp/'generated'/name/'rounds.json')
+        return [r['directory'] for r in record['rounds']], record['stopped']
+
+    def responses(name):
+        return {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated'/name).rglob('response.md')}
+
+    # As in the test above: a finished experiment whose scope found one of the
+    # two developer tests, then a scope that finds both.
+    found = scope.developer_units
+    monkeypatch.setattr(scope, 'developer_units', lambda *arguments: found(*arguments)[:1])
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    assert rounds('ouedraogo') == rounds('other') == (['round1'], 'dev-matched')
+    first = {name: responses(name) for name in ('ouedraogo', 'other')}
+    frozen = (exp/'results/frozen-denominators.json').read_bytes()
+    monkeypatch.setattr(scope, 'developer_units', found)
+    write_json(exp/'state/scope.json', dict(read_json(exp/'state/scope.json'), config_hash='another identity'))
+    assert pipeline.run(exp, config, until='scope', no_panel=True, no_progress=True) == ['scope']
+    # Generating for one group continues that group only. The other group is
+    # not generated for, but its one test no longer matches two developer tests:
+    # the populations are not fixed and generate is not completed.
+    assert pipeline.run(exp, config, stage='generate', group='ouedraogo', no_panel=True, no_progress=True) == ['generate']
+    assert rounds('ouedraogo') == (['round1', 'round2'], 'dev-matched')
+    assert rounds('other') == (['round1'], 'dev-matched') and responses('other') == first['other']
+    state = read_json(exp/'state/generate.json')
+    assert state['status'] == 'pending' and list(state['group_hashes']) == ['ouedraogo']
+    assert 'not yet: other' in state['notes']
+    assert (exp/'results/frozen-denominators.json').read_bytes() == frozen
+    # The next run continues the other group; the first group makes no model call.
+    selective = responses('ouedraogo')
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['generate', 'survive', 'cover', 'report']
+    assert rounds('other') == (['round1', 'round2'], 'dev-matched')
+    assert responses('ouedraogo') == selective
+    assert first['other'].items() <= responses('other').items()
+    assert {name: len(tests) for name, tests in read_json(exp/'results/frozen-denominators.json').items()} == {'dev': 2, 'ouedraogo': 2, 'other': 2}
+    curve = (exp/'results/survival.csv').read_text().splitlines()
+    last = dict(zip(curve[0].split(','), curve[-1].split(',')))
+    assert (last['ouedraogo_alive'], last['other_alive']) == ('2', '2')
+    state = read_json(exp/'state/generate.json')
+    assert state['status'] == 'completed' and sorted(state['group_hashes']) == ['other', 'ouedraogo']
+
+
+def test_a_scope_completed_before_tap_files_ran_alone_is_repeated(tmp_path):
+    from test_survival.config import STAGES, TAP_RULE, canonical_hash, stage_hash, stage_inputs
+    from test_survival.io import read_json, write_json
+    from test_survival.pipeline import PipelineError, run
+    exp = tmp_path/'exp'
+    tap = validate(javascript(project={'repo': str(exp), 'language': 'javascript', 'build': 'npm'}))
+    mocha = validate(javascript(project={'repo': str(exp), 'language': 'javascript', 'build': 'npm'}, javascript={'dev_runner': 'mocha'}))
+    # The rule is part of scope and of every stage that reads the frozen
+    # developer tests, not of prepare or of what a generator group generated.
+    assert {stage for stage in STAGES if stage_inputs(tap, stage).get('tap_rule') == TAP_RULE} == set(STAGES)-{'prepare'}
+    assert 'tap_rule' not in stage_inputs(validate(javascript(generators=[{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}])),
+                                          'generate', 'o')
+    assert not any('tap_rule' in stage_inputs(mocha, stage) for stage in STAGES)
+    assert not any('tap_rule' in stage_inputs(validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(exp)}}), stage) for stage in STAGES)
+
+    calls = []
+    handlers = {stage: (lambda exp, config, stage=stage: calls.append(stage) or 'done') for stage in ('prepare', 'scope')}
+    assert run(exp, tap, until='scope', handlers=handlers, no_panel=True) == ['prepare', 'scope']
+    # The state such a scope left: completed, under the identity without the rule.
+    before = canonical_hash({k: v for k, v in stage_inputs(tap, 'scope').items() if k != 'tap_rule'})
+    assert before != stage_hash(tap, 'scope')
+    write_json(exp/'state/scope.json', dict(read_json(exp/'state/scope.json'), config_hash=before))
+    with pytest.raises(PipelineError, match='generate requires completed, current stage scope'):
+        run(exp, tap, stage='generate', handlers=handlers, no_panel=True)
+    calls.clear()
+    assert run(exp, tap, until='scope', handlers=handlers, no_panel=True) == ['scope']
+    assert calls == ['scope'] and read_json(exp/'state/scope.json')['config_hash'] == stage_hash(tap, 'scope')
 
 
 # All three tests pass at t, where mean([]) throws. After the change mean([])
@@ -437,6 +591,91 @@ def test_premature_exit_runs_files_alone(tmp_path):
             dict(id='b.test.js::b > passes', file='b.test.js')]
     assert [m['state'] for m in classify(rows, run)] != ['pass', 'pass', 'pass']
     assert classify(rows, run)[2]['state'] == 'pass'
+
+
+def test_tap_files_run_alone_and_mocha_files_together(tmp_path, monkeypatch):
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = tmp_path/'tests'
+    files = [base/'a.test.js', base/'b.test.js']
+    calls = []
+
+    def harness(index, folder, runner, base, files, production, coverage, ui='bdd'):
+        calls.append((folder.name, [f.name for f in files], ui))
+        unit = f'{files[0].name}::runs'
+        return dict(units=[dict(id=unit, file=files[0].name, state='pass')], load_errors={}, done=True, exit=0, excerpt='')
+
+    monkeypatch.setattr(adapter, '_harness', harness)
+    run = adapter.run_tests(1, 'tap', 'tap', base, files, [], coverage=False)
+    # A tap file is one root test, so it never shares a process with another file.
+    assert calls == [('file-0', ['a.test.js'], 'bdd'), ('file-1', ['b.test.js'], 'bdd')]
+    assert sorted(run['units']) == ['a.test.js::runs', 'b.test.js::runs'] and not run['crashes'] and not run['timeouts']
+    calls.clear()
+    adapter.run_tests(1, 'mocha', 'mocha', base, files, [], coverage=False, ui='exports')
+    assert calls == [('all', ['a.test.js', 'b.test.js'], 'exports')]
+
+
+TAP_ROOT_PLAN = """const t = require('tap');
+t.plan(1);
+t.test('planned', (t) => { t.ok(true); t.end(); });
+"""
+TAP_PLAIN = """const t = require('tap');
+t.test('first', (t) => { t.ok(true); t.end(); });
+t.test('second', (t) => { t.equal(1, 2); t.end(); });
+"""
+
+
+@pytest.mark.javascript_integration
+def test_tap_root_plan_of_one_file_does_not_end_the_next_file(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'package.json').write_text(json.dumps(dict(name='tap-files', version='1.0.0', devDependencies={'tap': '16.3.10'})))
+    subprocess.run(['npm', 'install', '--no-audit', '--no-fund', '--ignore-scripts'], cwd=base, check=True, timeout=300,
+                   capture_output=True)
+    (base/'a.test.js').write_text(TAP_ROOT_PLAN)
+    (base/'b.test.js').write_text(TAP_PLAIN)
+    run = adapter.run_tests(1, 'check', 'tap', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
+    # In one process the plan of a.test.js ends the root test before b.test.js
+    # adds its tests, and they are dropped without an error.
+    assert {i: u['state'] for i, u in run['units'].items()} == {
+        'a.test.js::planned': 'pass', 'b.test.js::first': 'pass', 'b.test.js::second': 'fail'}
+    assert not run['load_errors'] and not run['crashes'] and not run['timeouts']
+
+
+MOCHA_EXPORTS = """const assert = require('assert');
+module.exports = { numbers: { adds: () => assert.strictEqual(1 + 1, 2), fails: () => assert.strictEqual(1, 2) } };
+"""
+MOCHA_TDD = """const assert = require('assert');
+suite('numbers', () => { test('adds', () => assert.strictEqual(1 + 1, 2)); });
+"""
+
+
+@pytest.mark.javascript_integration
+def test_mocha_interface_of_the_developer_tests(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'e.test.js').write_text(MOCHA_EXPORTS)
+    (base/'t.test.js').write_text(MOCHA_TDD)
+    run = adapter.run_tests(1, 'exports', 'mocha', base, [base/'e.test.js'], [], coverage=False, ui='exports')
+    assert {i: u['state'] for i, u in run['units'].items()} == {
+        'e.test.js::numbers > adds': 'pass', 'e.test.js::numbers > fails': 'fail'}
+    run = adapter.run_tests(1, 'tdd', 'mocha', base, [base/'t.test.js'], [], coverage=False, ui='tdd')
+    assert {i: u['state'] for i, u in run['units'].items()} == {'t.test.js::numbers > adds': 'pass'}
+    # Under the default interface neither file gives a test: `suite` is not
+    # defined, and exported functions are not tests.
+    run = adapter.run_tests(1, 'bdd', 'mocha', base, [base/'e.test.js', base/'t.test.js'], [], coverage=False)
+    assert not run['units'] and list(run['load_errors']) == ['t.test.js']
 
 
 @pytest.mark.javascript_integration
@@ -816,7 +1055,8 @@ def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeyp
         def place_dev_tests(self, index): return frozen
         def root(self, index): return tmp_path
         def production_files(self, root): return []
-        def run_tests(self, index, label, runner, base, paths, production, coverage):
+        def run_tests(self, index, label, runner, base, paths, production, coverage, ui):
+            assert (runner, ui) == ('tap', 'bdd')
             return dict(units={'ok.test.js::runs': dict(id='ok.test.js::runs', file='ok.test.js', title='runs', state='fail')},
                         load_errors={'broken.test.js': "Cannot find module './missing'"}, timeouts=[], crashes={})
     reported = scope.developer_units(tmp_path, config, Adapter())
