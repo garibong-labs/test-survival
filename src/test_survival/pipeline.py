@@ -337,6 +337,11 @@ def _run(exp, config, *, selected, force=False, group=None, handlers=None, resen
             if current == 'generate' and group and handlers is None:
                 hashes = dict(state.get('group_hashes', {}))
                 hashes[group] = stage_hash(config, 'generate', group)
+                if not java:
+                    # Another group's saved rounds may no longer end its generation.
+                    from .js.stages.generate import unfinished
+                    for name in unfinished(exp, config):
+                        hashes.pop(name, None)
                 state['group_hashes'] = hashes
                 if any(hashes.get(g['name']) != stage_hash(config, 'generate', g['name']) for g in config['generators']):
                     state['status'] = 'pending'

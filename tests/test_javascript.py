@@ -151,11 +151,11 @@ DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.j
 GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
-def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=None, **settings):
+def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=None, groups=('ouedraogo',), **settings):
     """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file.
 
     dev_tests replaces the developer test files of t: {file name: content};
-    rounds are the generator's round settings."""
+    rounds are the round settings of every generator group, groups their names."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
     (repo/'test').mkdir()
@@ -184,8 +184,8 @@ def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=Non
             'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
             'scope': {'rule': 'explicit', 'classes': ['src/stats.js']},
             'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'}, **settings,
-            'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']},
-                            **({'rounds': rounds} if rounds else {})}]}
+            'generators': [{'name': name, 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']},
+                            **({'rounds': rounds} if rounds else {})} for name in groups]}
     (exp/'experiment.yaml').write_text(json.dumps(data))
     monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
     from test_survival import config as cfg, pipeline
@@ -320,6 +320,57 @@ def test_a_dev_matched_stop_is_decided_again_when_scope_finds_more_developer_tes
     write_json(exp/'state/generate.json', dict(read_json(exp/'state/generate.json'), config_hash='another identity'))
     assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['generate', 'survive', 'cover', 'report']
     assert read_json(exp/'generated/ouedraogo/rounds.json') == second
+
+
+@pytest.mark.javascript_integration
+def test_a_group_only_run_leaves_another_group_whose_dev_matched_stop_no_longer_holds_unfinished(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages import scope
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, groups=('ouedraogo', 'other'),
+                                                  rounds={'max': 3, 'until_dev_matched': True})
+
+    def rounds(name):
+        record = read_json(exp/'generated'/name/'rounds.json')
+        return [r['directory'] for r in record['rounds']], record['stopped']
+
+    def responses(name):
+        return {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated'/name).rglob('response.md')}
+
+    # As in the test above: a finished experiment whose scope found one of the
+    # two developer tests, then a scope that finds both.
+    found = scope.developer_units
+    monkeypatch.setattr(scope, 'developer_units', lambda *arguments: found(*arguments)[:1])
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    assert rounds('ouedraogo') == rounds('other') == (['round1'], 'dev-matched')
+    first = {name: responses(name) for name in ('ouedraogo', 'other')}
+    frozen = (exp/'results/frozen-denominators.json').read_bytes()
+    monkeypatch.setattr(scope, 'developer_units', found)
+    write_json(exp/'state/scope.json', dict(read_json(exp/'state/scope.json'), config_hash='another identity'))
+    assert pipeline.run(exp, config, until='scope', no_panel=True, no_progress=True) == ['scope']
+    # Generating for one group continues that group only. The other group is
+    # not generated for, but its one test no longer matches two developer tests:
+    # the populations are not fixed and generate is not completed.
+    assert pipeline.run(exp, config, stage='generate', group='ouedraogo', no_panel=True, no_progress=True) == ['generate']
+    assert rounds('ouedraogo') == (['round1', 'round2'], 'dev-matched')
+    assert rounds('other') == (['round1'], 'dev-matched') and responses('other') == first['other']
+    state = read_json(exp/'state/generate.json')
+    assert state['status'] == 'pending' and list(state['group_hashes']) == ['ouedraogo']
+    assert 'not yet: other' in state['notes']
+    assert (exp/'results/frozen-denominators.json').read_bytes() == frozen
+    # The next run continues the other group; the first group makes no model call.
+    selective = responses('ouedraogo')
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['generate', 'survive', 'cover', 'report']
+    assert rounds('other') == (['round1', 'round2'], 'dev-matched')
+    assert responses('ouedraogo') == selective
+    assert first['other'].items() <= responses('other').items()
+    assert {name: len(tests) for name, tests in read_json(exp/'results/frozen-denominators.json').items()} == {'dev': 2, 'ouedraogo': 2, 'other': 2}
+    curve = (exp/'results/survival.csv').read_text().splitlines()
+    last = dict(zip(curve[0].split(','), curve[-1].split(',')))
+    assert (last['ouedraogo_alive'], last['other_alive']) == ('2', '2')
+    state = read_json(exp/'state/generate.json')
+    assert state['status'] == 'completed' and sorted(state['group_hashes']) == ['other', 'ouedraogo']
 
 
 def test_a_scope_completed_before_tap_files_ran_alone_is_repeated(tmp_path):
