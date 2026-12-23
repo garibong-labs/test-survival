@@ -190,7 +190,8 @@ DEV_GROUP = {
 JAVASCRIPT = {
     'sources': Field(list, ['src']), 'extensions': Field(list, ['.js', '.mjs', '.cjs']),
     'test_dir': Field(str, 'test'), 'test_pattern': Field(str, '**/*.test.js'),
-    'dev_runner': enum('tap', 'tap', 'mocha'), 'import_rewrite': Field(dict, {}),
+    'dev_runner': enum('tap', 'tap', 'mocha'), 'dev_mocha_ui': enum('bdd', 'bdd', 'tdd', 'exports'),
+    'import_rewrite': Field(dict, {}),
     'build_script': Field(str, 'build', nullable=True),
     'install': {'ignore_scripts': Field(bool, True)},
 }

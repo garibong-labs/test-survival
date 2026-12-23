@@ -3,9 +3,9 @@
 Every commit is extracted with `git archive`, its dependencies are installed
 from its own lockfile, and its build script produces the files its package
 entry points to. Tests import the package by its name, so each commit's tests
-load that commit's published entry. Tests run in one Node.js process per group
-under the harness in `runtime/`, which records each test's verdict and the
-production lines it executed.
+load that commit's published entry. Tests run under the harness in `runtime/`,
+which records each test's verdict and the production lines it executed: Mocha
+files in one Node.js process per group, node-tap files in one process per file.
 """
 from contextlib import contextmanager
 import fcntl
@@ -418,11 +418,18 @@ class JavaScriptAdapter:
         return target, placed
 
     # Test runs -----------------------------------------------------------
-    def run_tests(self, index, label, runner, base, files, production, *, coverage=True):
-        """Run test files in one process; on a crash or timeout, run each file alone.
+    def run_tests(self, index, label, runner, base, files, production, *, coverage=True, ui='bdd'):
+        """Run Mocha test files in one process; on a crash or timeout, run each file alone.
+
+        node-tap files always run alone, one process per file, as the node-tap
+        command runs them: a file is one root test there, so in a shared
+        process a plan or an early end of one file's root test ends the tests
+        of the files after it without an error.
 
         A run that stops moving (a test in an endless loop) is stopped without
         waiting for the limit of the whole run, and counts as timed out.
+
+        ui is the Mocha interface the files are written for (bdd, tdd, exports).
 
         Returns {'units': {id: row}, 'load_errors': {file: message},
         'timeouts': [file], 'crashes': {file: excerpt}}.
@@ -434,14 +441,17 @@ class JavaScriptAdapter:
         result = dict(units={}, load_errors={}, timeouts=[], crashes={})
         if not files:
             return result
-        batch = self._harness(index, runs/'all', runner, base, files, production, coverage)
-        if batch['done']:
-            self._merge(result, batch)
-            return result
+        batch = None
+        if runner != 'tap':
+            batch = self._harness(index, runs/'all', runner, base, files, production, coverage, ui)
+            if batch['done']:
+                self._merge(result, batch)
+                return result
         # A test that hangs or kills the process hides the rest of the batch.
         for number, file in enumerate(files):
             # A run of one file was that file alone already.
-            single = batch if len(files) == 1 else self._harness(index, runs/f'file-{number}', runner, base, [file], production, coverage)
+            single = batch if batch is not None and len(files) == 1 else self._harness(
+                index, runs/f'file-{number}', runner, base, [file], production, coverage, ui)
             self._merge(result, single)
             relative = Path(file).relative_to(base).as_posix()
             if not single['done']:
@@ -457,14 +467,14 @@ class JavaScriptAdapter:
             result['units'].setdefault(row['id'], row)
         result['load_errors'].update(run['load_errors'])
 
-    def _harness(self, index, folder, runner, base, files, production, coverage):
+    def _harness(self, index, folder, runner, base, files, production, coverage, ui='bdd'):
         folder.mkdir(parents=True, exist_ok=True)
         root = self.root(index)
         runtime = self.runtime()
         spec = dict(root=str(root.resolve()), production=production, runner=runner, base=str(base),
                     files=[str(f) for f in files], out=str(folder/'events.jsonl'),
                     timeout_ms=self.config['runner']['timeouts']['test_class']*1000, coverage=coverage,
-                    mocha=str(runtime/'node_modules/mocha'))
+                    mocha=str(runtime/'node_modules/mocha'), ui=ui)
         write_json(folder/'spec.json', spec)
         Path(spec['out']).unlink(missing_ok=True)
         timeout = self.config['runner']['timeouts']['test_class']*max(len(files), 1)+60

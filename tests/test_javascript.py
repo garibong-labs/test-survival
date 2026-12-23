@@ -29,6 +29,8 @@ def test_javascript_configuration_and_generators():
         {'name': 'k', 'method': 'ktester', 'impl': 'native'},
         {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'}]))
     assert c['javascript']['sources'] == ['src'] and c['javascript']['dev_runner'] == 'tap'
+    assert c['javascript']['dev_mocha_ui'] == 'bdd'
+    assert validate(javascript(javascript={'dev_runner': 'mocha', 'dev_mocha_ui': 'exports'}))['javascript']['dev_mocha_ui'] == 'exports'
     assert c['generators'][2]['params']['max_snippets'] == 3
 
 
@@ -38,6 +40,7 @@ def test_javascript_configuration_and_generators():
     ({'generators': [{'name': 't', 'method': 'testpilot', 'impl': 'native'}]}, 'not implemented for javascript'),
     ({'range': {'skip_untouched': 'module'}}, 'range.skip_untouched'),
     ({'javascript': {'sources': ['../src']}}, 'relative paths'),
+    ({'javascript': {'dev_mocha_ui': 'qunit'}}, 'javascript.dev_mocha_ui'),
     ({'dev': {'groups': [{'name': 'dev'}, {'name': 'sub', 'derive_from': 'dev'}]}}, 'derived'),
 ])
 def test_javascript_rejects_java_only_settings(patch, message):
@@ -439,6 +442,91 @@ def test_premature_exit_runs_files_alone(tmp_path):
     assert classify(rows, run)[2]['state'] == 'pass'
 
 
+def test_tap_files_run_alone_and_mocha_files_together(tmp_path, monkeypatch):
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = tmp_path/'tests'
+    files = [base/'a.test.js', base/'b.test.js']
+    calls = []
+
+    def harness(index, folder, runner, base, files, production, coverage, ui='bdd'):
+        calls.append((folder.name, [f.name for f in files], ui))
+        unit = f'{files[0].name}::runs'
+        return dict(units=[dict(id=unit, file=files[0].name, state='pass')], load_errors={}, done=True, exit=0, excerpt='')
+
+    monkeypatch.setattr(adapter, '_harness', harness)
+    run = adapter.run_tests(1, 'tap', 'tap', base, files, [], coverage=False)
+    # A tap file is one root test, so it never shares a process with another file.
+    assert calls == [('file-0', ['a.test.js'], 'bdd'), ('file-1', ['b.test.js'], 'bdd')]
+    assert sorted(run['units']) == ['a.test.js::runs', 'b.test.js::runs'] and not run['crashes'] and not run['timeouts']
+    calls.clear()
+    adapter.run_tests(1, 'mocha', 'mocha', base, files, [], coverage=False, ui='exports')
+    assert calls == [('all', ['a.test.js', 'b.test.js'], 'exports')]
+
+
+TAP_ROOT_PLAN = """const t = require('tap');
+t.plan(1);
+t.test('planned', (t) => { t.ok(true); t.end(); });
+"""
+TAP_PLAIN = """const t = require('tap');
+t.test('first', (t) => { t.ok(true); t.end(); });
+t.test('second', (t) => { t.equal(1, 2); t.end(); });
+"""
+
+
+@pytest.mark.javascript_integration
+def test_tap_root_plan_of_one_file_does_not_end_the_next_file(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'package.json').write_text(json.dumps(dict(name='tap-files', version='1.0.0', devDependencies={'tap': '16.3.10'})))
+    subprocess.run(['npm', 'install', '--no-audit', '--no-fund', '--ignore-scripts'], cwd=base, check=True, timeout=300,
+                   capture_output=True)
+    (base/'a.test.js').write_text(TAP_ROOT_PLAN)
+    (base/'b.test.js').write_text(TAP_PLAIN)
+    run = adapter.run_tests(1, 'check', 'tap', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
+    # In one process the plan of a.test.js ends the root test before b.test.js
+    # adds its tests, and they are dropped without an error.
+    assert {i: u['state'] for i, u in run['units'].items()} == {
+        'a.test.js::planned': 'pass', 'b.test.js::first': 'pass', 'b.test.js::second': 'fail'}
+    assert not run['load_errors'] and not run['crashes'] and not run['timeouts']
+
+
+MOCHA_EXPORTS = """const assert = require('assert');
+module.exports = { numbers: { adds: () => assert.strictEqual(1 + 1, 2), fails: () => assert.strictEqual(1, 2) } };
+"""
+MOCHA_TDD = """const assert = require('assert');
+suite('numbers', () => { test('adds', () => assert.strictEqual(1 + 1, 2)); });
+"""
+
+
+@pytest.mark.javascript_integration
+def test_mocha_interface_of_the_developer_tests(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'e.test.js').write_text(MOCHA_EXPORTS)
+    (base/'t.test.js').write_text(MOCHA_TDD)
+    run = adapter.run_tests(1, 'exports', 'mocha', base, [base/'e.test.js'], [], coverage=False, ui='exports')
+    assert {i: u['state'] for i, u in run['units'].items()} == {
+        'e.test.js::numbers > adds': 'pass', 'e.test.js::numbers > fails': 'fail'}
+    run = adapter.run_tests(1, 'tdd', 'mocha', base, [base/'t.test.js'], [], coverage=False, ui='tdd')
+    assert {i: u['state'] for i, u in run['units'].items()} == {'t.test.js::numbers > adds': 'pass'}
+    # Under the default interface neither file gives a test: `suite` is not
+    # defined, and exported functions are not tests.
+    run = adapter.run_tests(1, 'bdd', 'mocha', base, [base/'e.test.js', base/'t.test.js'], [], coverage=False)
+    assert not run['units'] and list(run['load_errors']) == ['t.test.js']
+
+
 @pytest.mark.javascript_integration
 def test_endless_test_is_stopped_before_the_limit_of_the_run(tmp_path, monkeypatch):
     if not shutil.which('node') or not shutil.which('npm'):
@@ -816,7 +904,8 @@ def test_a_developer_file_no_run_reports_is_counted_by_parsing(tmp_path, monkeyp
         def place_dev_tests(self, index): return frozen
         def root(self, index): return tmp_path
         def production_files(self, root): return []
-        def run_tests(self, index, label, runner, base, paths, production, coverage):
+        def run_tests(self, index, label, runner, base, paths, production, coverage, ui):
+            assert (runner, ui) == ('tap', 'bdd')
             return dict(units={'ok.test.js::runs': dict(id='ok.test.js::runs', file='ok.test.js', title='runs', state='fail')},
                         load_errors={'broken.test.js': "Cannot find module './missing'"}, timeouts=[], crashes={})
     reported = scope.developer_units(tmp_path, config, Adapter())

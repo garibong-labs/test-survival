@@ -21,6 +21,7 @@ javascript:
   test_dir: test                        # developer tests at t, frozen and placed at this path in every commit
   test_pattern: "**/*.test.js"          # developer test files inside test_dir
   dev_runner: tap                       # tap | mocha: the runner the developer tests are written for
+  dev_mocha_ui: bdd                     # bdd | tdd | exports: the Mocha interface of the developer tests (mocha only)
   import_rewrite: {}                    # module specifier -> replacement in the frozen developer tests,
                                         # e.g. {"../dist/pkg.js": "pkg"} so they load each commit's published entry
   build_script: build                   # package.json script run after install; skipped when absent; null disables
