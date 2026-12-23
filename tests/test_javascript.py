@@ -151,8 +151,10 @@ DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.j
 GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
-def tiny_experiment(tmp_path, monkeypatch, generated, **settings):
-    """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file."""
+def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, **settings):
+    """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file.
+
+    dev_tests replaces the developer test files of t: {file name: content}."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
     (repo/'test').mkdir()
@@ -165,7 +167,8 @@ def tiny_experiment(tmp_path, monkeypatch, generated, **settings):
     (repo/'package.json').write_text(json.dumps(PACKAGE))
     (repo/'src/stats.js').write_text(SOURCE_V1)
     (repo/'index.js').write_text('module.exports = require("./src/stats.js");\n')
-    (repo/'test/mean.test.js').write_text(DEV_TEST)
+    for name, text in (dev_tests or {'mean.test.js': DEV_TEST}).items():
+        (repo/'test'/name).write_text(text)
     commit('t')
     subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
     (repo/'README.md').write_text('docs\n')
@@ -249,6 +252,65 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     survive.run(exp, config)
     assert sorted(calls) == [(0, 'dev'), (2, 'dev')]
 
+
+
+EXPORTS_DEV_TEST = """const assert = require('assert');
+const stats = require('../index.js');
+module.exports = { mean: {
+  averages: () => assert.strictEqual(stats.mean([1, 3]), 2),
+  'rejects empty input': () => assert.throws(() => stats.mean([])),
+} };
+"""
+
+
+@pytest.mark.javascript_integration
+def test_exports_tests_are_counted_once_after_a_file_that_fails_to_load(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    # a.test.js is loaded first and throws. The interface bound again after it
+    # must not leave a second listener that registers the next file's tests twice.
+    exp, config, repo, pipeline = tiny_experiment(
+        tmp_path, monkeypatch, GENERATED,
+        dev_tests={'a.test.js': "throw new Error('does not load');\n", 'mean.test.js': EXPORTS_DEV_TEST},
+        javascript={'dev_runner': 'mocha', 'dev_mocha_ui': 'exports', 'import_rewrite': {'../index.js': 'tiny-stats'}})
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    at_t = json.loads((exp/'results/dev-at-t.json').read_text())
+    assert list(at_t['load_errors']) == ['a.test.js'] and at_t['observed'] == 2
+    frozen = json.loads((exp/'results/frozen-denominators.json').read_text())
+    assert [r['id'] for r in frozen['dev']] == ['mean.test.js::mean > averages', 'mean.test.js::mean > rejects empty input']
+    curve = (exp/'results/survival.csv').read_text().splitlines()
+    rows = [dict(zip(curve[0].split(','), line.split(','))) for line in curve[1:]]
+    # Both tests pass at t; the change of mean breaks the second one.
+    assert [(r['dev_alive'], r['dev_broken']) for r in rows if r['evaluated'] == 'yes'] == [('2', '0'), ('1', '1')]
+
+
+def test_a_scope_completed_before_tap_files_ran_alone_is_repeated(tmp_path):
+    from test_survival.config import STAGES, TAP_RULE, canonical_hash, stage_hash, stage_inputs
+    from test_survival.io import read_json, write_json
+    from test_survival.pipeline import PipelineError, run
+    exp = tmp_path/'exp'
+    tap = validate(javascript(project={'repo': str(exp), 'language': 'javascript', 'build': 'npm'}))
+    mocha = validate(javascript(project={'repo': str(exp), 'language': 'javascript', 'build': 'npm'}, javascript={'dev_runner': 'mocha'}))
+    # The rule is part of scope and of every stage that reads the frozen
+    # developer tests, not of prepare or of what a generator group generated.
+    assert {stage for stage in STAGES if stage_inputs(tap, stage).get('tap_rule') == TAP_RULE} == set(STAGES)-{'prepare'}
+    assert 'tap_rule' not in stage_inputs(validate(javascript(generators=[{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}])),
+                                          'generate', 'o')
+    assert not any('tap_rule' in stage_inputs(mocha, stage) for stage in STAGES)
+    assert not any('tap_rule' in stage_inputs(validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(exp)}}), stage) for stage in STAGES)
+
+    calls = []
+    handlers = {stage: (lambda exp, config, stage=stage: calls.append(stage) or 'done') for stage in ('prepare', 'scope')}
+    assert run(exp, tap, until='scope', handlers=handlers, no_panel=True) == ['prepare', 'scope']
+    # The state such a scope left: completed, under the identity without the rule.
+    before = canonical_hash({k: v for k, v in stage_inputs(tap, 'scope').items() if k != 'tap_rule'})
+    assert before != stage_hash(tap, 'scope')
+    write_json(exp/'state/scope.json', dict(read_json(exp/'state/scope.json'), config_hash=before))
+    with pytest.raises(PipelineError, match='generate requires completed, current stage scope'):
+        run(exp, tap, stage='generate', handlers=handlers, no_panel=True)
+    calls.clear()
+    assert run(exp, tap, until='scope', handlers=handlers, no_panel=True) == ['scope']
+    assert calls == ['scope'] and read_json(exp/'state/scope.json')['config_hash'] == stage_hash(tap, 'scope')
 
 
 # All three tests pass at t, where mean([]) throws. After the change mean([])

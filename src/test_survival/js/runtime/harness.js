@@ -160,8 +160,12 @@ async function runMocha() {
       restore(before);
       // An error thrown inside a describe callback leaves that suite on the
       // interface's stack, so every later file would declare its tests inside
-      // the discarded suite and they would never run. Bind a fresh interface.
+      // the discarded suite and they would never run. Bind a fresh interface,
+      // after removing the old one's listener: bdd and tdd listen on
+      // "pre-require", exports on "require". A listener left behind would
+      // register every test of the later files a second time.
       suite.removeAllListeners('pre-require');
+      suite.removeAllListeners('require');
       mocha.ui(mocha.options.ui);
     }
     registering = null;
