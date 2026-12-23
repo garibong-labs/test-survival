@@ -10,9 +10,26 @@ from ...tool_source import verify as verify_tools
 from ..generators.ktester import KTesterJavaScript
 from ..generators.ouedraogo import OuedraogoJavaScript
 from ..generators.testpilot import TestPilotJavaScript
-from .population import count_round, freeze, generated
+from .population import count_round, freeze, generated, generated_files
 
 IMPLEMENTATIONS = {'ktester': KTesterJavaScript, 'ouedraogo': OuedraogoJavaScript, 'testpilot': TestPilotJavaScript}
+
+
+def saved_rounds(exp, config, generator, record):
+    """What the stop rule saw after a group's last saved round: the files with
+    tests of every round, and the tests counted over all rounds."""
+    history, kept = [], []
+    for entry in record['rounds']:
+        directory = exp/'generated'/generator['name']/entry['directory']
+        counted = read_json(directory/'population.json')
+        if counted is None:
+            # A round generated before tests were counted here (see freeze).
+            count_round(exp, config, generator, directory, [], files=generated_files(exp, directory))
+            counted = read_json(directory/'population.json')
+        known = {row['id'] for row in kept}
+        kept.extend(row for row in counted['kept'] if row['id'] not in known)
+        history.append(counted['funnel']['files_with_tests'])
+    return history, kept
 
 
 def run(exp, config, group=None, force=False):
@@ -35,12 +52,25 @@ def run(exp, config, group=None, force=False):
         path = exp/'generated'/g['name']/'rounds.json'
         old = read_json(path, {})
         trusted = stage_current or saved.get('group_hashes', {}).get(g['name']) == digest
+        history, entries, kept, round_no = [], [], [], 1
         if (trusted or old.get('config_hash') in (digest, legacy_stage_hash(config, 'generate', g['name']))) and old.get('stopped'):
-            summaries.append(g['name']+': already generated')
-            continue
+            # The group's fingerprint does not cover the number of developer
+            # tests, which a repeated scope can change. A stop that was decided
+            # by that number is decided again; the rounds already generated stay.
+            action = old['stopped']
+            if action == 'dev-matched':
+                history, kept = saved_rounds(exp, config, g, old)
+                action = decision(g['rounds'], len(old['rounds']), history, len(kept), ndev)
+            if action != 'next':
+                if action != old['stopped']:
+                    write_json(path, dict(old, stopped=action))
+                summaries.append(g['name']+': already generated')
+                continue
+            entries, round_no = list(old['rounds']), len(old['rounds'])+1
+            log(exp, f'generate: {g["name"]}: {len(kept)} tests counted no longer match {ndev} developer tests; '
+                     f'continuing with round{round_no}', config)
         if not force:
             verify_tools(exp, config, g['name'])
-        history, entries, kept, round_no = [], [], [], 1
         while True:
             result = IMPLEMENTATIONS[g['method']](exp, config, g).generate(round_no)
             label = f'round{round_no}'

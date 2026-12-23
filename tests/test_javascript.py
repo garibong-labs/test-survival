@@ -151,10 +151,11 @@ DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.j
 GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
-def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, **settings):
+def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=None, **settings):
     """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file.
 
-    dev_tests replaces the developer test files of t: {file name: content}."""
+    dev_tests replaces the developer test files of t: {file name: content};
+    rounds are the generator's round settings."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
     (repo/'test').mkdir()
@@ -183,7 +184,8 @@ def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, **settings
             'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
             'scope': {'rule': 'explicit', 'classes': ['src/stats.js']},
             'survival': {'execution': 'batch'}, 'coverage': {'universe': 'production'}, **settings,
-            'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']}}]}
+            'generators': [{'name': 'ouedraogo', 'method': 'ouedraogo', 'impl': 'native', 'params': {'prompts': ['ZSL']},
+                            **({'rounds': rounds} if rounds else {})}]}
     (exp/'experiment.yaml').write_text(json.dumps(data))
     monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
     from test_survival import config as cfg, pipeline
@@ -282,6 +284,42 @@ def test_exports_tests_are_counted_once_after_a_file_that_fails_to_load(tmp_path
     rows = [dict(zip(curve[0].split(','), line.split(','))) for line in curve[1:]]
     # Both tests pass at t; the change of mean breaks the second one.
     assert [(r['dev_alive'], r['dev_broken']) for r in rows if r['evaluated'] == 'yes'] == [('2', '0'), ('1', '1')]
+
+
+@pytest.mark.javascript_integration
+def test_a_dev_matched_stop_is_decided_again_when_scope_finds_more_developer_tests(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages import scope
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, rounds={'max': 3, 'until_dev_matched': True})
+    # A finished experiment whose scope found one of the two developer tests, as
+    # a scope did while node-tap files shared a process. Each round generates one
+    # test, so generation stopped after round 1.
+    found = scope.developer_units
+    monkeypatch.setattr(scope, 'developer_units', lambda *arguments: found(*arguments)[:1])
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    first = read_json(exp/'generated/ouedraogo/rounds.json')
+    assert ([r['directory'] for r in first['rounds']], first['stopped']) == (['round1'], 'dev-matched')
+    response = next((exp/'generated/ouedraogo/round1').rglob('response.md'))
+    written = response.stat().st_mtime_ns
+    # Scope is repeated and finds both. The group's fingerprint is unchanged, so
+    # round 1 is kept, but one test no longer matches two developer tests.
+    monkeypatch.setattr(scope, 'developer_units', found)
+    write_json(exp/'state/scope.json', dict(read_json(exp/'state/scope.json'), config_hash='another identity'))
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['scope', 'generate', 'survive', 'cover', 'report']
+    second = read_json(exp/'generated/ouedraogo/rounds.json')
+    assert ([r['directory'] for r in second['rounds']], second['stopped']) == (['round1', 'round2'], 'dev-matched')
+    assert second['rounds'][0] == first['rounds'][0] and second['config_hash'] == first['config_hash']
+    assert response.stat().st_mtime_ns == written
+    frozen = read_json(exp/'results/frozen-denominators.json')
+    assert (len(frozen['dev']), len(frozen['ouedraogo'])) == (2, 2)
+    curve = (exp/'results/survival.csv').read_text().splitlines()
+    assert dict(zip(curve[0].split(','), curve[-1].split(',')))['ouedraogo_alive'] == '2'
+    # Decided again against the same number of developer tests, the stop holds.
+    write_json(exp/'state/generate.json', dict(read_json(exp/'state/generate.json'), config_hash='another identity'))
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['generate', 'survive', 'cover', 'report']
+    assert read_json(exp/'generated/ouedraogo/rounds.json') == second
 
 
 def test_a_scope_completed_before_tap_files_ran_alone_is_repeated(tmp_path):
