@@ -12,7 +12,7 @@ You'll be provided with:
 Code Quality:
 - Include clear comments explaining each test scenario.
 - Ensure code is clean, understandable, and maintainable.
-- Do not access functions or variables that the package does not export.
+- Do not access functions or variables that the {holder} does not export.
 - Include all necessary require statements; code must be free of syntax errors.
 
 **Test Structure:**
@@ -39,4 +39,7 @@ here's the existing test cases:
 {cases_json}
 ```
 {context}
+@input{how the test reaches the function}
+{usage}
+
 @output{test class}: output the code wrapped in a Markdown code block ```javascript at the beginning and ``` at the end.

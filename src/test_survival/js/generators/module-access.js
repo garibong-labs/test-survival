@@ -1,18 +1,24 @@
 'use strict';
 // How a test reaches one module file under the package name.
 // Usage, from the folder tests run in:
-//   node module-access.js <answer file> <test folder> <module file> <variable> <specifier>...
+//   node module-access.js <answer file> <test folder> <runtime folder> <module file> <variable> <specifier>...
 // <test folder> is a folder whose node_modules holds the package, as a test's
 // folder does. The answer file gets the first specifier that loads that very
 // file, the functions the loaded module exposes (the keys that lead to each,
 // as exports.js finds them for the package) and a name a CommonJS test can
-// declare for the module. No answer file is written when no specifier loads it.
+// declare for the module. A module can expose another file's function, also
+// under the name of a function of its own: `own` says that the module file
+// defines the exposed function (defining-file.js). No answer file is written
+// when no specifier loads it.
 const fs = require('fs');
 const path = require('path');
 const write = fs.writeFileSync;
-const [out, folder, file, wanted, ...specifiers] = process.argv.slice(2);
+const { Definitions } = require('./defining-file');
+const [out, folder, runtime, file, wanted, ...specifiers] = process.argv.slice(2);
+const definitions = new Definitions(runtime);
 const load = require('module').createRequire(path.join(folder, 'test.js'));
 const real = fs.realpathSync(file);
+const own = (item) => definitions.among(item, [real]) === 0;
 // Names a test already uses: Node's assert and Mocha's interface.
 const used = new Set(['assert', 'describe', 'context', 'it', 'specify', 'before', 'after', 'beforeEach', 'afterEach',
   'xdescribe', 'xcontext', 'xit', 'xspecify', 'run']);
@@ -41,11 +47,11 @@ for (const specifier of specifiers) {
     for (const key of Object.keys(value)) {
       let item;
       try { item = value[key]; } catch (error) { continue; }
-      if (typeof item === 'function') functions.push({ keys: [...keys, key], name: item.name || key });
+      if (typeof item === 'function') functions.push({ keys: [...keys, key], name: item.name || key, own: own(item) });
       else if (item && typeof item === 'object') visit(item, [...keys, key]);
     }
   };
-  if (typeof loaded === 'function') functions.push({ keys: [], name: loaded.name || '' });
+  if (typeof loaded === 'function') functions.push({ keys: [], name: loaded.name || '', own: own(loaded) });
   visit(loaded, []);
   write(out, JSON.stringify({ specifier, variable, functions }));
   break;

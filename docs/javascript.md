@@ -85,7 +85,7 @@ All three generators run. The prompts and model settings come from the same `gen
 | Generator | `impl` | What runs |
 |---|---|---|
 | Ouédraogo | `native` | The five prompt styles (ZSL, FSL, CoT, ToT, GToT), translated from JUnit 4 to Mocha with Node's `assert`. One file per module and prompt. After the module's source the prompt says how a test reaches it (see below). |
-| KTester | `native` | A JavaScript rebuild of the five KTester steps: framework initialization, condition, input-output and exception test-case design, code generation, merge into one file with tree-sitter, then the repair loop (`fix_tries`) that removes failing or hanging tests. The author tool is Java-only. |
+| KTester | `native` | A JavaScript rebuild of the five KTester steps: framework initialization, condition, input-output and exception test-case design, code generation, merge into one file with tree-sitter, then the repair loop (`fix_tries`) that removes failing or hanging tests. The author tool is Java-only. One file per function that a test can reach by a name (see below). |
 | TestPilot | `author-tool` | testpilot2 itself. It explores the package, its API list is filtered to the scope functions, and it generates Mocha tests through the configured model endpoint. Optional `params.template` (`singletest` or `suite`) and `params.time_limit` (seconds) are passed to it. |
 
 The paper's prompt gives the model the source of the class under test, and a Java test placed in the class's package reaches that class without being told how. A JavaScript test has to import something, so the Ouédraogo prompt ends with these lines after the module's source:
@@ -94,7 +94,17 @@ The paper's prompt gives the model the source of the class under test, and a Jav
 - When a test cannot load the file that way (the package's `exports` map leaves it out, Node cannot load the source as it is, or the module does not load within `runner.timeouts.compile`), the prompt gives the package import and lists the functions the package exposes.
 - In both cases it lists the functions that are not exposed, which a test can reach only through the exposed ones, and tells the model to import nothing but Node's built-in modules and the package.
 
-Which modules a test can load is checked by loading each one in its own Node process, run in the checkout as tests are and resolved from a test's folder. The result is saved in `population/js-module-access.json` and checked again when the focal context, the `javascript` settings (install and build among them), `project.build` or `runner.timeouts.compile` change. KTester and TestPilot are not told this: they test the functions the package exposes.
+KTester writes one test file per function, so it needs a name that leads a test to that very function. Its targets and prompts follow the same rule:
+
+- A function is a target when its module file, loaded as above, exposes it. The module can also expose another file's function under the same name, so the exposed function counts only when the module file defines it. The framework, code and repair prompts give the `require` line of the module file and the expression that calls the function through it.
+- Any other function is a target when the package exposes it and the scope file defines the exposed function. The prompts give the package import and the call through the package, also when the package itself is the function or the key is not an identifier (`pkg["times-two"]`).
+- The defining file of an exposed function is the file V8 compiled it from or, for built code, the source that the bundle's source map names for the function's position. These are the two cases in which coverage is counted in a production file. A function of the same name or the same text in another file does not count, and a bundle without a source map gives no target.
+- A function that no name leads to is not a target. The prompts tell the model to import nothing but Node's built-in modules and the package.
+- A saved generation is reused only when it was made for the same way of reaching the function. All saved generations are checked before the first model call, and so is the first model call of every target that was started and not finished; `generate` stops and asks for `--force` when one does not match.
+
+Two scope files whose paths differ only by a dot and a slash (`src/a.b.js`, `src/a/b.js`) get folder names of their own under `generated/` (the dotted path and a digest of the file path); every other file keeps its dotted path.
+
+Which modules a test can load is checked by loading each one in its own Node process, run in the checkout as tests are and resolved from a test's folder. The same file records which scope file defines each function the package exposes. It is saved in `population/js-module-access.json` and checked again when the focal context, the `javascript` settings (install and build among them), `project.build` or `runner.timeouts.compile` change. TestPilot is not told this: testpilot2 explores the package itself and tests the functions the package exposes.
 
 ## Not available for JavaScript
 

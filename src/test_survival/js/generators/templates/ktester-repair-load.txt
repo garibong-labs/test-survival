@@ -4,7 +4,7 @@ Use the following steps to guide your analysis and correction process:
 1. Review the provided JavaScript code for any syntactical or logical errors.
 2. Analyze the loading feedback to understand the specific errors and their locations within the code.
 3. Apply necessary corrections to the code based on the feedback, and output the compelete correct code.
-The code is a Mocha test file. It must load the code under test from the npm package `{package}` (for example `const {variable} = require('{package}');`), not from a relative path. Fix the test file only: do not implement, copy or modify the code under test.
+The code is a Mocha test file. {usage} It must not load the code under test from a relative path. Fix the test file only: do not implement, copy or modify the code under test.
 The JavaScript code you need to fix is provided below:
 ```javascript
 {code_to_fix}
