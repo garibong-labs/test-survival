@@ -784,16 +784,32 @@ def test_focal_context_is_rebuilt_for_another_package(tmp_path, monkeypatch):
 def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, monkeypatch):
     if not shutil.which('node'):
         pytest.skip('Node.js is required')
+    import re
     from test_survival.io import read_json, write_json
     from test_survival.js.adapter import JavaScriptAdapter
     from test_survival.js.generators import context
     exp = tmp_path/'exp'
     write_json(exp/'results/anchor.json', dict(sha='abc'))
-    files = {'lib/open.js': 'exports.twice = function twice(x) { return 2 * x; };\nfunction inner() {}\n',
+    twice = 'function twice(x) { return 2 * x; }\n'
+    files = {'lib/open.js': twice+'exports.twice = twice;\nfunction inner() {}\n',
+             # Keeps the process alive after it loads.
              'lib/class.js': 'module.exports = function build() { return 1; };\nsetInterval(() => {}, 1000);\n',
              'lib/broken.js': 'console.log("loading");\nthrow new Error("needs a browser");\n',
+             # Names a CommonJS file already binds, and one a strict file cannot declare.
+             'lib/module.js': twice+'exports.twice = twice;\n', 'lib/exports.js': twice+'exports.twice = twice;\n',
+             'lib/eval.js': twice+'exports.twice = twice;\n', 'lib/it.js': twice+'exports.twice = twice;\n',
+             # Keys that are not identifiers.
+             'lib/odd.js': twice+'function half(x) { return x / 2; }\n'
+                           'module.exports = {"times-two": twice, nested: {"a.b": half}};\n',
+             # Prints JSON of its own when the process ends.
+             'lib/loud.js': twice+'exports.twice = twice;\nconsole.log("{}");\n'
+                            'process.on("exit", () => console.log(JSON.stringify({status: "finished"})));\n',
+             # Reads a file of the folder tests run in while it loads.
+             'lib/reads.js': twice+'exports.twice = twice;\nexports.name = JSON.parse(require("fs").readFileSync("./package.json")).name;\n',
              'index.js': 'exports.twice = require("./lib/open").twice;\n'}
-    functions = {'lib/open.js': ['twice', 'inner'], 'lib/class.js': ['build'], 'lib/broken.js': ['never']}
+    functions = {file: ['twice'] for file in files if file != 'index.js'}
+    functions.update({'lib/open.js': ['twice', 'inner'], 'lib/class.js': ['build'], 'lib/broken.js': ['never'],
+                      'lib/odd.js': ['twice', 'half']})
     write_json(exp/'population/scope.json', dict(classes=[dict(file=f, functions=names) for f, names in functions.items()]))
     for module, package in (('free', {}), ('closed', {'exports': {'.': './index.js'}})):
         root = tmp_path/'checkout'/module
@@ -810,13 +826,12 @@ def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, mo
         saved = (exp/'population/js-focal.json').read_bytes()
         access = context.module_access(exp, config, focal)
         assert (exp/'population/js-focal.json').read_bytes() == saved
-        assert read_json(exp/'population/js-module-access.json')['identity'] == focal['identity']
-        return access, {m['key']: context.usage(focal, m, access.get(m['key'])) for m in focal['modules']}
+        assert read_json(exp/'population/js-module-access.json')['identity']['context'] == focal['identity']
+        return config, access, {m['key']: context.usage(focal, m, access.get(m['key'])) for m in focal['modules']}
 
-    access, text = told('free')
-    # A module that throws while it loads is reached through the package; one that keeps a timer is loaded and left.
-    assert sorted(access) == ['lib.class', 'lib.open']
-    assert access['lib.class']['variable'] == 'class_'
+    config, access, text = told('free')
+    # A module that throws while it loads is reached through the package.
+    assert sorted(access) == sorted(context.module_key(file) for file in functions if file != 'lib/broken.js')
     assert text['lib.open'].splitlines() == [
         "The module is the file `lib/open.js` of the npm package `tiny-free`. Import the module itself with "
         "`const open = require('tiny-free/lib/open');` and use Node's built-in `assert` module for assertions.",
@@ -825,8 +840,24 @@ def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, mo
         "Use only Node's built-in modules and the package `tiny-free` in the test; do not import any other library."]
     assert 'Call the functions through the module: `build` as `class_`.' in text['lib.class']
     assert "Import the package with `const tiny_free = require('tiny-free');`" in text['lib.broken']
+    assert {key: access[key]['variable'] for key in ('lib.module', 'lib.exports', 'lib.eval', 'lib.it')} == {
+        'lib.module': 'module_', 'lib.exports': 'exports_', 'lib.eval': 'eval_', 'lib.it': 'it_'}
+    assert 'Call the functions through the module: `twice` as `odd["times-two"]`, `half` as `odd.nested["a.b"]`.' in text['lib.odd']
+    # What the prompt says is run as a strict CommonJS test would run it: from a test folder, in the checkout.
+    adapter = JavaScriptAdapter(exp, config)
+    folder = adapter.root(0)/'.survival-generated/ouedraogo'
+    adapter.link_modules(folder, adapter.root(0), [])
+    for key in access:
+        declaration = re.search(r'Import the module itself with `(const [^`]+)`', text[key]).group(1)
+        calls = re.findall(r'`(\w+)` as `([^`]+)`', text[key])
+        assert calls
+        (folder/'said.test.js').write_text("'use strict';\nconst assert = require('assert');\n"+declaration+'\n'+''.join(
+            f"assert.strictEqual(typeof {call}, 'function');\nassert.strictEqual({call}.name, '{name}');\n" for name, call in calls)
+            + 'process.exit(0);\n')
+        run = subprocess.run(['node', str(folder/'said.test.js')], cwd=adapter.root(0), capture_output=True, text=True)
+        assert run.returncode == 0, (key, run.stderr)
     # An exports map that names only the entry point hides every module file.
-    access, text = told('closed')
+    config, access, text = told('closed')
     assert access == {}
     assert text['lib.open'].splitlines() == [
         "The module is part of the npm package `tiny-closed`. Import the package with "
@@ -834,6 +865,29 @@ def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, mo
         'Call the functions through the package: `twice` as `tiny_closed.twice`.',
         'These functions are not exported by the package and can be tested only through the exported ones: `inner`.',
         "Use only Node's built-in modules and the package `tiny-closed` in the test; do not import any other library."]
+
+
+def test_module_access_is_checked_again_with_another_timeout(tmp_path, monkeypatch):
+    if not shutil.which('node'):
+        pytest.skip('Node.js is required')
+    from test_survival.io import write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    exp, root = tmp_path/'exp', tmp_path/'checkout'
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    write_json(exp/'population/scope.json', dict(classes=[dict(file='slow.js', functions=['twice'])]))
+    root.mkdir()
+    (root/'package.json').write_text(json.dumps(dict(name='tiny-slow', version='1.0.0', main='slow.js')))
+    (root/'slow.js').write_text('const end = Date.now() + 2500;\nwhile (Date.now() < end);\n'
+                                'exports.twice = function twice(x) { return 2 * x; };\n')
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {'twice': 'twice'})
+    found = []
+    for seconds in (1, 1, 30):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                     runner={'timeouts': {'compile': seconds}}))
+        found.append(sorted(context.module_access(exp, config, context.focal(exp, config))))
+    assert found == [[], [], ['slow']]
 
 
 MOCHA_HOOKS = """const assert = require('assert');

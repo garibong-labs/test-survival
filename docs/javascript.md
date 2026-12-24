@@ -89,10 +89,10 @@ All three generators run. The prompts and model settings come from the same `gen
 The paper's prompt gives the model the source of the class under test, and a Java test placed in the class's package reaches that class without being told how. A JavaScript test has to import something, so the Ouédraogo prompt ends with these lines after the module's source:
 
 - When `require('<package>/<module file>')` from a test loads that very file at `t`, the prompt names the file, gives that `require` line and lists the functions the loaded module exposes, with the names under which it exposes them. The test then reaches the module itself, as the project's own tests usually do.
-- When a test cannot load the file that way (the package's `exports` map leaves it out, or Node cannot load the source as it is), the prompt gives the package import and lists the functions the package exposes.
+- When a test cannot load the file that way (the package's `exports` map leaves it out, Node cannot load the source as it is, or the module does not load within `runner.timeouts.compile`), the prompt gives the package import and lists the functions the package exposes.
 - In both cases it lists the functions that are not exposed, which a test can reach only through the exposed ones, and tells the model to import nothing but Node's built-in modules and the package.
 
-Which modules a test can load is checked once per focal context by loading each one in its own Node process, and is saved in `population/js-module-access.json`. KTester and TestPilot are not told this: they test the functions the package exposes.
+Which modules a test can load is checked by loading each one in its own Node process, run in the checkout as tests are and resolved from a test's folder. The result is saved in `population/js-module-access.json` and checked again when the focal context or `runner.timeouts.compile` changes. KTester and TestPilot are not told this: they test the functions the package exposes.
 
 ## Not available for JavaScript
 
