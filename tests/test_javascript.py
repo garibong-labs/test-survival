@@ -798,6 +798,8 @@ def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, mo
              # Names a CommonJS file already binds, and one a strict file cannot declare.
              'lib/module.js': twice+'exports.twice = twice;\n', 'lib/exports.js': twice+'exports.twice = twice;\n',
              'lib/eval.js': twice+'exports.twice = twice;\n', 'lib/it.js': twice+'exports.twice = twice;\n',
+             # A path that does not fit between single quotes as it is.
+             "lib/o'clock.js": twice+'exports.twice = twice;\n',
              # Keys that are not identifiers.
              'lib/odd.js': twice+'function half(x) { return x / 2; }\n'
                            'module.exports = {"times-two": twice, nested: {"a.b": half}};\n',
@@ -842,6 +844,7 @@ def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, mo
     assert "Import the package with `const tiny_free = require('tiny-free');`" in text['lib.broken']
     assert {key: access[key]['variable'] for key in ('lib.module', 'lib.exports', 'lib.eval', 'lib.it')} == {
         'lib.module': 'module_', 'lib.exports': 'exports_', 'lib.eval': 'eval_', 'lib.it': 'it_'}
+    assert '''Import the module itself with `const o_clock = require("tiny-free/lib/o'clock");`''' in text["lib.o'clock"]
     assert 'Call the functions through the module: `twice` as `odd["times-two"]`, `half` as `odd.nested["a.b"]`.' in text['lib.odd']
     # What the prompt says is run as a strict CommonJS test would run it: from a test folder, in the checkout.
     adapter = JavaScriptAdapter(exp, config)
@@ -867,7 +870,7 @@ def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, mo
         "Use only Node's built-in modules and the package `tiny-closed` in the test; do not import any other library."]
 
 
-def test_module_access_is_checked_again_with_another_timeout(tmp_path, monkeypatch):
+def test_module_access_is_checked_again_with_another_timeout_or_build(tmp_path, monkeypatch):
     if not shutil.which('node'):
         pytest.skip('Node.js is required')
     from test_survival.io import write_json
@@ -875,19 +878,28 @@ def test_module_access_is_checked_again_with_another_timeout(tmp_path, monkeypat
     from test_survival.js.generators import context
     exp, root = tmp_path/'exp', tmp_path/'checkout'
     write_json(exp/'results/anchor.json', dict(sha='abc'))
-    write_json(exp/'population/scope.json', dict(classes=[dict(file='slow.js', functions=['twice'])]))
+    write_json(exp/'population/scope.json', dict(classes=[dict(file=f, functions=['twice']) for f in ('slow.js', 'dynamic.js')]))
     root.mkdir()
+    twice = 'function twice(x) { return 2 * x; }\n'
     (root/'package.json').write_text(json.dumps(dict(name='tiny-slow', version='1.0.0', main='slow.js')))
-    (root/'slow.js').write_text('const end = Date.now() + 2500;\nwhile (Date.now() < end);\n'
-                                'exports.twice = function twice(x) { return 2 * x; };\n')
+    (root/'slow.js').write_text('const end = Date.now() + 2500;\nwhile (Date.now() < end);\n'+twice+'exports.twice = twice;\n')
+    # Exposes its function under a name the build writes.
+    (root/'dynamic.js').write_text(twice+'module.exports = {[require("./alias.json")]: twice};\n')
     monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
     monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {'twice': 'twice'})
-    found = []
-    for seconds in (1, 1, 30):
+
+    def checked(seconds, script, alias):
+        (root/'alias.json').write_text(json.dumps(alias))
         config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
-                                     runner={'timeouts': {'compile': seconds}}))
-        found.append(sorted(context.module_access(exp, config, context.focal(exp, config))))
-    assert found == [[], [], ['slow']]
+                                     javascript={'build_script': script}, runner={'timeouts': {'compile': seconds}}))
+        access = context.module_access(exp, config, context.focal(exp, config))
+        return sorted(access), access['dynamic']['functions'][0]['call']
+
+    assert checked(1, 'one', 'double') == (['dynamic'], 'dynamic.double')
+    # Nothing a saved result is checked against changed: it is reused.
+    assert checked(1, 'one', 'scale') == (['dynamic'], 'dynamic.double')
+    assert checked(1, 'two', 'scale') == (['dynamic'], 'dynamic.scale')
+    assert checked(30, 'two', 'scale') == (['dynamic', 'slow'], 'dynamic.scale')
 
 
 MOCHA_HOOKS = """const assert = require('assert');

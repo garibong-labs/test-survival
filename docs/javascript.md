@@ -92,7 +92,7 @@ The paper's prompt gives the model the source of the class under test, and a Jav
 - When a test cannot load the file that way (the package's `exports` map leaves it out, Node cannot load the source as it is, or the module does not load within `runner.timeouts.compile`), the prompt gives the package import and lists the functions the package exposes.
 - In both cases it lists the functions that are not exposed, which a test can reach only through the exposed ones, and tells the model to import nothing but Node's built-in modules and the package.
 
-Which modules a test can load is checked by loading each one in its own Node process, run in the checkout as tests are and resolved from a test's folder. The result is saved in `population/js-module-access.json` and checked again when the focal context or `runner.timeouts.compile` changes. KTester and TestPilot are not told this: they test the functions the package exposes.
+Which modules a test can load is checked by loading each one in its own Node process, run in the checkout as tests are and resolved from a test's folder. The result is saved in `population/js-module-access.json` and checked again when the focal context, the `javascript` settings (install and build among them), `project.build` or `runner.timeouts.compile` change. KTester and TestPilot are not told this: they test the functions the package exposes.
 
 ## Not available for JavaScript
 

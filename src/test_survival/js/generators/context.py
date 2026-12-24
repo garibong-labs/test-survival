@@ -27,6 +27,11 @@ def member(keys):
     return ''.join('.'+key if IDENTIFIER.fullmatch(key) else '['+json.dumps(key)+']' for key in keys)
 
 
+def literal(text):
+    """A JavaScript string literal: single-quoted as the prompts write them, escaped where that would not hold the text."""
+    return f"'{text}'" if re.fullmatch(r"[^'\\\x00-\x1f\u2028\u2029]*", text) else json.dumps(text)
+
+
 def probed(answer, specifiers):
     """A module-access answer, or None when it is not what the helper writes."""
     try:
@@ -84,12 +89,14 @@ def module_access(exp, config, context):
     `exports` map that leaves it out, a source Node cannot load as it is, a
     module that does not load within the compile timeout); a test then reaches
     it through the package. Kept beside the focal context and not in it, so the
-    generations the other generators saved for that context stay valid.
+    generations the other generators saved for that context stay valid, and
+    checked again when the timeout or the install and build settings change.
     """
     path = exp/'population/js-module-access.json'
     timeout = config['runner']['timeouts']['compile']
-    identity = dict(context=context['identity'], timeout=timeout,
-                    helper=hashlib.sha256(MODULE_ACCESS.read_bytes()).hexdigest())
+    # What a checkout at t holds besides the source: how it is installed and built.
+    identity = dict(context=context['identity'], timeout=timeout, build=config['project']['build'],
+                    javascript=config['javascript'], helper=hashlib.sha256(MODULE_ACCESS.read_bytes()).hexdigest())
     saved = read_json(path)
     if saved is not None and saved.get('identity') == identity:
         return saved['modules']
@@ -137,7 +144,7 @@ def usage(context, module, access=None):
     if access:
         holder, functions = 'module', [(f['name'], f['call']) for f in access['functions']]
         lines = [f"The module is the file `{module['file']}` of the npm package `{package}`. Import the module itself with "
-                 f"`const {access['variable']} = require('{access['specifier']}');` and use Node's built-in `assert` module for assertions."]
+                 f"`const {access['variable']} = require({literal(access['specifier'])});` and use Node's built-in `assert` module for assertions."]
     else:
         name = context['variable']
         holder = 'package'
