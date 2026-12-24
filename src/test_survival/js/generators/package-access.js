@@ -1,32 +1,26 @@
 'use strict';
-// Which scope files hold the functions a package exposes.
+// Which scope file defines each function a package exposes.
 // Usage, from the folder tests run in:
-//   node package-access.js <answer file> <test folder> <package> <scope file>...
+//   node package-access.js <answer file> <test folder> <runtime folder> <package> <scope file>...
 // <test folder> is a folder whose node_modules holds the package, as a test's
 // folder does. The answer file gets every function the package exposes: the
 // keys that lead to it (as exports.js finds them), its name and the scope
-// files, by their position in the arguments, whose source holds the
-// function's text. No scope file holds it when the package exposes built
-// code. No answer file is written when the package does not load.
+// file that defines it (defining-file.js), by its position in the arguments,
+// or none. No answer file is written when the package does not load.
 const fs = require('fs');
 const path = require('path');
 const write = fs.writeFileSync;
-const [out, folder, name, ...files] = process.argv.slice(2);
+const { Definitions, real } = require('./defining-file');
+const [out, folder, runtime, name, ...files] = process.argv.slice(2);
 const load = require('module').createRequire(path.join(folder, 'test.js'));
-const sources = files.map((file) => {
-  try { return fs.readFileSync(file, 'utf8'); } catch (error) { return null; }
-});
+const scope = files.map(real);
+const definitions = new Definitions(runtime);
 let loaded;
 try { loaded = load(name); } catch (error) { process.exit(0); }
 const functions = [];
 const add = (item, keys, fallback) => {
-  let text = null;
-  try { text = Function.prototype.toString.call(item); } catch (error) { text = null; }
-  const holders = [];
-  sources.forEach((source, index) => {
-    if (text !== null && source !== null && source.includes(text)) holders.push(index);
-  });
-  functions.push({ keys, name: item.name || fallback, files: holders });
+  const index = definitions.among(item, scope);
+  functions.push({ keys, name: item.name || fallback, files: index >= 0 ? [index] : [] });
 };
 const visit = (value, keys) => {
   if (!value || keys.length > 1) return;

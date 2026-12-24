@@ -11,6 +11,7 @@ from ..adapter import JavaScriptAdapter
 
 MODULE_ACCESS = Path(__file__).with_name('module-access.js')
 PACKAGE_ACCESS = Path(__file__).with_name('package-access.js')
+DEFINING_FILE = Path(__file__).with_name('defining-file.js')
 IDENTIFIER = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
 
 
@@ -109,8 +110,8 @@ def access(exp, config, context):
     timeout = config['runner']['timeouts']['compile']
     # What a checkout at t holds besides the source: how it is installed and built.
     identity = dict(context=context['identity'], timeout=timeout, build=config['project']['build'],
-                    javascript=config['javascript'], helper=hashlib.sha256(MODULE_ACCESS.read_bytes()).hexdigest(),
-                    package_helper=hashlib.sha256(PACKAGE_ACCESS.read_bytes()).hexdigest())
+                    javascript=config['javascript'], helper=hashlib.sha256(MODULE_ACCESS.read_bytes()+DEFINING_FILE.read_bytes()).hexdigest(),
+                    package_helper=hashlib.sha256(PACKAGE_ACCESS.read_bytes()+DEFINING_FILE.read_bytes()).hexdigest())
     saved = read_json(path)
     if saved is not None and saved.get('identity') == identity:
         return saved
@@ -119,13 +120,14 @@ def access(exp, config, context):
     folder = adapter.work/'module-access'
     adapter.link_modules(folder, root, [])
     out = folder/'answer.json'
+    runtime = adapter.runtime()  # the source-map reader that coverage uses
 
     def ask(helper, *arguments):
         # The code is loaded where tests run, the checkout, and resolved from a
         # test's folder. What it prints is not read: the helper answers in a file.
         out.unlink(missing_ok=True)
         try:
-            subprocess.run(['node', str(helper), str(out), str(folder), *arguments],
+            subprocess.run(['node', str(helper), str(out), str(folder), str(runtime), *arguments],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                            timeout=timeout, cwd=root, env=adapter.environment())
             return read_json(out)
@@ -158,12 +160,7 @@ def access(exp, config, context):
     except (KeyError, TypeError):
         exposed = []
     for name, keys, holders in exposed:
-        # The file that holds the function's text declares it. Built code is in no
-        # scope file: the name decides then, where one scope file alone declares it.
-        if not holders:
-            holders = [index for index, declared in enumerate(names) if name in declared]
-            if len(holders) != 1:
-                continue
+        # The scope file that defines the function, when it declares that name too.
         for index in holders:
             if name in names[index]:
                 package.setdefault(context['modules'][index]['key'], {}).setdefault(name, []).append(keys)
@@ -182,7 +179,7 @@ def module_access(exp, config, context):
     that very file at t: the specifier, a variable name a test can declare and,
     for each function, the expression that reaches a function of that name
     through the loaded module (`call`) and the one that reaches the function
-    this file declares (`own`: the module can expose another file's function
+    this file defines (`own`: the module can expose another file's function
     under the same name). It has none when the package does not let a test load
     the file (an `exports` map that leaves it out, a source Node cannot load as
     it is, a module that does not load within the compile timeout); a test then
@@ -194,10 +191,11 @@ def module_access(exp, config, context):
 def package_access(exp, config, context):
     """The functions of each scope module that the package exposes, by module key: name and keys.
 
-    The package's function belongs to the scope file that holds its source
-    text. Where the package exposes built code, no scope file holds the text;
-    the function then belongs to the one scope file that declares its name, and
-    to none when several do.
+    The package's function belongs to the scope file that defines it: the file
+    V8 compiled it from or, for built code, the source its bundle's source map
+    names (the same two cases in which coverage is counted in a production
+    file). A function defined anywhere else belongs to no module, whatever its
+    name.
     """
     return access(exp, config, context)['package']
 
@@ -212,7 +210,7 @@ def reach(context, module, function, access=None, exposed=()):
 
     With `access` (the module's entry of module_access) the test loads the
     module file itself when that module exposes the function this file
-    declares. Otherwise it goes through the package, when `exposed` (the
+    defines. Otherwise it goes through the package, when `exposed` (the
     module's entry of package_access) has the function. `loads` is the
     specifier, `specifier` the same as a JavaScript string literal and
     `member` what follows the loaded value in the call.

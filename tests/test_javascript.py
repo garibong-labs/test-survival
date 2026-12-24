@@ -1027,6 +1027,7 @@ def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, mo
             (root/file).write_text(text)
     monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: tmp_path/'checkout'/self.module)
     monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {'twice': 'twice'})
+    monkeypatch.setattr(JavaScriptAdapter, 'runtime', lambda self: tmp_path/'no-runtime')
 
     def told(module):
         config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module}))
@@ -1093,6 +1094,7 @@ def test_module_access_is_checked_again_with_another_timeout_or_build(tmp_path, 
     (root/'dynamic.js').write_text(twice+'module.exports = {[require("./alias.json")]: twice};\n')
     monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
     monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {'twice': 'twice'})
+    monkeypatch.setattr(JavaScriptAdapter, 'runtime', lambda self: tmp_path/'no-runtime')
 
     def checked(seconds, script, alias):
         (root/'alias.json').write_text(json.dumps(alias))
@@ -1476,36 +1478,43 @@ def test_ktester_targets_are_the_functions_a_name_really_leads_to(tmp_path, monk
     from test_survival.js.generators import context
     exp = tmp_path/'exp'
     write_json(exp/'results/anchor.json', dict(sha='abc'))
-    twice = 'function twice(x) { return 2 * x; }\n'
     files = {
         # Declares a private `twice` and exposes the one of another file.
         'src/calc.js': 'function twice(x) { return 3 * x; }\nmodule.exports = require("./other");\n',
-        'src/other.js': twice+'exports.twice = twice;\n',
+        'src/other.js': 'function twice(x) { return 2 * x; }\nexports.twice = twice;\n',
+        # The same, and the two functions have the same text.
+        'src/same1.js': 'const by = 3;\nfunction scaled(x) { return x * by; }\nmodule.exports = require("./same2");\n',
+        'src/same2.js': 'const by = 2;\nfunction scaled(x) { return x * by; }\nexports.scaled = scaled;\n',
         # Two files that the dotted path does not tell apart.
         'src/a.b.js': 'exports.one = function one() { return 1; };\n',
         'src/a/b.js': 'exports.one = function one() { return 11; };\n',
         'src/root.js': 'module.exports = function root(x) { return x; };\n',
         'src/odd.js': 'function half(x) { return x / 2; }\nmodule.exports = {half};\n',
-        # What the package exposes under these names is code no scope file holds.
+        # The package exposes functions of these names that files outside the scope define.
+        'src/shadow.js': 'function outside(x) { return 3 * x; }\nmodule.exports = {};\n',
+        'lib/outside.js': 'exports.outside = function outside(x) { return 2 * x; };\n',
         'src/built.js': 'exports.built = function built() { return "source"; };\n',
-        'src/shared1.js': 'exports.shared = function shared() { return 1; };\n',
-        'src/shared2.js': 'exports.shared = function shared() { return 2; };\n',
         'index.js': 'const root = require("./src/root");\nroot["one-half"] = require("./src/odd").half;\n'
-                    'root.twice = require("./src/calc").twice;\nroot.nested = {"a.b": require("./src/a/b").one};\n'
-                    'root.built = function built() { return "bundle"; };\nroot.shared = function shared() { return 0; };\n'
-                    'module.exports = root;\n'}
-    functions = {'src/calc.js': ['twice'], 'src/other.js': ['twice'], 'src/a.b.js': ['one'], 'src/a/b.js': ['one'],
-                 'src/root.js': ['root'], 'src/odd.js': ['half'], 'src/built.js': ['built'],
-                 'src/shared1.js': ['shared'], 'src/shared2.js': ['shared']}
+                    'root.twice = require("./src/calc").twice;\nroot.scaled = require("./src/same1").scaled;\n'
+                    'root.nested = {"a.b": require("./src/a/b").one};\nroot.outside = require("./lib/outside").outside;\n'
+                    'root.built = function built() { return "elsewhere"; };\nmodule.exports = root;\n'}
+    functions = {'src/calc.js': ['twice'], 'src/other.js': ['twice'], 'src/same1.js': ['scaled'], 'src/same2.js': ['scaled'],
+                 'src/a.b.js': ['one'], 'src/a/b.js': ['one'], 'src/root.js': ['root'], 'src/odd.js': ['half'],
+                 'src/shadow.js': ['outside'], 'src/built.js': ['built']}
+    # What a call of each file's own function returns.
+    returns = {'src/other.js': ('(3)', 6), 'src/same2.js': ('(3)', 6), 'src/a.b.js': ('()', 1), 'src/a/b.js': ('()', 11),
+               'src/root.js': ('(5)', 5), 'src/odd.js': ('(4)', 2), 'src/built.js': ('()', 'source')}
     write_json(exp/'population/scope.json', dict(classes=[dict(file=f, functions=names) for f, names in functions.items()]))
     for module, package in (('free', {}), ('closed', {'exports': {'.': './index.js'}})):
         root = tmp_path/'checkout'/module
-        (root/'src/a').mkdir(parents=True)
+        for folder in ('src/a', 'lib'):
+            (root/folder).mkdir(parents=True)
         (root/'package.json').write_text(json.dumps(dict(name='tiny-'+module, version='1.0.0', main='index.js', **package)))
         for file, text in files.items():
             (root/file).write_text(text)
     monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: tmp_path/'checkout'/self.module)
     monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
+    monkeypatch.setattr(JavaScriptAdapter, 'runtime', lambda self: tmp_path/'no-runtime')  # no bundle here
 
     def targets(module):
         config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module}))
@@ -1518,7 +1527,7 @@ def test_ktester_targets_are_the_functions_a_name_really_leads_to(tmp_path, monk
                 if how is not None:
                     found[item['file']] = how
         # What the prompt says is run as a strict CommonJS test would run it, and the
-        # function it reaches is the one the scope file declares.
+        # call runs the body of the function the scope file defines.
         adapter = JavaScriptAdapter(exp, config)
         folder = adapter.root(0)/'.survival-generated/ktester'
         adapter.link_modules(folder, adapter.root(0), [])
@@ -1526,11 +1535,10 @@ def test_ktester_targets_are_the_functions_a_name_really_leads_to(tmp_path, monk
             declaration = re.search(r'with `(const [^`]+)`', how['usage']).group(1)
             called = re.search(r'calls the focal function as `([^`]+)`', how['usage']).group(1)
             assert called == how['call'] == how['variable']+how['member']
+            arguments, value = returns[file]
             (folder/'said.test.js').write_text(
-                "'use strict';\nconst assert = require('assert');\nconst fs = require('fs');\n"+declaration+'\n'
-                + f"assert.strictEqual(typeof {called}, 'function');\n"
-                + (f"assert.ok(fs.readFileSync({json.dumps(str(adapter.root(0)/file))}, 'utf8').includes(String({called})));\n"
-                   if file != 'src/built.js' else '') + 'process.exit(0);\n')
+                "'use strict';\nconst assert = require('assert');\n"+declaration+'\n'
+                + f"assert.strictEqual({called}{arguments}, {json.dumps(value)});\nprocess.exit(0);\n")
             run = subprocess.run(['node', str(folder/'said.test.js')], cwd=adapter.root(0), capture_output=True, text=True)
             assert run.returncode == 0, (file, run.stderr)
         keys = {item['file']: item['key'] for item in focal['modules']}
@@ -1540,17 +1548,58 @@ def test_ktester_targets_are_the_functions_a_name_really_leads_to(tmp_path, monk
     # Files that share a dotted path get keys of their own; the others keep theirs.
     assert keys['src/calc.js'] == 'src.calc' and keys['src/a.b.js'] != keys['src/a/b.js']
     assert all(keys[file].startswith('src.a.b-') for file in ('src/a.b.js', 'src/a/b.js'))
-    # Every module file loads. `calc.twice` is the function of other.js: calc.js has no target.
-    assert found == {'src/other.js': ('module', 'other.twice'), 'src/a.b.js': ('module', 'a_b.one'), 'src/a/b.js': ('module', 'b.one'),
-                     'src/root.js': ('module', 'root'), 'src/odd.js': ('module', 'odd.half'), 'src/built.js': ('module', 'built.built'),
-                     'src/shared1.js': ('module', 'shared1.shared'), 'src/shared2.js': ('module', 'shared2.shared')}
+    # Every module file loads. `calc.twice` and `same1.scaled` are functions of other files, and
+    # shadow.js exposes nothing: those three files have no target.
+    assert found == {'src/other.js': ('module', 'other.twice'), 'src/same2.js': ('module', 'same2.scaled'),
+                     'src/a.b.js': ('module', 'a_b.one'), 'src/a/b.js': ('module', 'b.one'), 'src/root.js': ('module', 'root'),
+                     'src/odd.js': ('module', 'odd.half'), 'src/built.js': ('module', 'built.built')}
     # Only the package loads: its own value, a key that is not an identifier, a nested key with a dot.
-    # `twice` belongs to other.js, whose text it is. `built` is in no scope file and one file declares
-    # the name; two declare `shared`, so it is nobody's.
+    # `twice` and `scaled` belong to the files that define them. `outside` and `built` are defined
+    # outside the scope: the files that declare those names have no target.
     keys, found = targets('closed')
-    assert found == {'src/other.js': ('package', 'tiny_closed.twice'), 'src/a/b.js': ('package', 'tiny_closed.nested["a.b"]'),
-                     'src/root.js': ('package', 'tiny_closed'), 'src/odd.js': ('package', 'tiny_closed["one-half"]'),
-                     'src/built.js': ('package', 'tiny_closed.built')}
+    assert found == {'src/other.js': ('package', 'tiny_closed.twice'), 'src/same2.js': ('package', 'tiny_closed.scaled'),
+                     'src/a/b.js': ('package', 'tiny_closed.nested["a.b"]'), 'src/root.js': ('package', 'tiny_closed'),
+                     'src/odd.js': ('package', 'tiny_closed["one-half"]')}
+
+
+@pytest.mark.javascript_integration
+def test_ktester_reaches_built_code_through_its_source_map(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    exp = tmp_path/'exp'
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    root = tmp_path/'checkout'
+    for folder in ('src', 'dist'):
+        (root/folder).mkdir(parents=True)
+    # ES module sources that a test cannot require, and the bundle the package exposes.
+    sources = {'src/built.js': 'export function built() { return 1; }\n', 'src/second.js': 'export function second() { return 2; }\n',
+               'src/loose.js': 'export function loose() { return 3; }\n'}
+    for file, text in sources.items():
+        (root/file).write_text(text)
+    (root/'package.json').write_text(json.dumps(dict(name='tiny-built', version='1.0.0', main='dist/index.js', exports={'.': './dist/index.js'})))
+    (root/'dist/index.js').write_text('function built() { return 1; }\nfunction second() { return 2; }\n'
+                                      'function loose() { return 3; }\nmodule.exports = { built, second, loose };\n'
+                                      '//# sourceMappingURL=index.js.map\n')
+    write_json(exp/'population/scope.json', dict(classes=[dict(file=f, functions=[f[4:-3]]) for f in sources]))
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    runtime = JavaScriptAdapter(exp, config).runtime()
+    # The map names a source for the first two functions and none for the third.
+    subprocess.run(['node', '-e', """
+const { SourceMapGenerator } = require(process.argv[1] + '/node_modules/source-map-js');
+const map = new SourceMapGenerator({ file: 'index.js' });
+map.addMapping({ generated: { line: 1, column: 0 }, original: { line: 1, column: 7 }, source: '../src/built.js' });
+map.addMapping({ generated: { line: 2, column: 0 }, original: { line: 1, column: 7 }, source: '../src/second.js' });
+map.addMapping({ generated: { line: 3, column: 0 } });
+require('fs').writeFileSync(process.argv[2], map.toString());
+""", str(runtime), str(root/'dist/index.js.map')], check=True)
+    focal = context.focal(exp, config)
+    assert context.module_access(exp, config, focal) == {}
+    assert context.package_access(exp, config, focal) == {'src.built': [dict(name='built', keys=['built'])],
+                                                          'src.second': [dict(name='second', keys=['second'])]}
 
 
 def test_ktester_prompts_say_how_the_test_reaches_the_function():
