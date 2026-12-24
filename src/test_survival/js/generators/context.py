@@ -133,6 +133,35 @@ def module_access(exp, config, context):
     return modules
 
 
+def library_rule(package):
+    """What a generated test may import: what every checkout has."""
+    return f"Use only Node's built-in modules and the package `{package}` in the test; do not import any other library."
+
+
+def reach(context, module, function, access=None):
+    """How a test of one function loads and calls it, or None when no name leads to the function.
+
+    With `access` (the module's entry of module_access) the test loads the
+    module file itself when that module exposes the function. Otherwise it goes
+    through the package, when the package exposes the function. `loads` is the
+    specifier and `specifier` the same as a JavaScript string literal.
+    """
+    package = context['package']
+    call = next((f['call'] for f in (access or {}).get('functions', []) if f['name'] == function['name']), None)
+    if call is not None:
+        loads, name, holder, path = access['specifier'], access['variable'], 'module', None
+        how = f"The test loads the focal module itself, the file `{module['file']}` of the npm package `{package}`, with"
+    elif function['access']:
+        loads, name, holder, path = package, context['variable'], 'package', function['access']
+        call = f'{name}.{path}'
+        how = f'The test loads the npm package `{package}` with'
+    else:
+        return None
+    usage = (f'{how} `const {name} = require({literal(loads)});` and calls the focal function as `{call}`. '
+             + library_rule(package))
+    return dict(holder=holder, loads=loads, specifier=literal(loads), variable=name, call=call, access=path, usage=usage)
+
+
 def usage(context, module, access=None):
     """The import instruction a Java prompt does not need: how a test reaches the functions.
 
@@ -160,7 +189,7 @@ def usage(context, module, access=None):
     if hidden:
         lines.append(f'These functions are not exported by the {holder} and can be tested only through the exported ones: '
                      + ', '.join(f'`{n}`' for n in hidden) + '.')
-    lines.append(f"Use only Node's built-in modules and the package `{package}` in the test; do not import any other library.")
+    lines.append(library_rule(package))
     return '\n'.join(lines)
 
 

@@ -8,7 +8,7 @@ Based on this analysis, complete the test file template in the provided structur
 
 1. Initialize necessary variables and dependencies within before() and beforeEach().
 2. Handle any required cleanup in afterEach() and after().
-3. Make sure not to invoke any function or variable of the module that the package does not export.
+3. Make sure not to invoke any function or variable that the {holder} does not export.
 4. Refer to the "given" phase in the existing test file for guidance.
 5. Add necessary require statements and ensure there are no syntax errors in the generated code.
 
@@ -18,10 +18,13 @@ Here is the code of focal function, `{method_name}`, with the focal module `{cla
 {class_code}
 ```
 {context}
+@input{how the test reaches the function}
+{usage}
+
 @input{test class template}
 ```javascript
 const assert = require('assert');
-const {variable} = require('{package}');
+const {variable} = require({specifier});
 // Add other require statements if necessary
 
 describe('{test_name}', function () {

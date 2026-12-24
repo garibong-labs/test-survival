@@ -17,6 +17,10 @@ JavaScript, Mocha and Node's assert module:
    time out are removed; the version with the highest pass rate is kept.
 
 tree-sitter replaces the author tool's AST analysis (see jsast.py).
+
+The author tool tests the methods a Java test can call. Here a function is a
+target when a name leads a test to it: through its own module file where a
+test can load that file, otherwise through the package (see context.reach).
 """
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
@@ -32,7 +36,7 @@ from ...model.openrouter import OpenRouter
 from ...pipeline import log
 from ..adapter import GENERATED_DIR, JavaScriptAdapter
 from . import jsast
-from .context import check_saved, fingerprint, focal
+from .context import check_saved, fingerprint, focal, module_access, reach
 from .extraction import code_block, json_block
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
@@ -108,13 +112,16 @@ def node_resolver(folder):
 
 
 def retarget_requires(code, values, module_file, exists=None, resolve=None, focal_path=None):
-    """Load the focal module through the package, not by a relative path.
+    """Load the focal module the way the test was told to, not by a relative path.
 
     Generated tests run from their own folder, where a relative path to the
     project's source file (`../src/mean.js`) does not resolve, and the
     measured code is the package each commit builds. Like the author tool's
     import fixing, this rule runs before any model repair, and it edits only
-    require calls found by tree-sitter (never strings or comments):
+    require calls found by tree-sitter (never strings or comments). A test
+    that loads the module file itself (`values['holder']` is `module`) gets
+    that file's specifier in the require call, whatever it is bound to. A test
+    that goes through the package:
     - `const mean = require('../src/mean')` used only as a call becomes
       `require('<package>').<access>`;
     - used through members (`stats.mean(...)`), a destructuring pattern, or
@@ -136,12 +143,15 @@ def retarget_requires(code, values, module_file, exists=None, resolve=None, foca
                 continue
         elif not names_focal(item['spec'], module_file, exists):
             continue
+        if values.get('holder') == 'module':
+            edits.append((item['start'], item['end'], f"require({values['specifier']})"))
+            continue
         if item['binding'] in ('pattern', 'member'):
             edits.append((item['start'], item['end'], f'require({package})'))
             continue
         uses = jsast.identifier_uses(code, item['name'])
         if uses['called'] and not uses['member'] and not uses['other']:
-            edits.append((item['start'], item['end'], f"require({package}).{values['test_name']}"))
+            edits.append((item['start'], item['end'], f"require({package}).{values['access']}"))
         elif uses['member'] and not uses['called']:
             edits.append((item['start'], item['end'], f'require({package})'))
     for start, end, text in sorted(edits, reverse=True):
@@ -244,7 +254,13 @@ class KTesterJavaScript:
         directory = self.exp/'generated'/self.group['name']/label
         directory.mkdir(parents=True, exist_ok=True)
         context = focal(self.exp, self.config)
-        targets = [(module, function) for module in context['modules'] for function in module['functions'] if function['access']]
+        access = module_access(self.exp, self.config, context)
+        # A function is a target when a name leads a test to it: through its own
+        # module file where a test can load that, otherwise through the package.
+        # One file per module and function name: a name listed twice is one target.
+        targets = list({(module['key'], function['name']): (module, function, how)
+                        for module in context['modules'] for function in module['functions']
+                        if (how := reach(context, module, function, access.get(module['key']))) is not None}.values())
         self.client = OpenRouter(self.config['model'], exp=self.exp)
         with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
             records = list(pool.map(lambda target: self.process(directory, context, *target), targets))
@@ -257,17 +273,19 @@ class KTesterJavaScript:
         atomic_text(folder/'prompt.md', prompt)
         return text
 
-    def process(self, directory, context, module, function):
+    def process(self, directory, context, module, function, how):
         ident = f'{module["key"]}.{function["name"]}'
         saved = read_json(directory/'records'/f'{ident}.json')
+        # A generation is reused only for the same source and the same way of reaching the function.
+        made_from = fingerprint(context, dict(module, reach=dict(loads=how['loads'], variable=how['variable'], call=how['call'])))
         if saved is not None:
-            check_saved(saved, fingerprint(context, module), directory/'records'/f'{ident}.json')
+            check_saved(saved, made_from, directory/'records'/f'{ident}.json')
             return saved
         runs = directory/'runs'/ident
         calls = []
         root = self.adapter.root(0)
         values = dict(method_name=function['name'], class_name=module['file'], class_code=module['source'].rstrip(),
-                      variable=context['variable'], package=context['package'], test_name=function['access'] or function['name'])
+                      package=context['package'], test_name=how['access'] or function['name'], **how)
         dependencies = dependency_context(root, module)
         rendered_context = render_context(dependencies)
         # Step 1: test class framework.
@@ -304,7 +322,7 @@ class KTesterJavaScript:
         record = dict(id=ident, module=module['file'], function=function['name'], file=str(file.relative_to(self.exp)),
                       cases=sum(len(c) for c in cases.groups.values()), integrated_tests=len(added), repair=history,
                       calls=calls, status='ok' if all(c['status'] == 'ok' for c in calls) else 'model-error',
-                      context=fingerprint(context, module))
+                      reach=dict(holder=how['holder'], loads=how['loads'], call=how['call']), context=made_from)
         write_json(directory/'records'/f'{ident}.json', record)
         log(self.exp, f'generate: {self.group["name"]} {directory.name} {ident}: {len(added)} tests integrated; '
                       f'repair {len(history)-2} attempts, kept pass rate {history[-1]["passrate"]}', self.config)
@@ -334,13 +352,19 @@ class KTesterJavaScript:
 
     @staticmethod
     def rule_repair(code, values):
-        """Rules for load errors: the requires every generated file needs."""
+        """Rules for load errors: the requires every generated file needs.
+
+        The require of the code under test is added when the file uses its
+        variable and neither loads that specifier nor declares the name itself.
+        """
         lines = []
         if not re.search(r"require\(\s*['\"](node:)?assert['\"]\s*\)", code):
             lines.append("const assert = require('assert');")
-        package = values['package']
-        if not re.search(r"require\(\s*['\"]"+re.escape(package)+r"['\"]\s*\)", code) and re.search(r'\b'+re.escape(values['variable'])+r'\b', code):
-            lines.append(f"const {values['variable']} = require('{package}');")
+        name = re.escape(values['variable'])
+        if (not re.search(r"require\(\s*['\"]"+re.escape(values['loads'])+r"['\"]\s*\)", code)
+                and re.search(r'(?<![\w$.])'+name+r'(?![\w$])', code)
+                and not re.search(r'\b(?:const|let|var|function|class)\s+'+name+r'(?![\w$])', code)):
+            lines.append(f"const {values['variable']} = require({values['specifier']});")
         return ('\n'.join(lines)+'\n'+code) if lines else code
 
     @staticmethod
@@ -384,7 +408,7 @@ class KTesterJavaScript:
                 kind = 'repair-load' if flag == LOAD else 'repair-run'
                 context = json.dumps(dependencies, indent=2) if flag == LOAD else render_context(dependencies)
                 response = self.call(runs/f'repair-{count}', template(kind, code_to_fix=code.rstrip(), feedback=feedback, context=context,
-                                                                       package=values['package'], variable=values['variable']),
+                                                                       usage=values['usage']),
                                      calls)
                 repaired = code_block(response)
                 if repaired:
