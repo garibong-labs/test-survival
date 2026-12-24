@@ -187,7 +187,22 @@ async function runMocha() {
     flush();
   };
   process.on('exit', settle);
-  const runner = mocha.run(() => { settle(); done(); realExit.call(process, 0); });
+  // Mocha gives up the whole run when a test throws after it has passed (a
+  // callback it left behind): it fails that test and runs none of the suites
+  // after it. Such a run is not complete either: "done" is not written, so the
+  // adapter runs the files one at a time and only that file loses its tests.
+  let givenUp = false;
+  const runner = mocha.run(() => {
+    settle();
+    if (givenUp) {
+      process.stderr.write(`\nMocha stopped the run: a test threw after it had passed: ${uncaught}\n`);
+      realExit.call(process, 1);
+    }
+    done();
+    realExit.call(process, 0);
+  });
+  const abort = runner.abort;
+  runner.abort = function () { givenUp = true; return abort.apply(this, arguments); };
   runner.on('test', (test) => { start(fileOf(test)); coverage.reset(); });
   runner.on('hook', (hook) => {
     const owner = hook.file || (hook.ctx && hook.ctx.currentTest && hook.ctx.currentTest.file) || (hook.parent && hook.parent.file);
@@ -278,8 +293,10 @@ function runTap() {
   process.on('exit', () => { flush(); if (!premature) done(); });
 }
 
+let uncaught = '';
 process.on('uncaughtException', (error) => {
-  emit({ event: 'process-error', message: message(error) });
+  uncaught = message(error);
+  emit({ event: 'process-error', message: uncaught });
 });
 
 if (spec.runner === 'mocha') runMocha().catch((error) => { emit({ event: 'process-error', message: message(error) }); realExit.call(process, 1); });

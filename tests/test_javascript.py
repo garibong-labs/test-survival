@@ -570,6 +570,30 @@ def test_parsed_tests_match_what_mocha_reports(tmp_path):
 
 
 @pytest.mark.javascript_integration
+def test_a_run_that_mocha_gives_up_runs_files_alone(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    # A callback the test left behind throws once the test has passed: Mocha fails the test and ends the whole run.
+    (base/'a.test.js').write_text("describe('a', () => {\n  it('first', () => {});\n"
+                                  "  it('throws late', () => { setImmediate(() => { throw new Error('too late'); }); });\n"
+                                  "  it('after', () => {});\n});\n")
+    (base/'b.test.js').write_text("describe('b', () => { it('passes', () => {}); });\n")
+    run = adapter.run_tests(1, 'late', 'mocha', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
+    # The tests of the file after it are run; the file that did it is reported, with the error.
+    assert {i: u['state'] for i, u in run['units'].items()} == {
+        'a.test.js::a > first': 'pass', 'a.test.js::a > throws late': 'fail', 'b.test.js::b > passes': 'pass'}
+    assert list(run['crashes']) == ['a.test.js'] and 'too late' in run['crashes']['a.test.js']
+    rows = [dict(id=f'a.test.js::a > {t}', file='a.test.js') for t in ('first', 'throws late', 'after')]
+    rows.append(dict(id='b.test.js::b > passes', file='b.test.js'))
+    assert [m['state'] for m in classify(rows, run)] == ['pass', 'fail', 'error', 'pass']
+
+
+@pytest.mark.javascript_integration
 def test_premature_exit_runs_files_alone(tmp_path):
     if not shutil.which('node') or not shutil.which('npm'):
         pytest.skip('Node.js and npm are required')
