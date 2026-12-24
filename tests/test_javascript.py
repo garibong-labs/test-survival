@@ -3,6 +3,7 @@
 The end-to-end test needs Node.js and npm with registry access (it installs the
 harness's pinned packages) and is marked javascript_integration.
 """
+import csv
 import json
 import os
 from pathlib import Path
@@ -403,6 +404,104 @@ def test_a_scope_completed_before_tap_files_ran_alone_is_repeated(tmp_path):
     calls.clear()
     assert run(exp, tap, until='scope', handlers=handlers, no_panel=True) == ['scope']
     assert calls == ['scope'] and read_json(exp/'state/scope.json')['config_hash'] == stage_hash(tap, 'scope')
+
+
+def test_the_mocha_run_rule_is_part_of_the_stages_that_read_mocha_results(tmp_path):
+    from test_survival.config import MOCHA_RULE, STAGES, stage_inputs
+    exp = tmp_path/'exp'
+    project = {'repo': str(exp), 'language': 'javascript', 'build': 'npm'}
+    group = [{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]
+
+    def stages(config, name=None):
+        return {stage for stage in STAGES if stage_inputs(config, stage, name if stage == 'generate' else None).get('mocha_rule') == MOCHA_RULE}
+
+    # Mocha developer tests: scope and every stage that reads what it froze.
+    mocha = validate(javascript(project=project, javascript={'dev_runner': 'mocha'}, generators=group))
+    assert stages(mocha) == set(STAGES)-{'prepare'}
+    assert stages(validate(javascript(project=project, javascript={'dev_runner': 'mocha'}))) == set(STAGES)-{'prepare'}
+    # node-tap developer tests: generated tests are Mocha tests, measured from survive on.
+    assert stages(validate(javascript(project=project, generators=group))) == {'survive', 'cover', 'report'}
+    assert stages(validate(javascript(project=project))) == set()
+    # Never of what a generator group generated, nor of a Java experiment.
+    assert 'generate' not in stages(mocha, 'o')
+    assert not any('mocha_rule' in stage_inputs(validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(exp)}}), stage) for stage in STAGES)
+
+
+LATE = ("describe('late', function () {\n  it('first', function () {});\n"
+        "  it('throws late', function () { setImmediate(() => { throw new Error('too late'); }); });\n});\n")
+# The first test executes the line the last commit changes, the second does not.
+AFTER = ("const assert = require('assert');\nconst stats = require(%s);\ndescribe('after', function () {\n"
+         "  it('tolerates nothing', function () { try { stats.mean([]); } catch (error) {} });\n"
+         "  it('adds', function () { assert.strictEqual(stats.sum([1, 2]), 3); });\n});\n")
+
+
+@pytest.mark.javascript_integration
+@pytest.mark.parametrize('stopped_after', ['report', 'generate'])
+def test_results_from_before_a_given_up_mocha_run_ran_files_alone_are_replaced(tmp_path, monkeypatch, stopped_after):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.config import STAGES, canonical_hash, stage_inputs
+    from test_survival.io import read_json, write_json
+    from test_survival.js import adapter
+    from test_survival.model import openrouter
+    # The harness as it was: a run Mocha gave up counted as complete.
+    current = adapter.RUNTIME
+    former = tmp_path/'former-runtime'
+    shutil.copytree(current, former, ignore=shutil.ignore_patterns('node_modules'))
+    text = (former/'harness.js').read_text()
+    marked = 'runner.abort = function () { givenUp = true;'
+    assert marked in text
+    (former/'harness.js').write_text(text.replace(marked, 'runner.abort = function () {'))
+
+    def experiment(name):
+        (tmp_path/name).mkdir()
+        exp, config, repo, pipeline = tiny_experiment(
+            tmp_path/name, monkeypatch, '', dev_tests={'a.test.js': LATE, 'b.test.js': AFTER % '"../index.js"'})
+        # Two generated files in the group: the first throws late as well.
+        data = json.loads((exp/'experiment.yaml').read_text())
+        data['generators'][0]['params']['prompts'] = ['CoT', 'ZSL']
+        (exp/'experiment.yaml').write_text(json.dumps(data))
+
+        def fake_send(self, directory, body, prompt, key):
+            late = 'CoT' in directory.parts
+            text = '###Test START##\n'+(LATE if late else AFTER % "'tiny-stats'")+'###Test END##'
+            (directory/'response.md').write_text(text)
+            return dict(status='ok', http_status=200), text
+
+        monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+        return exp, cfg.load(exp), pipeline
+
+    def results(exp):
+        frozen = read_json(exp/'results/frozen-denominators.json')
+        # Every table of the report, without what names the commits of that repository.
+        tables = {f.name: [{k: v for k, v in row.items() if k not in ('sha', 'date')} for row in csv.DictReader(f.open())]
+                  for f in sorted((exp/'results').glob('*.csv'))}
+        return {name: sorted(r['id'] for r in rows) for name, rows in frozen.items()}, tables
+
+    exp, config, pipeline = experiment('clean')
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    clean = results(exp)
+    assert {name: len(ids) for name, ids in clean[0].items()} == {'dev': 4, 'ouedraogo': 4}
+    last = clean[1]['survival.csv'][-1]
+    assert (last['dev_alive'], last['ouedraogo_alive']) == ('3', '3')
+
+    exp, config, pipeline = experiment('resumed')
+    monkeypatch.setattr(adapter, 'RUNTIME', former)
+    assert pipeline.run(exp, config, until=stopped_after, no_panel=True, no_progress=True)[-1] == stopped_after
+    monkeypatch.setattr(adapter, 'RUNTIME', current)
+    # The state that run left: its stages completed under the identities without the rule.
+    for stage in STAGES[:STAGES.index(stopped_after)+1]:
+        state = read_json(exp/'state'/f'{stage}.json')
+        before = canonical_hash({k: v for k, v in stage_inputs(config, stage).items() if k != 'mocha_rule'})
+        write_json(exp/'state'/f'{stage}.json', dict(state, config_hash=before))
+    if stopped_after == 'report':
+        assert results(exp) != clean
+    responses = {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')}
+    assert len(responses) == 2
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['scope', 'generate', 'survive', 'cover', 'report']
+    assert results(exp) == clean
+    assert {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')} == responses
 
 
 # All three tests pass at t, where mean([]) throws. After the change mean([])

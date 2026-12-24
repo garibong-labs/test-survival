@@ -61,7 +61,7 @@ The frozen populations are not filtered by outcome. Every developer unit the sui
 
 Because developer units are named from the run and generated units by parsing, a loop that runs one test body several times gives a developer group one unit per iteration and a generated group one unit with a pattern. `results/runtime-titles.md` and `.json`, written at the end of survive without running anything again, show the size of that difference: for each developer group, the units its files (as scope selects them, also files that gave no unit) gave by run at `t`, the units the same files give by parsing, and the files where the two differ; for every group, its units with a pattern and the tests they matched at `#0`.
 
-A saved survival measurement is reused on a resumed run only when the commit, the package folder and build setting, the frozen test ids, the test file contents (for developer tests the whole frozen folder, helpers included), the runner, the harness and the JavaScript settings are all unchanged.
+A saved survival measurement is reused on a resumed run only when the commit, the package folder and build setting, the frozen test ids, the test file contents (for developer tests the whole frozen folder, helpers included), the runner, the harness and the JavaScript settings are all unchanged. An experiment whose stages completed while a run Mocha gave up still counted as complete does not keep them: with Mocha developer tests scope and every stage after it run again on the next run, otherwise survive, cover and report do. The responses the generator groups have are kept; no model call is made for them.
 
 ## Coverage
 
