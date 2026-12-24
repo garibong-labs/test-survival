@@ -415,6 +415,15 @@ POPULATION_RULE = 'every-test-at-t'
 # developer tests. Part of the identity of scope and of the stages that read
 # the frozen developer tests, for experiments whose developer runner is node-tap.
 TAP_RULE = 'process-per-file'
+# A Mocha run that Mocha itself gives up (a test threw after it had passed) is
+# not complete: its files run one at a time. While such a run counted as
+# complete, the tests of the files after that test were missing from it, so a
+# scope completed then may have frozen only part of the developer tests and a
+# survive may have recorded tests that never ran as failed. Part of the identity
+# of scope and of the stages that read the frozen developer tests where the
+# developer runner is Mocha, and of survive and the stages after it wherever
+# generated tests (always Mocha) are measured.
+MOCHA_RULE = 'files-alone-when-given-up'
 LAST_SCREEN_COMMIT = '90066f8'
 
 
@@ -778,6 +787,11 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
             and c.get('javascript', {}).get('dev_runner', 'tap') == 'tap'):
         # Not at the generate slot: what a group generated does not depend on it.
         data = {**data, 'tap_rule': TAP_RULE}
+    if c.get('project', {}).get('language') == 'javascript':
+        developer = c.get('javascript', {}).get('dev_runner', 'tap') == 'mocha'
+        # Not at the generate slot either: the responses a group has are kept.
+        if (developer and (index == 1 or index >= 3)) or (index >= 5 and (developer or c.get('generators'))):
+            data = {**data, 'mocha_rule': MOCHA_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
     return data
