@@ -4,7 +4,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from ..config import group_names
+from ..config import GENERATED_RULE, group_names
 from ..io import read_json
 from .adapter import JavaScriptAdapter
 
@@ -168,8 +168,8 @@ def measurement_key(adapter, sha, group, rows):
 
     The commit, the package folder and build setting, the frozen unit ids, the content of the group's test files (for
     developer groups the whole frozen tree and the anchor), the
-    runner, the harness and its pinned packages, the JavaScript settings and the
-    per-test timeout. A saved row with another key is measured again.
+    runner, the harness and its pinned packages, the JavaScript settings, the
+    per-test timeout and, for a generated group, the rule that its files run alone. A saved row with another key is measured again.
     """
     from .adapter import RUNTIME, RUNTIME_FILES
     exp, config = adapter.exp, adapter.config
@@ -179,8 +179,10 @@ def measurement_key(adapter, sha, group, rows):
         data = value if isinstance(value, bytes) else json.dumps(value, sort_keys=True).encode()
         digest.update(len(data).to_bytes(8, 'big')+data)
 
+    developer = group in dev_groups(config)
     part(dict(sha=sha, group=group, ids=[r['id'] for r in rows],
-              runner=config['javascript']['dev_runner'] if group in dev_groups(config) else 'mocha',
+              runner=config['javascript']['dev_runner'] if developer else 'mocha',
+              **({} if developer else {'generated_rule': GENERATED_RULE}),
               project=dict(module=config['project']['module'], build=config['project']['build']),
               javascript=config['javascript'], timeouts=config['runner']['timeouts'],
               universe=config['coverage'].get('universe')))
@@ -205,14 +207,17 @@ def run_group(adapter, index, group, rows, label, *, coverage=True, production=N
         runner = config['javascript']['dev_runner']
         ui = config['javascript']['dev_mocha_ui']
         paths = [base/f for f in files]
+        # As the project's own command runs them; node-tap files run alone anyway.
+        alone = False
     else:
         base, placed = adapter.place_generated(index, group, files)
         runner, ui = 'mocha', 'bdd'
         paths = [placed[f] for f in files]
+        alone = True
     if production is None:
         production = adapter.production_files(adapter.root(index))
     expected = declared_at(rows, dict(zip(files, paths)), runner)
-    run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage, ui=ui)
+    run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage, ui=ui, alone=alone)
     return classify(expected, run), run
 
 

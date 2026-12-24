@@ -740,6 +740,88 @@ def test_tap_files_run_alone_and_mocha_files_together(tmp_path, monkeypatch):
     calls.clear()
     adapter.run_tests(1, 'mocha', 'mocha', base, files, [], coverage=False, ui='exports')
     assert calls == [('all', ['a.test.js', 'b.test.js'], 'exports')]
+    # Generated Mocha files are asked to run alone as well.
+    calls.clear()
+    adapter.run_tests(1, 'generated', 'mocha', base, files, [], coverage=False, alone=True)
+    assert calls == [('file-0', ['a.test.js'], 'bdd'), ('file-1', ['b.test.js'], 'bdd')]
+
+
+# A test that replaces a function of the package and never puts it back, and a
+# test that needs that function: together in one process the second fails.
+REPLACING = "const stats = require(%s);\ndescribe('replaces', function () {\n  it('sum', function () { stats.sum = function () { return 0; }; });\n});\n"
+NEEDING = ("const assert = require('assert');\nconst stats = require(%s);\ndescribe('needs', function () {\n"
+           "  it('sum', function () { assert.strictEqual(stats.sum([1, 2]), 3); });\n});\n")
+
+
+@pytest.mark.javascript_integration
+def test_generated_files_run_alone_and_developer_mocha_files_together(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.config import GENERATED_RULE, STAGES, canonical_hash, stage_hash, stage_inputs
+    from test_survival.io import read_json, write_json
+    from test_survival.js import common
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.model import openrouter
+    project = {'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}
+    group = [{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]
+
+    def stages(config):
+        return {stage for stage in STAGES if stage_inputs(config, stage).get('generated_rule') == GENERATED_RULE}
+
+    # Part of survive and the stages after it wherever generated tests are measured, whatever runs the developer tests.
+    assert stages(validate(javascript(project=project, generators=group))) == {'survive', 'cover', 'report'}
+    assert stages(validate(javascript(project=project, javascript={'dev_runner': 'mocha'}, generators=group))) == {'survive', 'cover', 'report'}
+    assert stages(validate(javascript(project=project, javascript={'dev_runner': 'mocha'}))) == set()
+    assert not any('generated_rule' in stage_inputs(validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(tmp_path)}}), stage) for stage in STAGES)
+
+    exp, config, repo, pipeline = tiny_experiment(
+        tmp_path, monkeypatch, '', dev_tests={'a.test.js': REPLACING % '"../index.js"', 'b.test.js': NEEDING % '"../index.js"'})
+    data = json.loads((exp/'experiment.yaml').read_text())
+    data['generators'][0]['params']['prompts'] = ['CoT', 'ZSL']
+    (exp/'experiment.yaml').write_text(json.dumps(data))
+    config = cfg.load(exp)
+
+    def fake_send(self, directory, body, prompt, key):
+        text = '###Test START##\n'+(REPLACING if 'CoT' in directory.parts else NEEDING) % "'tiny-stats'"+'###Test END##'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+
+    def alive(exp):
+        with (exp/'results/survival.csv').open() as stream:
+            last = list(csv.DictReader(stream))[-1]
+        return last['dev_alive'], last['ouedraogo_alive']
+
+    # An experiment measured while the generated files of a group shared a process.
+    run_tests = JavaScriptAdapter.run_tests
+    monkeypatch.setattr(JavaScriptAdapter, 'run_tests', lambda self, *a, **k: run_tests(self, *a, **dict(k, alone=False)))
+    monkeypatch.setattr(common, 'GENERATED_RULE', 'shared-process')
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    assert alive(exp) == ('1', '1')
+    for stage in ('survive', 'cover', 'report'):
+        before = canonical_hash({k: v for k, v in stage_inputs(config, stage).items() if k != 'generated_rule'})
+        assert before != stage_hash(config, stage)
+        write_json(exp/'state'/f'{stage}.json', dict(read_json(exp/'state'/f'{stage}.json'), config_hash=before))
+    monkeypatch.setattr(JavaScriptAdapter, 'run_tests', run_tests)
+    monkeypatch.setattr(common, 'GENERATED_RULE', GENERATED_RULE)
+    responses = {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')}
+    def measured():
+        # Rows of commits that were measured (a skipped commit's row is written by every run).
+        return {f.name: f.stat().st_mtime_ns for f in (exp/'results/raw').glob('*-dev.json*')
+                if read_json(f.with_name(f.name.removesuffix('.gz')))['status'] == 'evaluated'}
+
+    developer = measured()
+    assert len(developer) == 2
+    # It is measured again from survive. Generated files now run alone, so the
+    # test that needs the function passes; the developer files still share a
+    # process, as the project's own command runs them, and are not measured again.
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    assert alive(exp) == ('1', '2')
+    assert {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')} == responses
+    assert measured() == developer
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == []
 
 
 TAP_ROOT_PLAN = """const t = require('tap');

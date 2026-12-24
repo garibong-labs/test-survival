@@ -418,8 +418,12 @@ class JavaScriptAdapter:
         return target, placed
 
     # Test runs -----------------------------------------------------------
-    def run_tests(self, index, label, runner, base, files, production, *, coverage=True, ui='bdd'):
+    def run_tests(self, index, label, runner, base, files, production, *, coverage=True, ui='bdd', alone=False):
         """Run Mocha test files in one process; on a crash or timeout, run each file alone.
+
+        With alone, every file runs in a process of its own from the start, as
+        generated files do: they are written one at a time, and in a shared
+        process a file that replaces a module the others load fails their tests.
 
         node-tap files always run alone, one process per file, as the node-tap
         command runs them: a file is one root test there, so in a shared
@@ -442,7 +446,7 @@ class JavaScriptAdapter:
         if not files:
             return result
         batch = None
-        if runner != 'tap':
+        if runner != 'tap' and not alone:
             batch = self._harness(index, runs/'all', runner, base, files, production, coverage, ui)
             if batch['done']:
                 self._merge(result, batch)

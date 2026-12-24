@@ -424,6 +424,13 @@ TAP_RULE = 'process-per-file'
 # developer runner is Mocha, and of survive and the stages after it wherever
 # generated tests (always Mocha) are measured.
 MOCHA_RULE = 'files-alone-when-given-up'
+# Generated Mocha files run one per process. While the files of a group shared
+# a process, a file that replaced a module the others load (a stub left in
+# require.cache) failed their tests, and whether that happened at a commit
+# depended on whether the run was given up there and the files ran alone. Part
+# of the identity of survive and the stages after it wherever generated tests
+# are measured, and of a saved measurement of a generated group.
+GENERATED_RULE = 'process-per-file'
 LAST_SCREEN_COMMIT = '90066f8'
 
 
@@ -792,6 +799,8 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
         # Not at the generate slot either: the responses a group has are kept.
         if (developer and (index == 1 or index >= 3)) or (index >= 5 and (developer or c.get('generators'))):
             data = {**data, 'mocha_rule': MOCHA_RULE}
+        if index >= 5 and c.get('generators'):
+            data = {**data, 'generated_rule': GENERATED_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
     return data
