@@ -82,9 +82,17 @@ All three generators run. The prompts and model settings come from the same `gen
 
 | Generator | `impl` | What runs |
 |---|---|---|
-| Ouédraogo | `native` | The five prompt styles (ZSL, FSL, CoT, ToT, GToT), translated from JUnit 4 to Mocha with Node's `assert`. One file per module and prompt. |
+| Ouédraogo | `native` | The five prompt styles (ZSL, FSL, CoT, ToT, GToT), translated from JUnit 4 to Mocha with Node's `assert`. One file per module and prompt. After the module's source the prompt says how a test reaches it (see below). |
 | KTester | `native` | A JavaScript rebuild of the five KTester steps: framework initialization, condition, input-output and exception test-case design, code generation, merge into one file with tree-sitter, then the repair loop (`fix_tries`) that removes failing or hanging tests. The author tool is Java-only. |
 | TestPilot | `author-tool` | testpilot2 itself. It explores the package, its API list is filtered to the scope functions, and it generates Mocha tests through the configured model endpoint. Optional `params.template` (`singletest` or `suite`) and `params.time_limit` (seconds) are passed to it. |
+
+The paper's prompt gives the model the source of the class under test, and a Java test placed in the class's package reaches that class without being told how. A JavaScript test has to import something, so the Ouédraogo prompt ends with these lines after the module's source:
+
+- When `require('<package>/<module file>')` from a test loads that very file at `t`, the prompt names the file, gives that `require` line and lists the functions the loaded module exposes, with the names under which it exposes them. The test then reaches the module itself, as the project's own tests usually do.
+- When a test cannot load the file that way (the package's `exports` map leaves it out, Node cannot load the source as it is, or the module does not load within `runner.timeouts.compile`), the prompt gives the package import and lists the functions the package exposes.
+- In both cases it lists the functions that are not exposed, which a test can reach only through the exposed ones, and tells the model to import nothing but Node's built-in modules and the package.
+
+Which modules a test can load is checked by loading each one in its own Node process, run in the checkout as tests are and resolved from a test's folder. The result is saved in `population/js-module-access.json` and checked again when the focal context, the `javascript` settings (install and build among them), `project.build` or `runner.timeouts.compile` change. KTester and TestPilot are not told this: they test the functions the package exposes.
 
 ## Not available for JavaScript
 
