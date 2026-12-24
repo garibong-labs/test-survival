@@ -100,7 +100,7 @@ KTester writes one test file per function, so it needs a name that leads a test 
 - Any other function is a target when the package exposes it and the scope file defines the exposed function. The prompts give the package import and the call through the package, also when the package itself is the function or the key is not an identifier (`pkg["times-two"]`).
 - The defining file of an exposed function is the file V8 compiled it from or, for built code, the source that the bundle's source map names for the function's position. These are the two cases in which coverage is counted in a production file. A function of the same name or the same text in another file does not count, and a bundle without a source map gives no target.
 - A function that no name leads to is not a target. The prompts tell the model to import nothing but Node's built-in modules and the package.
-- A saved generation is reused only when it was made for the same way of reaching the function. All saved generations are checked before the first model call; `generate` stops and asks for `--force` when one does not match.
+- A saved generation is reused only when it was made for the same way of reaching the function. All saved generations are checked before the first model call, and so is the first model call of every target that was started and not finished; `generate` stops and asks for `--force` when one does not match.
 
 Two scope files whose paths differ only by a dot and a slash (`src/a.b.js`, `src/a/b.js`) get folder names of their own under `generated/` (the dotted path and a digest of the file path); every other file keeps its dotted path.
 

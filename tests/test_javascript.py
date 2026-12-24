@@ -1276,7 +1276,7 @@ REQUIRE_CASES = [
 def test_ktester_loads_the_focal_module_through_the_package(code, expected):
     pytest.importorskip('tree_sitter_javascript')
     from test_survival.js.generators.ktester import retarget_requires
-    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', member='.mean')
+    values = dict(package='tiny-stats', variable='tiny_stats', suite_title="'mean'", member='.mean')
     assert retarget_requires(code, values, 'src/stats.js') == (code if expected is None else expected)
 
 
@@ -1317,7 +1317,7 @@ def test_ktester_retargeted_requires_run(tmp_path):
     (package/'index.js').write_text('exports.mean = (x) => x.reduce((a, b) => a + b, 0) / x.length;\n')
     folder = tmp_path/'generated/sources'
     folder.mkdir(parents=True)
-    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', member='.mean')
+    values = dict(package='tiny-stats', variable='tiny_stats', suite_title="'mean'", member='.mean')
     for number, (code, expected) in enumerate(REQUIRE_CASES[:4]):
         (folder/f'case{number}.js').write_text("const assert = require('assert');\n"+retarget_requires(code, values, 'src/stats.js'))
         out = subprocess.run(['node', str(folder/f'case{number}.js')], capture_output=True, text=True)
@@ -1346,7 +1346,7 @@ def test_ktester_keeps_requires_that_node_resolves_elsewhere(tmp_path):
     # The test is measured two folders below the package root; the folder
     # need not exist yet.
     resolve = node_resolver(root/'generated/sources')
-    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', member='.mean')
+    values = dict(package='tiny-stats', variable='tiny_stats', suite_title="'mean'", member='.mean')
 
     def rule(code, module_file):
         exists = lambda path: (root/path).is_file()
@@ -1465,6 +1465,21 @@ def test_ktester_checks_every_saved_generation_before_a_model_call(tmp_path, mon
     # Saved for the same way: reused, and only the others are generated.
     write_json(record, dict(id='src.stats.total', file=None, calls=[], context=fingerprint(focal, dict(module, reach=dict(
         loads='tiny-stats', variable='tiny_stats', call='tiny_stats.sum')))))
+    generator.generate(1)
+    assert made == ['mean', 'spread']
+    # `spread` was started for another prompt and has no record yet: nothing is
+    # generated either. Started for this prompt, it goes on.
+    from test_survival.model.openrouter import OpenRouter
+    made.clear()
+    ledger = tmp_path/'generated/ktester/round1/runs/src.stats.spread/init/request.json'
+    spread = module['functions'][1]
+    how = ktester.reach(focal, module, spread, STATS_ACCESS, STATS_EXPOSED)
+    request = OpenRouter(generator.config['model']).request(generator.setup(module, spread, how, focal)[-1], generator.request())
+    write_json(ledger, dict(request, messages=[dict(role='user', content='the prompt of an earlier version')]))
+    with pytest.raises(RuntimeError, match='src.stats.spread were made for another prompt; rerun generate with --force'):
+        generator.generate(1)
+    assert made == []
+    write_json(ledger, request)
     generator.generate(1)
     assert made == ['mean', 'spread']
 
@@ -1605,11 +1620,12 @@ require('fs').writeFileSync(process.argv[2], map.toString());
 def test_ktester_prompts_say_how_the_test_reaches_the_function():
     from test_survival.js.generators.context import reach
     from test_survival.js.generators.ktester import template
-    values = dict(method_name='spread', class_name='src/stats.js', class_code='', package='tiny-stats', test_name='spread')
+    values = dict(method_name='spread', class_name='src/stats.js', class_code='', package='tiny-stats', suite_title='"o\'clock"')
     for how in (reach(FOCAL, STATS, STATS['functions'][1], STATS_ACCESS), reach(FOCAL, STATS, STATS['functions'][0], None, STATS_EXPOSED)):
         init = template('init', context='', **values, **how)
         assert f"const {how['variable']} = require({how['specifier']});\n// Add other require statements" in init
         assert f"any function or variable that the {how['holder']} does not export" in init
+        assert 'describe("o\'clock", function () {' in init  # the title is a string literal whatever the name holds
         code = template('gencode', initial_class='', cases_json='[]', context='', **values, **how)
         assert f"Do not access functions or variables that the {how['holder']} does not export." in code
         for prompt in (init, code, *(template(kind, code_to_fix='x', feedback='y', context='z', usage=how['usage'])
@@ -1626,7 +1642,7 @@ def test_ktester_loads_the_focal_module_itself_when_told_to():
     pytest.importorskip('tree_sitter_javascript')
     from test_survival.js.generators.context import reach
     from test_survival.js.generators.ktester import KTesterJavaScript, retarget_requires
-    values = dict(package='tiny-stats', test_name='spread', **reach(FOCAL, STATS, STATS['functions'][1], STATS_ACCESS))
+    values = dict(package='tiny-stats', suite_title="'spread'", **reach(FOCAL, STATS, STATS['functions'][1], STATS_ACCESS))
     # The module file is the same object whatever the test binds it to.
     for code in ("const stats = require('../src/stats');\nstats.spread([1]);", "const { spread } = require('../../src/stats.js');\nspread([1]);",
                  "const spread = require('../src/stats').spread;\nspread([1]);", "const s = require('../src/stats.js');\nhelper(s);"):

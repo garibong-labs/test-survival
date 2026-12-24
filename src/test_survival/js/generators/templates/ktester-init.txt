@@ -27,7 +27,7 @@ const assert = require('assert');
 const {variable} = require({specifier});
 // Add other require statements if necessary
 
-describe('{test_name}', function () {
+describe({suite_title}, function () {
     before(function () {
     });
 

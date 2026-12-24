@@ -36,7 +36,7 @@ from ...model.openrouter import OpenRouter
 from ...pipeline import log
 from ..adapter import GENERATED_DIR, JavaScriptAdapter
 from . import jsast
-from .context import check_saved, fingerprint, focal, module_access, package_access, reach
+from .context import check_saved, fingerprint, focal, literal, module_access, package_access, reach
 from .extraction import code_block, json_block
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
@@ -274,6 +274,16 @@ class KTesterJavaScript:
                 check_saved(saved, made_from, directory/'records'/f'{key}.{name}.json')
             jobs.append((saved, made_from, module, function, how))
         self.client = OpenRouter(self.config['model'], exp=self.exp)
+        # So is the first call of every target that was started and has no record yet:
+        # its prompt is known before any response, and the later calls follow from it.
+        for saved, _, module, function, how in jobs:
+            started = directory/'runs'/f'{module["key"]}.{function["name"]}'/'init'
+            if saved is None and (started/'request.json').exists():
+                try:
+                    self.client.verify(self.setup(module, function, how, context)[-1], self.request(), started)
+                except RuntimeError as error:
+                    raise RuntimeError(f'Model calls saved in {started.parent} were made for another prompt; '
+                                       'rerun generate with --force to generate again') from error
         with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
             records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
         write_json(directory/'generation.json', records)
@@ -285,17 +295,23 @@ class KTesterJavaScript:
         atomic_text(folder/'prompt.md', prompt)
         return text
 
+    def setup(self, module, function, how, context):
+        """What the prompts of one target are filled with, and its first prompt."""
+        root = self.adapter.root(0)
+        # The suite is named as the package exposes the function, or by the function's name.
+        values = dict(method_name=function['name'], class_name=module['file'], class_code=module['source'].rstrip(),
+                      package=context['package'], suite_title=literal('.'.join(how['keys'] or ()) or function['name']), **how)
+        dependencies = dependency_context(root, module)
+        rendered_context = render_context(dependencies)
+        return root, values, dependencies, rendered_context, template('init', context=rendered_context, **values)
+
     def process(self, directory, context, made_from, module, function, how):
         ident = f'{module["key"]}.{function["name"]}'
         runs = directory/'runs'/ident
         calls = []
-        root = self.adapter.root(0)
-        values = dict(method_name=function['name'], class_name=module['file'], class_code=module['source'].rstrip(),
-                      package=context['package'], test_name='.'.join(how['keys'] or ()) or function['name'], **how)
-        dependencies = dependency_context(root, module)
-        rendered_context = render_context(dependencies)
+        root, values, dependencies, rendered_context, first = self.setup(module, function, how, context)
         # Step 1: test class framework.
-        response = self.call(runs/'init', template('init', context=rendered_context, **values), calls)
+        response = self.call(runs/'init', first, calls)
         framework = code_block(response)
         if not framework or jsast.has_error(framework) or jsast.suite_body(framework) is None:
             framework = template('init', **values).split('```javascript\n')[-1].split('```')[0]
