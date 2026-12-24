@@ -6,13 +6,20 @@
 // folder does. The answer file gets the first specifier that loads that very
 // file, the functions the loaded module exposes (the keys that lead to each,
 // as exports.js finds them for the package) and a name a CommonJS test can
-// declare for the module. No answer file is written when no specifier loads it.
+// declare for the module. A module can expose another file's function, also
+// under the name of a function of its own: `own` says that the module file
+// holds the function's source text. No answer file is written when no
+// specifier loads it.
 const fs = require('fs');
 const path = require('path');
 const write = fs.writeFileSync;
 const [out, folder, file, wanted, ...specifiers] = process.argv.slice(2);
 const load = require('module').createRequire(path.join(folder, 'test.js'));
 const real = fs.realpathSync(file);
+const source = fs.readFileSync(real, 'utf8');
+const own = (item) => {
+  try { return source.includes(Function.prototype.toString.call(item)); } catch (error) { return false; }
+};
 // Names a test already uses: Node's assert and Mocha's interface.
 const used = new Set(['assert', 'describe', 'context', 'it', 'specify', 'before', 'after', 'beforeEach', 'afterEach',
   'xdescribe', 'xcontext', 'xit', 'xspecify', 'run']);
@@ -41,11 +48,11 @@ for (const specifier of specifiers) {
     for (const key of Object.keys(value)) {
       let item;
       try { item = value[key]; } catch (error) { continue; }
-      if (typeof item === 'function') functions.push({ keys: [...keys, key], name: item.name || key });
+      if (typeof item === 'function') functions.push({ keys: [...keys, key], name: item.name || key, own: own(item) });
       else if (item && typeof item === 'object') visit(item, [...keys, key]);
     }
   };
-  if (typeof loaded === 'function') functions.push({ keys: [], name: loaded.name || '' });
+  if (typeof loaded === 'function') functions.push({ keys: [], name: loaded.name || '', own: own(loaded) });
   visit(loaded, []);
   write(out, JSON.stringify({ specifier, variable, functions }));
   break;

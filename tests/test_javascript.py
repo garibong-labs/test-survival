@@ -1274,7 +1274,7 @@ REQUIRE_CASES = [
 def test_ktester_loads_the_focal_module_through_the_package(code, expected):
     pytest.importorskip('tree_sitter_javascript')
     from test_survival.js.generators.ktester import retarget_requires
-    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', access='mean')
+    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', member='.mean')
     assert retarget_requires(code, values, 'src/stats.js') == (code if expected is None else expected)
 
 
@@ -1315,7 +1315,7 @@ def test_ktester_retargeted_requires_run(tmp_path):
     (package/'index.js').write_text('exports.mean = (x) => x.reduce((a, b) => a + b, 0) / x.length;\n')
     folder = tmp_path/'generated/sources'
     folder.mkdir(parents=True)
-    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', access='mean')
+    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', member='.mean')
     for number, (code, expected) in enumerate(REQUIRE_CASES[:4]):
         (folder/f'case{number}.js').write_text("const assert = require('assert');\n"+retarget_requires(code, values, 'src/stats.js'))
         out = subprocess.run(['node', str(folder/f'case{number}.js')], capture_output=True, text=True)
@@ -1344,7 +1344,7 @@ def test_ktester_keeps_requires_that_node_resolves_elsewhere(tmp_path):
     # The test is measured two folders below the package root; the folder
     # need not exist yet.
     resolve = node_resolver(root/'generated/sources')
-    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', access='mean')
+    values = dict(package='tiny-stats', variable='tiny_stats', test_name='mean', member='.mean')
 
     def rule(code, module_file):
         exists = lambda path: (root/path).is_file()
@@ -1367,46 +1367,56 @@ def test_ktester_keeps_requires_that_node_resolves_elsewhere(tmp_path):
 FOCAL = dict(package='tiny-stats', variable='tiny_stats', modules=[])
 STATS = dict(key='src.stats', file='src/stats.js', source='', functions=[
     dict(name='mean', access='mean', aliases=[]), dict(name='spread', access=None, aliases=[]),
-    dict(name='inner', access=None, aliases=[]), dict(name='total', access='sum', aliases=[])])
+    dict(name='inner', access=None, aliases=[]), dict(name='total', access='sum', aliases=[]),
+    dict(name='borrowed', access=None, aliases=[])])
+# `borrowed` is exposed by the module under that name, but the function it exposes is another file's.
 STATS_ACCESS = dict(specifier='tiny-stats/src/stats', variable='stats', functions=[
-    dict(name='mean', call='stats.mean'), dict(name='spread', call='stats.spread'), dict(name='inner', call=None),
-    dict(name='total', call=None)])
+    dict(name='mean', call='stats.mean', own='stats.mean'), dict(name='spread', call='stats.spread', own='stats.spread'),
+    dict(name='inner', call=None, own=None), dict(name='total', call=None, own=None),
+    dict(name='borrowed', call='stats.borrowed', own=None)])
+STATS_EXPOSED = [dict(name='mean', keys=['mean']), dict(name='total', keys=['sum'])]
 
 
 def test_a_function_is_reached_through_its_module_or_else_the_package():
     from test_survival.js.generators.context import reach
-    mean, spread, inner, total = STATS['functions']
+    mean, spread, inner, total, borrowed = STATS['functions']
     # The module file where a test can load it and it exposes the function.
-    how = reach(FOCAL, STATS, spread, STATS_ACCESS)
-    assert (how['holder'], how['loads'], how['specifier'], how['variable'], how['call'], how['access']) == (
-        'module', 'tiny-stats/src/stats', "'tiny-stats/src/stats'", 'stats', 'stats.spread', None)
+    how = reach(FOCAL, STATS, spread, STATS_ACCESS, STATS_EXPOSED)
+    assert (how['holder'], how['loads'], how['specifier'], how['variable'], how['call'], how['keys'], how['member']) == (
+        'module', 'tiny-stats/src/stats', "'tiny-stats/src/stats'", 'stats', 'stats.spread', None, '.spread')
     assert how['usage'] == (
         "The test loads the focal module itself, the file `src/stats.js` of the npm package `tiny-stats`, with "
         "`const stats = require('tiny-stats/src/stats');` and calls the focal function as `stats.spread`. "
         "Use only Node's built-in modules and the package `tiny-stats` in the test; do not import any other library.")
-    assert reach(FOCAL, STATS, mean, STATS_ACCESS)['call'] == 'stats.mean'
+    assert reach(FOCAL, STATS, mean, STATS_ACCESS, STATS_EXPOSED)['call'] == 'stats.mean'
     # The package where only the package exposes it, or the module file cannot be loaded.
-    how = reach(FOCAL, STATS, total, STATS_ACCESS)
-    assert (how['holder'], how['loads'], how['variable'], how['call'], how['access']) == (
-        'package', 'tiny-stats', 'tiny_stats', 'tiny_stats.sum', 'sum')
+    how = reach(FOCAL, STATS, total, STATS_ACCESS, STATS_EXPOSED)
+    assert (how['holder'], how['loads'], how['variable'], how['call'], how['keys'], how['member']) == (
+        'package', 'tiny-stats', 'tiny_stats', 'tiny_stats.sum', ['sum'], '.sum')
     assert how['usage'] == (
         "The test loads the npm package `tiny-stats` with `const tiny_stats = require('tiny-stats');` and calls the "
         "focal function as `tiny_stats.sum`. "
         "Use only Node's built-in modules and the package `tiny-stats` in the test; do not import any other library.")
-    assert reach(FOCAL, STATS, mean)['call'] == 'tiny_stats.mean'
-    # No name leads to it: not a target.
-    assert reach(FOCAL, STATS, inner, STATS_ACCESS) is None and reach(FOCAL, STATS, spread) is None
+    assert reach(FOCAL, STATS, mean, None, STATS_EXPOSED)['call'] == 'tiny_stats.mean'
+    # The package itself is the function, or exposes it under a key that is not an identifier.
+    how = reach(FOCAL, STATS, mean, None, [dict(name='mean', keys=[])])
+    assert (how['call'], how['member']) == ('tiny_stats', '') and 'calls the focal function as `tiny_stats`.' in how['usage']
+    how = reach(FOCAL, STATS, mean, None, [dict(name='mean', keys=['the-mean', 'a.b'])])
+    assert (how['call'], how['member']) == ('tiny_stats["the-mean"]["a.b"]', '["the-mean"]["a.b"]')
+    # No name leads to it, or the name leads to another file's function: not a target.
+    assert reach(FOCAL, STATS, inner, STATS_ACCESS, STATS_EXPOSED) is None and reach(FOCAL, STATS, spread) is None
+    assert reach(FOCAL, STATS, borrowed, STATS_ACCESS, STATS_EXPOSED) is None
 
 
-def ktester_generator(tmp_path, monkeypatch, access):
-    """A KTester group over STATS whose model calls are not made: process() is recorded."""
-    from test_survival.generators.base import RoundResult  # noqa: F401 - the generator returns one
+def ktester_generator(tmp_path, monkeypatch, access, exposed):
+    """A KTester group over STATS whose model calls are not made."""
     from test_survival.js.generators import ktester
     config = validate(javascript(generators=[{'name': 'ktester', 'method': 'ktester', 'impl': 'native'}]))
     monkeypatch.setenv('OPENROUTER_API_KEY', 'stub')
     focal = dict(FOCAL, modules=[dict(STATS, functions=STATS['functions']+[dict(name='mean', access='mean', aliases=[])])])
     monkeypatch.setattr(ktester, 'focal', lambda exp, config: focal)
     monkeypatch.setattr(ktester, 'module_access', lambda exp, config, context: access)
+    monkeypatch.setattr(ktester, 'package_access', lambda exp, config, context: exposed)
     return ktester, ktester.KTesterJavaScript(tmp_path, config, config['generators'][0]), focal
 
 
@@ -1414,7 +1424,7 @@ def test_ktester_targets_every_function_a_test_can_reach(tmp_path, monkeypatch):
     pytest.importorskip('tree_sitter_javascript')
     seen = []
 
-    def record(self, directory, context, module, function, how):
+    def record(self, directory, context, made_from, module, function, how):
         seen.append((function['name'], how['holder'], how['call']))
         return dict(file=None, calls=[])
 
@@ -1424,7 +1434,7 @@ def test_ktester_targets_every_function_a_test_can_reach(tmp_path, monkeypatch):
                                            ('total', 'package', 'tiny_stats.sum')]),
             # A module file that tests cannot load: the functions the package exposes.
             ({}, [('mean', 'package', 'tiny_stats.mean'), ('total', 'package', 'tiny_stats.sum')])):
-        ktester, generator, _ = ktester_generator(tmp_path, monkeypatch, access)
+        ktester, generator, _ = ktester_generator(tmp_path, monkeypatch, access, {'src.stats': STATS_EXPOSED})
         monkeypatch.setattr(ktester.KTesterJavaScript, 'process', record)
         seen.clear()
         generator.generate(1)
@@ -1432,31 +1442,122 @@ def test_ktester_targets_every_function_a_test_can_reach(tmp_path, monkeypatch):
         assert sorted(seen) == expected
 
 
-def test_ktester_does_not_reuse_a_generation_made_for_another_way_to_reach_the_function(tmp_path, monkeypatch):
+def test_ktester_checks_every_saved_generation_before_a_model_call(tmp_path, monkeypatch):
     pytest.importorskip('tree_sitter_javascript')
     from test_survival.io import write_json
-    from test_survival.js.generators.context import fingerprint, reach
-    ktester, generator, focal = ktester_generator(tmp_path, monkeypatch, {'src.stats': STATS_ACCESS})
-    module, mean = focal['modules'][0], focal['modules'][0]['functions'][0]
-    directory = tmp_path/'generated/ktester/round1'
-    how = reach(focal, module, mean, STATS_ACCESS)
-    # Saved when the test went through the package (and by a version that did not record how).
+    from test_survival.js.generators.context import fingerprint
+    ktester, generator, focal = ktester_generator(tmp_path, monkeypatch, {'src.stats': STATS_ACCESS}, {'src.stats': STATS_EXPOSED})
+    made = []
+    monkeypatch.setattr(ktester.KTesterJavaScript, 'process',
+                        lambda self, directory, context, made_from, module, function, how: made.append(function['name']) or dict(file=None, calls=[]))
+    module = focal['modules'][0]
+    record = tmp_path/'generated/ktester/round1/records/src.stats.total.json'
+    # `total` is the last target. Saved by a version that did not record how the test
+    # reaches it, or for another way: nothing is generated for the targets before it.
     for made_from in (fingerprint(focal, module),
-                      fingerprint(focal, dict(module, reach=dict(loads='tiny-stats', variable='tiny_stats', call='tiny_stats.mean')))):
-        write_json(directory/'records/src.stats.mean.json', dict(id='src.stats.mean', context=made_from))
+                      fingerprint(focal, dict(module, reach=dict(loads='tiny-stats', variable='tiny_stats', call='tiny_stats.total')))):
+        write_json(record, dict(id='src.stats.total', file=None, calls=[], context=made_from))
         with pytest.raises(RuntimeError, match='rerun generate with --force'):
-            generator.process(directory, focal, module, mean, how)
-    saved = dict(id='src.stats.mean', context=fingerprint(focal, dict(module, reach=dict(
-        loads='tiny-stats/src/stats', variable='stats', call='stats.mean'))))
-    write_json(directory/'records/src.stats.mean.json', saved)
-    assert generator.process(directory, focal, module, mean, how) == saved
+            generator.generate(1)
+        assert made == []
+    # Saved for the same way: reused, and only the others are generated.
+    write_json(record, dict(id='src.stats.total', file=None, calls=[], context=fingerprint(focal, dict(module, reach=dict(
+        loads='tiny-stats', variable='tiny_stats', call='tiny_stats.sum')))))
+    generator.generate(1)
+    assert made == ['mean', 'spread']
+
+
+@pytest.mark.javascript_integration
+def test_ktester_targets_are_the_functions_a_name_really_leads_to(tmp_path, monkeypatch):
+    if not shutil.which('node'):
+        pytest.skip('Node.js is required')
+    from test_survival.io import write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    exp = tmp_path/'exp'
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    twice = 'function twice(x) { return 2 * x; }\n'
+    files = {
+        # Declares a private `twice` and exposes the one of another file.
+        'src/calc.js': 'function twice(x) { return 3 * x; }\nmodule.exports = require("./other");\n',
+        'src/other.js': twice+'exports.twice = twice;\n',
+        # Two files that the dotted path does not tell apart.
+        'src/a.b.js': 'exports.one = function one() { return 1; };\n',
+        'src/a/b.js': 'exports.one = function one() { return 11; };\n',
+        'src/root.js': 'module.exports = function root(x) { return x; };\n',
+        'src/odd.js': 'function half(x) { return x / 2; }\nmodule.exports = {half};\n',
+        # What the package exposes under these names is code no scope file holds.
+        'src/built.js': 'exports.built = function built() { return "source"; };\n',
+        'src/shared1.js': 'exports.shared = function shared() { return 1; };\n',
+        'src/shared2.js': 'exports.shared = function shared() { return 2; };\n',
+        'index.js': 'const root = require("./src/root");\nroot["one-half"] = require("./src/odd").half;\n'
+                    'root.twice = require("./src/calc").twice;\nroot.nested = {"a.b": require("./src/a/b").one};\n'
+                    'root.built = function built() { return "bundle"; };\nroot.shared = function shared() { return 0; };\n'
+                    'module.exports = root;\n'}
+    functions = {'src/calc.js': ['twice'], 'src/other.js': ['twice'], 'src/a.b.js': ['one'], 'src/a/b.js': ['one'],
+                 'src/root.js': ['root'], 'src/odd.js': ['half'], 'src/built.js': ['built'],
+                 'src/shared1.js': ['shared'], 'src/shared2.js': ['shared']}
+    write_json(exp/'population/scope.json', dict(classes=[dict(file=f, functions=names) for f, names in functions.items()]))
+    for module, package in (('free', {}), ('closed', {'exports': {'.': './index.js'}})):
+        root = tmp_path/'checkout'/module
+        (root/'src/a').mkdir(parents=True)
+        (root/'package.json').write_text(json.dumps(dict(name='tiny-'+module, version='1.0.0', main='index.js', **package)))
+        for file, text in files.items():
+            (root/file).write_text(text)
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: tmp_path/'checkout'/self.module)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
+
+    def targets(module):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module}))
+        focal = context.focal(exp, config)
+        modules, exposed = context.module_access(exp, config, focal), context.package_access(exp, config, focal)
+        found = {}
+        for item in focal['modules']:
+            for function in item['functions']:
+                how = context.reach(focal, item, function, modules.get(item['key']), exposed.get(item['key'], ()))
+                if how is not None:
+                    found[item['file']] = how
+        # What the prompt says is run as a strict CommonJS test would run it, and the
+        # function it reaches is the one the scope file declares.
+        adapter = JavaScriptAdapter(exp, config)
+        folder = adapter.root(0)/'.survival-generated/ktester'
+        adapter.link_modules(folder, adapter.root(0), [])
+        for file, how in found.items():
+            declaration = re.search(r'with `(const [^`]+)`', how['usage']).group(1)
+            called = re.search(r'calls the focal function as `([^`]+)`', how['usage']).group(1)
+            assert called == how['call'] == how['variable']+how['member']
+            (folder/'said.test.js').write_text(
+                "'use strict';\nconst assert = require('assert');\nconst fs = require('fs');\n"+declaration+'\n'
+                + f"assert.strictEqual(typeof {called}, 'function');\n"
+                + (f"assert.ok(fs.readFileSync({json.dumps(str(adapter.root(0)/file))}, 'utf8').includes(String({called})));\n"
+                   if file != 'src/built.js' else '') + 'process.exit(0);\n')
+            run = subprocess.run(['node', str(folder/'said.test.js')], cwd=adapter.root(0), capture_output=True, text=True)
+            assert run.returncode == 0, (file, run.stderr)
+        keys = {item['file']: item['key'] for item in focal['modules']}
+        return keys, {file: (how['holder'], how['call']) for file, how in found.items()}
+
+    keys, found = targets('free')
+    # Files that share a dotted path get keys of their own; the others keep theirs.
+    assert keys['src/calc.js'] == 'src.calc' and keys['src/a.b.js'] != keys['src/a/b.js']
+    assert all(keys[file].startswith('src.a.b-') for file in ('src/a.b.js', 'src/a/b.js'))
+    # Every module file loads. `calc.twice` is the function of other.js: calc.js has no target.
+    assert found == {'src/other.js': ('module', 'other.twice'), 'src/a.b.js': ('module', 'a_b.one'), 'src/a/b.js': ('module', 'b.one'),
+                     'src/root.js': ('module', 'root'), 'src/odd.js': ('module', 'odd.half'), 'src/built.js': ('module', 'built.built'),
+                     'src/shared1.js': ('module', 'shared1.shared'), 'src/shared2.js': ('module', 'shared2.shared')}
+    # Only the package loads: its own value, a key that is not an identifier, a nested key with a dot.
+    # `twice` belongs to other.js, whose text it is. `built` is in no scope file and one file declares
+    # the name; two declare `shared`, so it is nobody's.
+    keys, found = targets('closed')
+    assert found == {'src/other.js': ('package', 'tiny_closed.twice'), 'src/a/b.js': ('package', 'tiny_closed.nested["a.b"]'),
+                     'src/root.js': ('package', 'tiny_closed'), 'src/odd.js': ('package', 'tiny_closed["one-half"]'),
+                     'src/built.js': ('package', 'tiny_closed.built')}
 
 
 def test_ktester_prompts_say_how_the_test_reaches_the_function():
     from test_survival.js.generators.context import reach
     from test_survival.js.generators.ktester import template
     values = dict(method_name='spread', class_name='src/stats.js', class_code='', package='tiny-stats', test_name='spread')
-    for how in (reach(FOCAL, STATS, STATS['functions'][1], STATS_ACCESS), reach(FOCAL, STATS, STATS['functions'][0])):
+    for how in (reach(FOCAL, STATS, STATS['functions'][1], STATS_ACCESS), reach(FOCAL, STATS, STATS['functions'][0], None, STATS_EXPOSED)):
         init = template('init', context='', **values, **how)
         assert f"const {how['variable']} = require({how['specifier']});\n// Add other require statements" in init
         assert f"any function or variable that the {how['holder']} does not export" in init

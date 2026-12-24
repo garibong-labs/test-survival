@@ -36,7 +36,7 @@ from ...model.openrouter import OpenRouter
 from ...pipeline import log
 from ..adapter import GENERATED_DIR, JavaScriptAdapter
 from . import jsast
-from .context import check_saved, fingerprint, focal, module_access, reach
+from .context import check_saved, fingerprint, focal, module_access, package_access, reach
 from .extraction import code_block, json_block
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
@@ -123,7 +123,7 @@ def retarget_requires(code, values, module_file, exists=None, resolve=None, foca
     that file's specifier in the require call, whatever it is bound to. A test
     that goes through the package:
     - `const mean = require('../src/mean')` used only as a call becomes
-      `require('<package>').<access>`;
+      `require('<package>')<member>`, the function as the package exposes it;
     - used through members (`stats.mean(...)`), a destructuring pattern, or
       `require(...).member`: the require call becomes `require('<package>')`;
     - any other use is ambiguous and left to the repair loop.
@@ -151,7 +151,7 @@ def retarget_requires(code, values, module_file, exists=None, resolve=None, foca
             continue
         uses = jsast.identifier_uses(code, item['name'])
         if uses['called'] and not uses['member'] and not uses['other']:
-            edits.append((item['start'], item['end'], f"require({package}).{values['access']}"))
+            edits.append((item['start'], item['end'], f"require({package}){values['member']}"))
         elif uses['member'] and not uses['called']:
             edits.append((item['start'], item['end'], f'require({package})'))
     for start, end, text in sorted(edits, reverse=True):
@@ -254,16 +254,28 @@ class KTesterJavaScript:
         directory = self.exp/'generated'/self.group['name']/label
         directory.mkdir(parents=True, exist_ok=True)
         context = focal(self.exp, self.config)
-        access = module_access(self.exp, self.config, context)
+        modules, exposed = module_access(self.exp, self.config, context), package_access(self.exp, self.config, context)
         # A function is a target when a name leads a test to it: through its own
         # module file where a test can load that, otherwise through the package.
-        # One file per module and function name: a name listed twice is one target.
-        targets = list({(module['key'], function['name']): (module, function, how)
-                        for module in context['modules'] for function in module['functions']
-                        if (how := reach(context, module, function, access.get(module['key']))) is not None}.values())
+        # One file per module file and function name: a name listed twice is one target.
+        targets = {}
+        for module in context['modules']:
+            for function in module['functions']:
+                how = reach(context, module, function, modules.get(module['key']), exposed.get(module['key'], ()))
+                if how is not None:
+                    targets.setdefault((module['key'], function['name']), (module, function, how))
+        # A generation is reused only for the same source and the same way of reaching
+        # the function. Every saved one is checked before the first model call.
+        jobs = []
+        for (key, name), (module, function, how) in targets.items():
+            made_from = fingerprint(context, dict(module, reach=dict(loads=how['loads'], variable=how['variable'], call=how['call'])))
+            saved = read_json(directory/'records'/f'{key}.{name}.json')
+            if saved is not None:
+                check_saved(saved, made_from, directory/'records'/f'{key}.{name}.json')
+            jobs.append((saved, made_from, module, function, how))
         self.client = OpenRouter(self.config['model'], exp=self.exp)
         with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
-            records = list(pool.map(lambda target: self.process(directory, context, *target), targets))
+            records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
         write_json(directory/'generation.json', records)
         return RoundResult(files=[self.exp/r['file'] for r in records if r['file']], calls=[c for r in records for c in r['calls']])
 
@@ -273,19 +285,13 @@ class KTesterJavaScript:
         atomic_text(folder/'prompt.md', prompt)
         return text
 
-    def process(self, directory, context, module, function, how):
+    def process(self, directory, context, made_from, module, function, how):
         ident = f'{module["key"]}.{function["name"]}'
-        saved = read_json(directory/'records'/f'{ident}.json')
-        # A generation is reused only for the same source and the same way of reaching the function.
-        made_from = fingerprint(context, dict(module, reach=dict(loads=how['loads'], variable=how['variable'], call=how['call'])))
-        if saved is not None:
-            check_saved(saved, made_from, directory/'records'/f'{ident}.json')
-            return saved
         runs = directory/'runs'/ident
         calls = []
         root = self.adapter.root(0)
         values = dict(method_name=function['name'], class_name=module['file'], class_code=module['source'].rstrip(),
-                      package=context['package'], test_name=how['access'] or function['name'], **how)
+                      package=context['package'], test_name='.'.join(how['keys'] or ()) or function['name'], **how)
         dependencies = dependency_context(root, module)
         rendered_context = render_context(dependencies)
         # Step 1: test class framework.
