@@ -3,7 +3,8 @@
 The paper publishes prompts but no tool. The Java version of test-survival
 asks for a JUnit 4 file per class; this one asks for a Mocha file per module,
 with the same wording otherwise, and adds how the test reaches the functions
-(the package import), which a Java test in the class's package does not need.
+(the module's own file under the package name, or the package where a test
+cannot load that file), which a Java test in the class's package does not need.
 """
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
@@ -13,7 +14,7 @@ from ...generators.base import RoundResult
 from ...io import atomic_text, read_json, write_json
 from ...model.openrouter import OpenRouter
 from ...pipeline import log
-from .context import focal, usage
+from .context import focal, module_access, usage
 from .extraction import extract
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
@@ -36,10 +37,11 @@ class OuedraogoJavaScript:
         directory = self.exp/'generated'/self.group['name']/label
         directory.mkdir(parents=True, exist_ok=True)
         context = focal(self.exp, self.config)
+        access = module_access(self.exp, self.config, context)
         jobs = []
         for module in context['modules']:
             name = module['file'].rsplit('/', 1)[-1].rsplit('.', 1)[0]
-            source = '```javascript\n'+module['source'].rstrip()+'\n```\n\n'+usage(context, module)
+            source = '```javascript\n'+module['source'].rstrip()+'\n```\n\n'+usage(context, module, access.get(module['key']))
             for technique in self.group['params']['prompts']:
                 prompt = render(technique, name, source)
                 path = directory/'prompts'/module['key']/f'{technique}.txt'

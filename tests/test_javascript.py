@@ -210,6 +210,9 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     assert curve[0].startswith('index,sha,date,subject,evaluated,dev_alive')
     last = dict(zip(curve[0].split(','), curve[-1].split(',')))
     assert (last['dev_alive'], last['ouedraogo_alive']) == ('1', '1')
+    prompt = (exp/'generated/ouedraogo/round1/prompts/src.stats/ZSL.txt').read_text()
+    assert "Import the module itself with `const stats = require('tiny-stats/src/stats');`" in prompt
+    assert 'Call the functions through the module: `mean` as `stats.mean`, `sum` as `stats.sum`.' in prompt
     frozen = json.loads((exp/'results/frozen-denominators.json').read_text())
     assert [r['id'] for r in frozen['dev']] == ['mean.test.js::mean > averages', 'mean.test.js::mean > rejects empty input']
     titles = json.loads((exp/'results/runtime-titles.json').read_text())['groups']
@@ -776,6 +779,61 @@ def test_focal_context_is_rebuilt_for_another_package(tmp_path, monkeypatch):
     assert packages == ['tiny-a', 'tiny-a', 'tiny-b']
     with pytest.raises(RuntimeError, match='another package'):
         context.check_saved(dict(context='old'), context.fingerprint(context.focal(exp, config)), 'records')
+
+
+def test_prompt_names_the_module_file_only_where_a_test_can_load_it(tmp_path, monkeypatch):
+    if not shutil.which('node'):
+        pytest.skip('Node.js is required')
+    from test_survival.io import read_json, write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    exp = tmp_path/'exp'
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    files = {'lib/open.js': 'exports.twice = function twice(x) { return 2 * x; };\nfunction inner() {}\n',
+             'lib/class.js': 'module.exports = function build() { return 1; };\nsetInterval(() => {}, 1000);\n',
+             'lib/broken.js': 'console.log("loading");\nthrow new Error("needs a browser");\n',
+             'index.js': 'exports.twice = require("./lib/open").twice;\n'}
+    functions = {'lib/open.js': ['twice', 'inner'], 'lib/class.js': ['build'], 'lib/broken.js': ['never']}
+    write_json(exp/'population/scope.json', dict(classes=[dict(file=f, functions=names) for f, names in functions.items()]))
+    for module, package in (('free', {}), ('closed', {'exports': {'.': './index.js'}})):
+        root = tmp_path/'checkout'/module
+        (root/'lib').mkdir(parents=True)
+        (root/'package.json').write_text(json.dumps(dict(name='tiny-'+module, version='1.0.0', main='index.js', **package)))
+        for file, text in files.items():
+            (root/file).write_text(text)
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: tmp_path/'checkout'/self.module)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {'twice': 'twice'})
+
+    def told(module):
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module}))
+        focal = context.focal(exp, config)
+        saved = (exp/'population/js-focal.json').read_bytes()
+        access = context.module_access(exp, config, focal)
+        assert (exp/'population/js-focal.json').read_bytes() == saved
+        assert read_json(exp/'population/js-module-access.json')['identity'] == focal['identity']
+        return access, {m['key']: context.usage(focal, m, access.get(m['key'])) for m in focal['modules']}
+
+    access, text = told('free')
+    # A module that throws while it loads is reached through the package; one that keeps a timer is loaded and left.
+    assert sorted(access) == ['lib.class', 'lib.open']
+    assert access['lib.class']['variable'] == 'class_'
+    assert text['lib.open'].splitlines() == [
+        "The module is the file `lib/open.js` of the npm package `tiny-free`. Import the module itself with "
+        "`const open = require('tiny-free/lib/open');` and use Node's built-in `assert` module for assertions.",
+        'Call the functions through the module: `twice` as `open.twice`.',
+        'These functions are not exported by the module and can be tested only through the exported ones: `inner`.',
+        "Use only Node's built-in modules and the package `tiny-free` in the test; do not import any other library."]
+    assert 'Call the functions through the module: `build` as `class_`.' in text['lib.class']
+    assert "Import the package with `const tiny_free = require('tiny-free');`" in text['lib.broken']
+    # An exports map that names only the entry point hides every module file.
+    access, text = told('closed')
+    assert access == {}
+    assert text['lib.open'].splitlines() == [
+        "The module is part of the npm package `tiny-closed`. Import the package with "
+        "`const tiny_closed = require('tiny-closed');` and use Node's built-in `assert` module for assertions.",
+        'Call the functions through the package: `twice` as `tiny_closed.twice`.',
+        'These functions are not exported by the package and can be tested only through the exported ones: `inner`.',
+        "Use only Node's built-in modules and the package `tiny-closed` in the test; do not import any other library."]
 
 
 MOCHA_HOOKS = """const assert = require('assert');
