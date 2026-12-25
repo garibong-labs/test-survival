@@ -86,4 +86,21 @@ function functions(source) {
   return result;
 }
 
-module.exports = { parse, statements, functions };
+// Every function of a source with its head: from where the function begins to
+// where its body begins. V8 places a function in its head (at its parameter
+// list; an arrow function where it begins), so the head that holds a place,
+// the innermost one, is the function that begins there. `name` is the name
+// under which `functions` lists that very function, or null when it lists it
+// under none (a method, a nested function, a function expression in a call).
+function heads(source) {
+  const listed = new Map(functions(source).map((f) => [`${f.start}:${f.end}`, f.name]));
+  const found = [];
+  walk.full(parse(source), (node) => {
+    if (!/Function/.test(node.type) || !node.body) return;
+    const name = listed.get(`${node.start}:${node.end}`);
+    found.push({ start: node.start, body: node.body.start, name: name === undefined ? null : name });
+  });
+  return found;
+}
+
+module.exports = { parse, statements, functions, heads };

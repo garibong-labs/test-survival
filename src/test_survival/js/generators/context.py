@@ -13,6 +13,7 @@ MODULE_ACCESS = Path(__file__).with_name('module-access.js')
 PACKAGE_ACCESS = Path(__file__).with_name('package-access.js')
 EXPLORED_ACCESS = Path(__file__).with_name('explored-access.js')
 DEFINING_FILE = Path(__file__).with_name('defining-file.js')
+STATEMENTS = Path(__file__).parents[1]/'runtime/statements.js'
 IDENTIFIER = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
 
 
@@ -36,16 +37,36 @@ def literal(text):
     return f"'{text}'" if re.fullmatch(r"[^'\\\x00-\x1f\u2028\u2029]*", text) else json.dumps(text)
 
 
+def sited(function):
+    """Whether a helper's entry says which function of its file it is as defining-file.js says it."""
+    return (isinstance(function['placed'], bool) and (function['site'] is None or isinstance(function['site'], int))
+            and (function['declared'] is None or isinstance(function['declared'], str)))
+
+
 def probed(answer, specifiers):
     """A module-access answer, or None when it is not what the helper writes."""
     try:
         if (answer['specifier'] in specifiers and IDENTIFIER.fullmatch(answer['variable'])
                 and all(isinstance(f['name'], str) and isinstance(f['own'], bool) and all(isinstance(k, str) for k in f['keys'])
-                        for f in answer['functions'])):
+                        and sited(f) for f in answer['functions'])):
             return answer
     except (KeyError, TypeError):
         pass
     return None
+
+
+def listed(function, names):
+    """The name among `names`, the ones the scope lists for a file, that the file's function `function` is listed under, or None.
+
+    The scope lists a function of the source; a helper's entry is a function
+    the loaded code exposes. Where the entry says which function of the file
+    it is (`placed`), it is listed when the scope lists that very function,
+    whatever name the exposed function has: a method called `calc` is not the
+    declared `calc`, and a function kept under a second key is still the
+    declared one. Where it does not say, the exposed function's name decides.
+    """
+    name = function['declared'] if function['placed'] else function['name']
+    return name if name in names else None
 
 
 def module_key(file):
@@ -151,13 +172,16 @@ def access(exp, config, context):
     # What a checkout at t holds besides the source: how it is installed and built.
     identity = dict(context=context['identity'], timeout=timeout, build=config['project']['build'],
                     javascript=config['javascript'], helper=hashlib.sha256(MODULE_ACCESS.read_bytes()+DEFINING_FILE.read_bytes()).hexdigest(),
-                    package_helper=hashlib.sha256(PACKAGE_ACCESS.read_bytes()+DEFINING_FILE.read_bytes()).hexdigest())
+                    package_helper=hashlib.sha256(PACKAGE_ACCESS.read_bytes()+DEFINING_FILE.read_bytes()).hexdigest(),
+                    listed=hashlib.sha256(STATEMENTS.read_bytes()).hexdigest())
     saved = read_json(path)
     if saved is not None and saved.get('identity') == identity:
         return saved
     root, ask = prober(exp, config)
 
     modules = {}
+    # Where the function begins that a name's target tests through its module file: (module key, name) -> site.
+    tested = {}
     for module in context['modules']:
         file = module['file']
         specifiers = [f"{context['package']}/{name}" for name in dict.fromkeys((re.sub(r'\.js$', '', file), file))]
@@ -166,40 +190,60 @@ def access(exp, config, context):
         if answer is None:
             continue
         functions = []
+        scoped = {function['name'] for function in module['functions']}
         for function in module['functions']:
             named = [f for f in answer['functions'] if f['name'] == function['name']]
             found = shortest([f['keys'] for f in named], function['name'])
-            declared = shortest([f['keys'] for f in named if f['own']], function['name'])
+            mine = [f for f in answer['functions'] if f['own'] and listed(f, scoped) == function['name']]
+            declared = shortest([f['keys'] for f in mine], function['name'])
+            if declared:
+                tested[module['key'], function['name']] = next(f['site'] for f in mine if f['keys'] == declared[0])
             functions.append(dict(name=function['name'], call=answer['variable']+member(found[0]) if found else None,
                                   own=answer['variable']+member(declared[0]) if declared else None))
         modules[module['key']] = dict(specifier=answer['specifier'], variable=answer['variable'], functions=functions)
-    package, paths = {}, {}
+    named, loose = {}, {}
     answer = ask(PACKAGE_ACCESS, context['package'], *(str(root/module['file']) for module in context['modules']))
     names = [{function['name'] for function in module['functions']} for module in context['modules']]
     try:
-        exposed = [(f['name'], f['keys'], f['files'], f['id'], f['line'], f['place'], f['own']) for f in answer['functions']
+        exposed = [f for f in answer['functions']
                    if isinstance(f['name'], str) and all(isinstance(k, str) for k in f['keys'])
                    and all(isinstance(i, int) and 0 <= i < len(names) for i in f['files'])
-                   and isinstance(f['id'], int) and isinstance(f['own'], bool)
+                   and isinstance(f['id'], int) and isinstance(f['own'], bool) and sited(f)
                    and all(f[k] is None or isinstance(f[k], int) for k in ('line', 'place'))]
     except (KeyError, TypeError):
         exposed = []
-    for name, keys, holders, ident, line, place, own in exposed:
-        for index in holders:
+
+    def only_path(key, function):
+        # The functions that are one function of the source (`place`) are one target: a closure
+        # that every object of a factory has, a function the build put in two places.
+        found = loose.setdefault(key, {}).setdefault(function['place'], dict(line=function['line'], found=[]))['found']
+        found.append((function['keys'], function['own']))
+
+    for function in exposed:
+        for index in function['files']:
             key = context['modules'][index]['key']
-            if name in names[index]:
-                # The scope file that defines the function declares that name too.
-                package.setdefault(key, {}).setdefault(name, []).append((keys, own))
+            name = listed(function, names[index])
+            if name is None:
+                # The scope lists this function of the file under no name: it has only its paths.
+                only_path(key, function)
             else:
-                # It declares no such name: the function has only its paths. The functions that
-                # begin at one place of the file are one function of the source, made several
-                # times (a closure for every object a factory returns).
-                paths.setdefault(key, {}).setdefault(place, dict(line=line, found=[]))['found'].append((keys, own))
-    package = {key: [dict(name=name, keys=shortest(held(found), name)[0]) for name, found in functions.items()]
-               for key, functions in package.items()}
+                named.setdefault(key, {}).setdefault(name, []).append(function)
+    package = {}
+    for key, functions in named.items():
+        for name, found in functions.items():
+            keys = shortest(held([(function['keys'], function['own']) for function in found]), name)[0]
+            package.setdefault(key, []).append(dict(name=name, keys=keys))
+            # A name the scope lists is one target, and it tests one function: the one its module
+            # file gives a test or else the one these keys lead to. A file can list the name for
+            # another function too (`function f` beside `exports.f = function`); that one is a
+            # function of the file like any other that has only its paths.
+            site = tested.get((key, name), next(function['site'] for function in found if function['keys'] == keys))
+            for function in found:
+                if None not in (site, function['site']) and function['site'] != site:
+                    only_path(key, function)
     paths = {key: sorted((dict(keys=min(held(function['found']), key=lambda keys: (len(keys), len(member(keys)), keys)), line=function['line'])
                           for function in functions.values()), key=lambda function: function['keys'])
-             for key, functions in paths.items()}
+             for key, functions in loose.items()}
     result = dict(identity=identity, modules=modules, package=package, paths=paths)
     write_json(path, result)
     return result
@@ -212,8 +256,9 @@ def module_access(exp, config, context):
     that very file at t: the specifier, a variable name a test can declare and,
     for each function, the expression that reaches a function of that name
     through the loaded module (`call`) and the one that reaches the function
-    this file defines (`own`: the module can expose another file's function
-    under the same name). It has none when the package does not let a test load
+    the scope lists under that name (`own`: the module can expose under the
+    name another file's function, or another function of this file; see
+    `listed`). It has none when the package does not let a test load
     the file (an `exports` map that leaves it out, a source Node cannot load as
     it is, a module that does not load within the compile timeout); a test then
     reaches it through the package.
@@ -222,9 +267,10 @@ def module_access(exp, config, context):
 
 
 def package_access(exp, config, context):
-    """The functions of each scope module that the package exposes, by module key: name and keys.
+    """The functions the scope lists for each module that the package exposes, by module key: name and keys.
 
-    The package's function belongs to the scope file that defines it: the file
+    A listed name is here once, with the keys that lead to the function a test
+    should use for it. The package's function belongs to the scope file that defines it: the file
     V8 compiled it from or, for built code, the source its bundle's source map
     names (the same two cases in which coverage is counted in a production
     file). A function defined anywhere else belongs to no module, whatever its
@@ -241,9 +287,11 @@ def package_paths(exp, config, context):
     (`pkg.md.create = function () {}`), a method of a class or of an object
     literal. The package still exposes it under a path of properties
     (`pkg.md.create`, `pkg.Class.prototype.method`), the paths testpilot2
-    explores. Each such function is here once, with the keys of its shortest
-    path and the line of the scope file it begins on (None when a bundle's
-    source map names no line).
+    explores. Each such function of the source is here once, with the keys of
+    its shortest path and the line of the scope file it begins on (None when a
+    bundle's source map names no line). So is a second function a file lists
+    a name for, when the name's own target tests the other one. No function
+    is here that a listed name's target tests.
     """
     return access(exp, config, context)['paths']
 
@@ -310,19 +358,24 @@ def through_package(context, keys, said=''):
                 member=call[len(name):], usage=usage)
 
 
+def digested(keys, length=8):
+    """A file name for a list of keys that the keys joined by `.` cannot be: what of them a file name holds, and a digest of them."""
+    plain = re.sub(r'[^A-Za-z0-9_.-]', '_', '.'.join(keys)).strip('.')[:120] or 'package'
+    return f'{plain}-{hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:length]}'
+
+
 def path_name(keys, taken=()):
-    """The name a function goes by that has only a path: the path, which also names its files.
+    """The name the files of a function go by that has only a path: the path.
 
     With a digest of the keys where the path alone would not do as a file name
     or would not tell two functions apart: a key that is not made of letters,
     digits, `_` and `-`, a path of more than 120 characters, or a name in
-    `taken` (the scope's own names and the paths before it).
+    `taken`.
     """
     name = '.'.join(keys)
     if keys and name not in taken and len(name) <= 120 and all(re.fullmatch(r'[A-Za-z0-9_-]+', key) for key in keys):
         return name
-    plain = re.sub(r'[^A-Za-z0-9_.-]', '_', name).strip('.')[:120] or 'package'
-    return f'{plain}-{hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:8]}'
+    return digested(keys)
 
 
 def reach_path(context, module, path):

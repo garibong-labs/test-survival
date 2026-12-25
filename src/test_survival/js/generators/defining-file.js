@@ -1,5 +1,5 @@
 'use strict';
-// The source file that defines a function.
+// The source file that defines a function, and which function of that file it is.
 //
 // V8 says which script a function was compiled from and where in it. That
 // script is the defining file, or, for built code, the source that the
@@ -8,6 +8,12 @@
 // production file (runtime/coverage.js), so a function is credited to the
 // file its coverage is counted in. Neither the function's name nor its text
 // decides: another file can hold a function of the same name or the same text.
+//
+// The place also says which function of the file it is: the one whose head
+// holds the place (runtime/statements.js, `heads`), under the name the scope
+// lists that very function by, if it lists it. Two functions of one file can
+// have the same name (a declared function and a method of an object), and one
+// function can be held under two keys, so here too the name does not decide.
 const fs = require('fs');
 const inspector = require('inspector');
 const path = require('path');
@@ -25,6 +31,7 @@ class Definitions {
     this.runtime = runtime;
     this.scripts = new Map();   // script id -> url
     this.maps = new Map();      // bundle path -> {consumer, directory, root} or null
+    this.sources = new Map();   // source path -> {starts, heads, shift} or null
     this.session = new inspector.Session();
     this.session.connect();
     this.session.on('Debugger.scriptParsed', ({ params }) => this.scripts.set(params.scriptId, params.url));
@@ -82,20 +89,60 @@ class Definitions {
     return direct >= 0 || found.source === null ? direct : files.indexOf(found.source);
   }
 
-  // The scope file among `files` that defines the function: {index, line, compiled},
-  // or null when none does. `line` is the line of that file the function begins
-  // on (null when a source map names none). `compiled` is where the function
-  // begins in the file V8 compiled, which tells the functions of the source
-  // apart also where a source map is coarse: two functions with the same
-  // `compiled` are one function of the source, made twice.
+  // The scope file among `files` that defines the function, and which of its
+  // functions it is: {index, line, compiled, placed, site, declared}, or null
+  // when no scope file defines it. `line` is the line of that file the
+  // function begins on (null when a source map names none). `compiled` is
+  // where the function begins in the file V8 compiled: two functions with the
+  // same `compiled` are one function of the source, made twice.
+  //
+  // `placed` says that the place decides which function of the file this is:
+  // `site` is then where that function begins in the file (an offset; null for
+  // what is no function of the source, a class without a constructor) and
+  // `declared` the name the scope lists that very function under, or null.
+  // The place does not decide when the file cannot be read as the scope reads
+  // it, or when a source map names no place or one that lies in no function's
+  // head; the caller then goes by the function's name, as before.
   where(fn, files) {
     const found = this.of(fn);
     if (found === null) return null;
     const compiled = `${found.script}:${found.at.line}:${found.at.column}`;
     const direct = files.indexOf(found.script);
-    if (direct >= 0) return { index: direct, line: found.at.line, compiled };
-    const index = found.source === null ? -1 : files.indexOf(found.source);
-    return index >= 0 ? { index, line: found.sourceAt && found.sourceAt.line, compiled } : null;
+    const index = direct >= 0 || found.source === null ? direct : files.indexOf(found.source);
+    if (index < 0) return null;
+    const at = direct >= 0 ? found.at : found.sourceAt;
+    const head = at ? this.head(files[index], at.line, at.column) : undefined;
+    // In the file V8 compiled, a place in no head is no function: a class that has no constructor.
+    const placed = head !== undefined && (head !== null || direct >= 0);
+    return { index, line: at && at.line, compiled, placed, site: placed && head ? head.start : null,
+             declared: placed && head ? head.name : null };
+  }
+
+  // The function of a source file whose head holds a place (line from 1, column
+  // from 0, as V8 and source maps count them): {start, name}, null when no head
+  // holds it, undefined when the file cannot be read as the scope reads it.
+  head(file, line, column) {
+    if (!this.sources.has(file)) this.sources.set(file, this.layout(file));
+    const source = this.sources.get(file);
+    if (source === null || !(line >= 1 && line <= source.starts.length)) return undefined;
+    const offset = source.starts[line - 1] + column + (line === 1 ? source.shift : 0);
+    let innermost = null;
+    for (const head of source.heads) {
+      if (head.start <= offset && offset <= head.body && (innermost === null || head.start > innermost.start)) innermost = head;
+    }
+    return innermost;
+  }
+
+  layout(file) {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      const starts = [0];
+      for (const end of text.matchAll(/\r\n?|\n|\u2028|\u2029/g)) starts.push(end.index + end[0].length);
+      // Node does not hand a byte order mark to V8: the first line's columns are counted after it.
+      return { starts, heads: require(path.join(this.runtime, 'statements.js')).heads(text), shift: text.startsWith('\ufeff') ? 1 : 0 };
+    } catch (error) {
+      return null;
+    }
   }
 
   // {file, at}: the source the bundle's map names for a position and the place in it, or null.

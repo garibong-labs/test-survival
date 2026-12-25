@@ -19,8 +19,10 @@ JavaScript, Mocha and Node's assert module:
 tree-sitter replaces the author tool's AST analysis (see jsast.py).
 
 The author tool tests the methods a Java test can call. Here a function is a
-target when a name leads a test to it: through its own module file where a
-test can load that file, otherwise through the package (see context.reach).
+target when a test can reach it: by a name the scope lists, through its own
+module file where a test can load that file and otherwise through the package
+(see context.reach), or, for a function of a scope file that the scope lists
+under no name, by a path of properties through the package (context.reach_path).
 """
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
@@ -36,7 +38,8 @@ from ...model.openrouter import OpenRouter
 from ...pipeline import log
 from ..adapter import GENERATED_DIR, JavaScriptAdapter
 from . import jsast
-from .context import check_saved, fingerprint, focal, literal, module_access, package_access, package_paths, path_name, reach, reach_path
+from .context import (check_saved, digested, fingerprint, focal, literal, module_access, package_access, package_paths, path_name,
+                      reach, reach_path)
 from .extraction import code_block, json_block
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
@@ -44,7 +47,9 @@ VIEWS = ('condition', 'io', 'exception')
 MAX_TOKENS = 16384
 PASS, LOAD, RUN = 'pass', 'load-error', 'run-error'
 # The rule that chose a round's targets. A round of another rule is not kept beside a round of this one.
+# A round says its rule in a file of its own, beside its records: a round can have no target and so no record.
 TARGETS = 'functions a test reaches by a name the scope lists or by a path through the package'
+RULE = 'targets.json'
 
 
 def template(name, **values):
@@ -243,11 +248,49 @@ def render_context(context):
 
 
 def other_rule(exp, generator):
-    """The saved rounds of this group whose targets were chosen by another rule."""
-    def chosen_here(records):
-        return isinstance(records, list) and all(isinstance(r, dict) and r.get('targets') == TARGETS for r in records)
+    """The saved rounds of this group whose targets were chosen by another rule.
+
+    A round saved before rounds said their rule is one of them, also one that
+    found no target: the rule of this version can find targets where that one
+    found none.
+    """
+    def chosen_here(directory):
+        said = read_json(directory/RULE)
+        return isinstance(said, dict) and said.get('rule') == TARGETS
     return [record for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json'))
-            if not chosen_here(read_json(record))]
+            if not chosen_here(record.parent)]
+
+
+def stored(ident):
+    """What two targets must differ in for their files to be different files.
+
+    A target's id names its model calls, its record and the folder its file is
+    repaired in, there with every character outside letters, digits, `_`, `.`
+    and `-` written as `_`; a file system can also take two names that differ
+    in case only for one.
+    """
+    return re.sub(r'[^A-Za-z0-9_.-]', '_', ident).casefold()
+
+
+def stems(targets):
+    """The name each target's files go by within its module, for (module key, function name, path keys or None) in order.
+
+    A function the scope lists goes by its name and one that has only a path
+    by the path (context.path_name), as long as the id that makes, the module
+    key and this name joined by `.`, is the id of no target before it in the
+    round. Both parts can hold dots (`src.a` with `b.calc`, `src.a.b` with
+    `calc`), so a target whose id is taken gets a digest in its name.
+    """
+    taken, names = set(), []
+    for key, name, keys in targets:
+        stem, length = name if keys is None else path_name(keys), 8
+        while stored(f'{key}.{stem}') in taken:
+            if length > 64:
+                raise RuntimeError(f'No file name tells the function {name} of {key} from the targets before it')
+            stem, length = digested([name] if keys is None else keys, length), length+4
+        taken.add(stored(f'{key}.{stem}'))
+        names.append(stem)
+    return names
 
 
 class KTesterJavaScript:
@@ -267,36 +310,41 @@ class KTesterJavaScript:
         modules, exposed = module_access(self.exp, self.config, context), package_access(self.exp, self.config, context)
         # A function is a target when a name leads a test to it: through its own
         # module file where a test can load that, otherwise through the package.
-        # One file per module file and function name: a name listed twice is one target.
+        # A name listed twice is one target.
         # A function the scope file defines under no name the scope lists is a target
-        # when a path of properties through the package leads to it, under that path.
+        # when a path of properties through the package leads to it; the prompts call
+        # it by that path.
         paths = package_paths(self.exp, self.config, context)
-        targets = {}
+        targets, seen = [], set()
         for module in context['modules']:
             for function in module['functions']:
                 how = reach(context, module, function, modules.get(module['key']), exposed.get(module['key'], ()))
-                if how is not None:
-                    targets.setdefault((module['key'], function['name']), (module, function, how))
+                if how is not None and (module['key'], function['name']) not in seen:
+                    seen.add((module['key'], function['name']))
+                    targets.append((module, function, how, None))
         for module in context['modules']:
-            taken = {function['name'] for function in module['functions']}
             for path in paths.get(module['key'], ()):
-                name = path_name(path['keys'], taken)
-                taken.add(name)
-                targets[module['key'], name] = (module, dict(name=name, access=None, aliases=[]), reach_path(context, module, path))
+                called = '.'.join(path['keys']) or context['package']
+                targets.append((module, dict(name=called, access=None, aliases=[]), reach_path(context, module, path), path['keys']))
+        # Every target of the round has its id before the first model call: the id names
+        # its calls, its record, its test file and the folder that file is repaired in.
+        named = stems([(module['key'], function['name'], keys) for module, function, _, keys in targets])
         # A generation is reused only for the same source and the same way of reaching
         # the function. Every saved one is checked before the first model call.
         jobs = []
-        for (key, name), (module, function, how) in targets.items():
+        for (module, function, how, _), stem in zip(targets, named):
+            function = dict(function, stem=stem)
+            ident = f'{module["key"]}.{stem}'
             made_from = fingerprint(context, dict(module, reach=dict(loads=how['loads'], variable=how['variable'], call=how['call'])))
-            saved = read_json(directory/'records'/f'{key}.{name}.json')
+            saved = read_json(directory/'records'/f'{ident}.json')
             if saved is not None:
-                check_saved(saved, made_from, directory/'records'/f'{key}.{name}.json')
+                check_saved(saved, made_from, directory/'records'/f'{ident}.json')
             jobs.append((saved, made_from, module, function, how))
         self.client = OpenRouter(self.config['model'], exp=self.exp)
         # So is the first call of every target that was started and has no record yet:
         # its prompt is known before any response, and the later calls follow from it.
         for saved, _, module, function, how in jobs:
-            started = directory/'runs'/f'{module["key"]}.{function["name"]}'/'init'
+            started = directory/'runs'/f'{module["key"]}.{function["stem"]}'/'init'
             if saved is None and (started/'request.json').exists():
                 try:
                     self.client.verify(self.setup(module, function, how, context)[-1], self.request(), started)
@@ -305,8 +353,8 @@ class KTesterJavaScript:
                                        'rerun generate with --force to generate again') from error
         with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
             records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
-        # Every record of the round says by which rule the round chose its targets, a reused one too.
-        records = [dict(record, targets=TARGETS) for record in records]
+        # The rule that chose the targets is saved first: a round that is saved says its rule.
+        write_json(directory/RULE, dict(rule=TARGETS, targets=len(records)))
         write_json(directory/'generation.json', records)
         return RoundResult(files=[self.exp/r['file'] for r in records if r['file']], calls=[c for r in records for c in r['calls']])
 
@@ -327,7 +375,7 @@ class KTesterJavaScript:
         return root, values, dependencies, rendered_context, template('init', context=rendered_context, **values)
 
     def process(self, directory, context, made_from, module, function, how):
-        ident = f'{module["key"]}.{function["name"]}'
+        ident = f'{module["key"]}.{function["stem"]}'
         runs = directory/'runs'/ident
         calls = []
         root, values, dependencies, rendered_context, first = self.setup(module, function, how, context)
@@ -353,7 +401,7 @@ class KTesterJavaScript:
             code, added = framework, []
         # The file is evaluated at the same relative location it is screened
         # and measured at, so relative requires resolve the same way.
-        file = directory/'sources'/module['key']/f'{function["name"]}.test.js'
+        file = directory/'sources'/module['key']/f'{function["stem"]}.test.js'
         location = file.relative_to(directory.parent).as_posix()
         measured = root/GENERATED_DIR/self.group['name']/location
         rule = dict(exists=lambda path: (root/path).is_file(), resolve=node_resolver(measured.parent),

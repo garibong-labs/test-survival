@@ -8,9 +8,11 @@
 // is a property of its holder itself (`own`) or one the holder inherits, the
 // function's name, a number that is the same for every path to that one
 // function, and the scope file that defines it (defining-file.js), by its
-// position in the arguments, with the line of that file it begins on and a
-// number that is the same for the functions that begin at one place of the
-// compiled file (one function of the source, made several times), or none.
+// position in the arguments, or none. With a scope file come the line of that
+// file the function begins on, a number (`place`) that is the same for the
+// functions that are one function of the source (made several times, or built
+// into several places), and which function of the file it is: `placed`,
+// `site` and `declared`, as defining-file.js gives them.
 // No answer file is written when the package does not load.
 //
 // The properties followed are the ones testpilot2 follows when it explores a
@@ -32,14 +34,17 @@ const definitions = new Definitions(runtime);
 let loaded;
 try { loaded = load(name); } catch (error) { process.exit(0); }
 const functions = [];
-const known = new Map();   // function -> {id, files, line, place}
-const places = new Map();  // where a function begins in the compiled file -> number
+const known = new Map();   // function -> {id, files, line, place, placed, site, declared}
+const places = new Map();  // a function of the source -> number
 const add = (item, keys, own) => {
   if (!known.has(item)) {
     const found = definitions.where(item, scope);
-    if (found && !places.has(found.compiled)) places.set(found.compiled, places.size);
+    // A function of the source is where it begins in its file, or else where V8 compiled it.
+    const source = found && (found.site === null ? found.compiled : `${found.index}@${found.site}`);
+    if (found && !places.has(source)) places.set(source, places.size);
     known.set(item, { id: known.size, files: found ? [found.index] : [], line: found ? found.line : null,
-                      place: found ? places.get(found.compiled) : null });
+                      place: found ? places.get(source) : null, placed: found ? found.placed : false,
+                      site: found ? found.site : null, declared: found ? found.declared : null });
   }
   let named = '';
   try { named = typeof item.name === 'string' ? item.name : ''; } catch (error) { /* a name that cannot be read */ }
