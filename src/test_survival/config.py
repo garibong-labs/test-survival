@@ -543,6 +543,8 @@ def validate(data):
                 g['params'].pop(key)
         if g['params']['temperature'] > 2:
             raise ConfigError(prefix + 'params.temperature: must be <= 2')
+        if language == 'javascript' and g['method'] == 'testpilot' and g['params']['completions'] > 100:
+            raise ConfigError(prefix + 'params.completions: must be <= 100 for JavaScript TestPilot, whose tool sends one request for each')
         if g['method'] == 'ouedraogo':
             prompts = g['params']['prompts']
             _strings(prompts, prefix + 'params.prompts')

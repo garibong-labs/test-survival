@@ -1652,9 +1652,11 @@ def test_testpilot_targets_are_the_explored_functions_a_scope_file_defines(tmp_p
         # loads to explore the package and to run a candidate test, leads to lib/out.js.
         'map': (dict(name='tiny-map', version='1.0.0', main='index.js', exports={'.': './src/in.js'}), {
             'src/in.js': 'const by = 2;\nexports.f = function f(x) { return x * 2; };\nexports.g = function g(x) { return x + 1; };\n'
-                         'exports.h = function h(x) { return x * by; };\nexports.shared = function shared(x) { return x - 1; };\n',
+                         'exports.h = function h(x) { return x * by; };\nexports.shared = function shared(x) { return x - 1; };\n'
+                         'exports.make = function make(by) { return function made(x) { return x * by; }; };\nexports.made = exports.make(2);\n',
             'lib/out.js': 'const by = 3;\nexports.f = function f(x) { return x * 3; };\nexports.g = function g(x) { return x + 1; };\n'
-                          "exports.h = function h(x) { return x * by; };\nexports.shared = require('../src/in').shared;\n",
+                          "exports.h = function h(x) { return x * by; };\nexports.shared = require('../src/in').shared;\n"
+                          "exports.made = require('../src/in').make(3);\n",
             'index.js': "module.exports = require('./lib/out');\n"},
             ['src/in.js'])}
     for module, (package, files, scope) in packages.items():
@@ -1707,8 +1709,9 @@ require('fs').writeFileSync(process.argv[3], JSON.stringify(api));
     assert defined('api', {'tiny-api.scaled': 'pkg.default.scaled'}) == {}
     # What testpilot2 listed for `tiny-map.f` is not what a test reaches by that path: no target.
     # `g` and `h` have the same text in both files, but testpilot2 ran the one outside the scope
-    # (`h` gives 9 there and 6 in a test): no target either. `shared` is one function on both sides.
-    assert defined('map', {'tiny-map.f': 'pkg.f', 'tiny-map.g': 'pkg.g', 'tiny-map.h': 'pkg.h',
+    # (`h` gives 9 there and 6 in a test): no target either. `made` is defined once, in the scope
+    # file, and made twice (9 and 6 again): no target. `shared` is one function on both sides.
+    assert defined('map', {'tiny-map.f': 'pkg.f', 'tiny-map.g': 'pkg.g', 'tiny-map.h': 'pkg.h', 'tiny-map.made': 'pkg.made',
                            'tiny-map.shared': 'pkg.shared'}) == {'tiny-map.shared': 'src/in.js'}
     # A package that does not load from a test's folder has no answer.
     (tmp_path/'checkout/map/package.json').write_text(json.dumps(dict(packages['map'][0], exports={'.': './src/gone.js'})))
@@ -1728,20 +1731,22 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
     monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
     monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
     config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
-        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'}]))
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp', 'params': {'completions': 3}}]))
     explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny')
                 for path in ('tiny.format', 'tiny.Box', 'tiny.Box.prototype.open')]
     answers = [{'tiny.Box.prototype.open': 'src/m.js', 'tiny.Box': 'src/m.js'}]
-    given = []
+    given, printed, answers_of = [], [''], [[['test 1'], ['']]]
 
     def run_tool(self, tool, package, output, key, extra, log_name, timeout):
         output.mkdir(parents=True, exist_ok=True)
+        (exp/'log').write_text('$ node run.js\n'+printed[0])
         if '--api' not in extra:
             write_json(output/'api.json', explored)
         else:
             given.append(read_json(Path(extra[extra.index('--api')+1])))
             write_json(output/'report.json', {})
-            write_json(output/'prompts.json', dict(prompts=[{}]))
+            # Two prompts; the second got a null completion, which is the empty answer.
+            write_json(output/'prompts.json', dict(prompts=[dict(completions=completions) for completions in answers_of[0]]))
             (output/'tests').mkdir()
             (output/'tests/test_0.js').write_text("it('opens', function () {});\n")
         return dict(exit_code=0, log='log')
@@ -1759,18 +1764,42 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
                                                       dict(path='tiny.Box.prototype.open', file='src/m.js')]
     record = read_json(directory/'generation.json')
     assert (record['api'], record['explored'], record['targets']) == (2, 3, testpilot.TARGETS)
-    assert [file.name for file in result.files] == ['test_0.js'] and len(result.calls) == 1
+    # Two prompts with three completions each are six requests.
+    assert [file.name for file in result.files] == ['test_0.js'] and len(result.calls) == 6
     # The saved generation is reused, but not one whose targets were chosen by another rule.
     assert generator().generate(1).files == result.files and len(given) == 1
     write_json(directory/'generation.json', {key: value for key, value in record.items() if key != 'targets'})
     with pytest.raises(RuntimeError, match='another rule.*--group t --force'):
         generator().generate(1)
-    # Without the package loaded where tests run, no function is known to be in scope.
+    # testpilot2 goes on after a request that got no answer and says so: that call failed.
     (directory/'generation.json').unlink()
+    printed[0] = 'Failed to get completions: Request failed with status code 503\nA test printed: Failed to get completions: x\n'
+    partly = generator().generate(1)
+    assert [call['status'] for call in partly.calls] == ['ok']*5+['failed'] and len(given) == 2
+    assert read_json(directory/'generation.json')['calls'] == partly.calls
+    # With no answer at all nothing is saved as a round, so the next run asks again.
+    (directory/'generation.json').unlink()
+    printed[0] = 'Failed to get completions: timeout of 60000ms exceeded\n'*6
+    with pytest.raises(JavaScriptError, match=r'no answer to any of its 6 requests \(6 reported as failed\)'):
+        generator().generate(1)
+    assert not (directory/'generation.json').exists() and len(given) == 3
+    # The same when the tool reported no request as failed but has no answer to any prompt
+    # (replies without a choice, to a tool that takes them for answers).
+    printed[0], kept, answers_of[0] = '', answers_of[0], [[], []]
+    with pytest.raises(JavaScriptError, match=r'no answer to any of its 6 requests \(0 reported as failed\)'):
+        generator().generate(1)
+    assert not (directory/'generation.json').exists() and len(given) == 4
+    # Once the answers are back, the next run asks again and saves the round.
+    answers_of[0] = kept
+    again = generator().generate(1)
+    assert [call['status'] for call in again.calls] == ['ok']*6 and len(given) == 5
+    assert [file.name for file in again.files] == ['test_0.js']
+    (directory/'generation.json').unlink()
+    # Without the package loaded where tests run, no function is known to be in scope.
     answers[0] = None
     with pytest.raises(JavaScriptError, match='did not load'):
         generator().generate(1)
-    assert len(given) == 1
+    assert len(given) == 5
 
 
 def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monkeypatch):
@@ -1785,10 +1814,10 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
     (exp/'dev').mkdir(parents=True)
     (exp/'dev/dev-denominator.csv').write_text('id\n')
 
-    def saved(name, **record):
-        # A group whose only round ended generation.
+    def saved(name, stopped='exhausted', **record):
+        # A group whose only round ended generation, or with stopped=None was to be followed by another.
         write_json(exp/'generated'/name/'round1/generation.json', dict(files=[], calls=[], **record))
-        write_json(exp/'generated'/name/'rounds.json', dict(config_hash=stage_hash(config, 'generate', name), stopped='exhausted',
+        write_json(exp/'generated'/name/'rounds.json', dict(config_hash=stage_hash(config, 'generate', name), stopped=stopped,
                                                             rounds=[dict(round=1, directory='round1')]))
 
     made = []
@@ -1839,6 +1868,17 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
     assert 'populations fixed' in generate.run(exp, config, force=True)
     assert made == ['alpha', 'beta', 'alpha', 'beta']
     assert all(read_json(exp/'generated'/name/'round1/generation.json')['targets'] == testpilot.TARGETS for name in ('alpha', 'beta'))
+    # The rule before this one took the same definition for the same function. A run of that version
+    # that was interrupted after round 1 gets no round 2 of this rule beside it: it stops before generating.
+    before = 'explored functions that a scope file defines'
+    assert before != testpilot.TARGETS
+    (exp/'state/generate.json').unlink()
+    saved('alpha', stopped=None, targets=before)
+    saved('beta', targets=testpilot.TARGETS)
+    for arguments in ({}, dict(group='alpha')):
+        with pytest.raises(RuntimeError, match=r'generated/alpha/round1/generation.json chose its targets by another rule.*--group alpha --force'):
+            generate.run(exp, config, **arguments)
+    assert made == ['alpha', 'beta', 'alpha', 'beta']
 
 
 def test_ktester_prompts_say_how_the_test_reaches_the_function():
@@ -2065,6 +2105,24 @@ def test_testpilot_tool_is_built_unchanged_from_the_runtime_branch(tmp_path, mon
     # The same clean checkout reuses its own build.
     again, cached = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
     assert cached == marker
+    # More than one completion for a prompt needs the change that sends a request for each.
+    several = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(fork), 'params': {'completions': 2}}]))
+    with pytest.raises(JavaScriptError, match=r'one completion for a prompt whatever params.completions \(2\).*tool/testpilot2-runtime'):
+        TestPilotJavaScript(tmp_path/'exp', several, several['generators'][0]).tool()
+    each = tmp_path/'each'
+    commit = _tool_checkout(each, handled+'export function checkNrCompletions(value) { return value; }\n')
+    several['generators'][0]['tool_path'] = str(each)
+    assert TestPilotJavaScript(tmp_path/'exp', several, several['generators'][0]).tool()[1]['commit'] == commit
+
+
+def test_javascript_testpilot_completions_are_checked_for_every_group():
+    groups = lambda *counts: [{'name': f't{index}', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp',
+                               'params': {'completions': count}} for index, count in enumerate(counts)]
+    assert [g['params']['completions'] for g in validate(javascript(generators=groups(2, 100)))['generators']] == [2, 100]
+    # The configuration is refused whole, before any group is generated or archived.
+    with pytest.raises(ConfigError, match=r'generators\[1\]\.params\.completions: must be <= 100 for JavaScript TestPilot'):
+        validate(javascript(generators=groups(2, 101)))
 
 
 def test_testpilot_origin_is_recorded_without_credentials():
