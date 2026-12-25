@@ -120,9 +120,7 @@ class TestPilotJavaScript:
         if read_json(directory/'generation.json') is not None:
             records = read_json(directory/'generation.json')
             check_saved(records, fingerprint(focal(self.exp, self.config)), directory/'generation.json')
-            if records.get('targets') != TARGETS:
-                raise RuntimeError(f'Saved generation in {directory/"generation.json"} chose its targets by another rule; '
-                                   'rerun generate with --force to generate again')
+            check_targets(self.exp, self.group)
             return RoundResult(files=[self.exp/f for f in records['files']], calls=records['calls'])
         directory.mkdir(parents=True, exist_ok=True)
         key = _read(self.config['model'])
@@ -170,6 +168,14 @@ class TestPilotJavaScript:
                       context=fingerprint(context))
         write_json(directory/'generation.json', record)
         return RoundResult(files=[self.exp/f for f in files], calls=calls)
+
+
+def check_targets(exp, generator):
+    """Stop instead of keeping a round of this group whose targets were chosen by another rule."""
+    for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json')):
+        if (read_json(record) or {}).get('targets') != TARGETS:
+            raise RuntimeError(f'Saved generation in {record} chose its targets by another rule; rerun generate with '
+                               f'--group {generator["name"]} --force to generate that group again')
 
 
 def scrub(path, key):

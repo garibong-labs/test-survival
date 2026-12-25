@@ -6,8 +6,8 @@
 // folder does. <api file> is the api.json testpilot2 writes: for each function
 // the access path that names it (the package name, then `.name`, `[0]` or
 // `['a-b']` for each property) and its source text. The answer file gets, for
-// every path that leads to a function of the loaded package, the scope file
-// that defines the function (defining-file.js) by its position in the
+// every path that leads a test to the function testpilot2 listed, the scope
+// file that defines the function (defining-file.js) by its position in the
 // arguments, or -1. No answer file is written when the package does not load.
 const fs = require('fs');
 const path = require('path');
@@ -67,14 +67,19 @@ const text = (fn) => {
 const functions = [];
 for (const entry of Array.isArray(api) ? api : []) {
   const accessPath = entry && entry.accessPath;
-  if (typeof accessPath !== 'string' || !accessPath.startsWith(name)) continue;
+  const listed = entry && entry.descriptor && entry.descriptor.implementation;
+  if (typeof accessPath !== 'string' || typeof listed !== 'string' || !accessPath.startsWith(name)) continue;
   const keys = steps(accessPath.slice(name.length));
   if (keys === null) continue;
-  const candidates = reached(keys).filter((value) => typeof value === 'function');
-  // Where a path stands for more than one function, the one testpilot2 listed has the entry's source text.
-  const listed = entry.descriptor && entry.descriptor.implementation;
-  const item = candidates.find((value) => text(value) === listed) || candidates[0];
-  if (item !== undefined) functions.push({ path: accessPath, file: definitions.among(item, scope) });
+  // The function testpilot2 listed is known here by its source text alone, so the
+  // path counts only where that says enough. No function of that text: a test
+  // reaches something else by this path (testpilot2 loads the package by its
+  // folder, a test by its name, and an `exports` map can lead the two to
+  // different files). Functions of that text from different files: which of them
+  // testpilot2 listed is not known. Both are left out.
+  const matches = reached(keys).filter((value) => typeof value === 'function' && text(value) === listed);
+  const origins = [...new Set(matches.map((value) => definitions.among(value, scope)))];
+  if (origins.length === 1) functions.push({ path: accessPath, file: origins[0] });
 }
 write(out, JSON.stringify({ functions }));
 // A loaded package can keep the process alive (a timer, an open handle).

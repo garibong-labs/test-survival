@@ -9,7 +9,7 @@ from ...rules.stop import decision
 from ...tool_source import verify as verify_tools
 from ..generators.ktester import KTesterJavaScript
 from ..generators.ouedraogo import OuedraogoJavaScript
-from ..generators.testpilot import TestPilotJavaScript
+from ..generators.testpilot import TestPilotJavaScript, check_targets
 from .population import count_round, freeze, generated_files
 
 IMPLEMENTATIONS = {'ktester': KTesterJavaScript, 'ouedraogo': OuedraogoJavaScript, 'testpilot': TestPilotJavaScript}
@@ -62,6 +62,21 @@ def run(exp, config, group=None, force=False):
     saved = read_json(exp/'state/generate.json', {})
     stage_current = saved.get('status') == 'completed' and saved.get('config_hash') == stage_hash(config, 'generate')
     summaries = []
+    checked = []
+
+    def retained():
+        # Once, before this run makes or fixes anything: the TestPilot rounds it keeps, of
+        # every group and not only the one asked for, chose their targets by the rule of
+        # this version. A group this run generates again from nothing has no round to keep.
+        if not checked:
+            checked.append(True)
+            for other in config['generators']:
+                if other['method'] == 'testpilot' and not (force and group in (None, other['name'])):
+                    check_targets(exp, other)
+
+    # A generate stage that is complete keeps its rounds as they are, unless this run adds to them.
+    if force or not stage_current:
+        retained()
     for g in config['generators']:
         if group and group != g['name']:
             continue
@@ -91,6 +106,7 @@ def run(exp, config, group=None, force=False):
                      f'continuing with round{round_no}', config)
         if not force:
             verify_tools(exp, config, g['name'])
+        retained()
         while True:
             result = IMPLEMENTATIONS[g['method']](exp, config, g).generate(round_no)
             label = f'round{round_no}'
