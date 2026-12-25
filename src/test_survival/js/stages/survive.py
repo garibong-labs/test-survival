@@ -50,10 +50,15 @@ def run(exp, config):
         for group in groups:
             if current(index, group):
                 continue
-            methods, _ = run_group(adapter, index, group, frozen[group], 'survive', production=production)
+            methods, run = run_group(adapter, index, group, frozen[group], 'survive', production=production)
+            # Test files that changed the package: what they changed was put back before the next file ran.
+            restored = {'restored': run['restored']} if run['restored'] else {}
             write_json(exp/f'results/raw/{index}-{group}.json', dict(index=index, sha=row['sha'], group=group, phase='A',
                                                                     execution='batch', status='evaluated', key=key(index, group),
-                                                                    methods=methods), compress=True)
+                                                                    methods=methods, **restored), compress=True)
+            for entry in run['restored']:
+                log(exp, f'survive: {index} {group}: {entry["file"] or "an earlier run"} changed {len(entry["paths"])} '
+                         f'paths of the checkout ({", ".join(entry["paths"][:3])}); put back', config)
         return True
 
     def completed(row, result):

@@ -431,6 +431,13 @@ MOCHA_RULE = 'files-alone-when-given-up'
 # of the identity of survive and the stages after it wherever generated tests
 # are measured, and of a saved measurement of a generated group.
 GENERATED_RULE = 'process-per-file'
+# A JavaScript test run leaves the checkout as the build left it: what a test
+# file wrote into the package (a file replaced, removed or added) is put back
+# after every generated file and after a developer group. Before, such a change
+# stayed for every test that ran at the commit after it. Part of the identity
+# of survive and the stages after it wherever generated tests are measured, and
+# of every saved measurement.
+CHECKOUT_RULE = 'restored-after-each-run'
 LAST_SCREEN_COMMIT = '90066f8'
 
 
@@ -802,7 +809,7 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
         if (developer and (index == 1 or index >= 3)) or (index >= 5 and (developer or c.get('generators'))):
             data = {**data, 'mocha_rule': MOCHA_RULE}
         if index >= 5 and c.get('generators'):
-            data = {**data, 'generated_rule': GENERATED_RULE}
+            data = {**data, 'generated_rule': GENERATED_RULE, 'checkout_rule': CHECKOUT_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
     return data

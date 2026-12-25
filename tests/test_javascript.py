@@ -704,12 +704,13 @@ def test_premature_exit_runs_files_alone(tmp_path):
     base.mkdir(parents=True)
     (base/'a.test.js').write_text("describe('a', () => { it('exits', () => { process.exit(7); }); });\n")
     (base/'b.test.js').write_text("describe('b', () => { it('passes', () => {}); });\n")
+    # Every file is in the checkout before the first run: a run leaves the checkout as it found it.
+    (base/'c.test.js').write_text("describe('s', () => { afterEach(() => process.exit(7)); it('x', () => {}); });\n")
+    (base/'d.test.js').write_text("describe('s', () => { after(() => process.exit(7)); it('y', () => {}); });\n")
     run = adapter.run_tests(1, 'check', 'mocha', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
     assert list(run['crashes']) == ['a.test.js']
     assert {i: u['state'] for i, u in run['units'].items()} == {'b.test.js::b > passes': 'pass'}
     # A test whose teardown exits early has not passed.
-    (base/'c.test.js').write_text("describe('s', () => { afterEach(() => process.exit(7)); it('x', () => {}); });\n")
-    (base/'d.test.js').write_text("describe('s', () => { after(() => process.exit(7)); it('y', () => {}); });\n")
     files = [base/'c.test.js', base/'d.test.js', base/'b.test.js']
     run = adapter.run_tests(1, 'teardown', 'mocha', base, files, [], coverage=False)
     assert sorted(run['crashes']) == ['c.test.js', 'd.test.js']
@@ -3064,3 +3065,127 @@ def test_testpilot_tool_refuses_a_checkout_git_cannot_read(tmp_path, monkeypatch
     config['generators'][0]['tool_path'] = str(local)
     _, marker = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
     assert marker['origin'] == '' and marker['commit']
+
+
+def test_a_checkout_is_put_back_as_its_build_left_it(tmp_path):
+    from test_survival.io import read_json
+    from test_survival.js.adapter import GENERATED_DIR, JavaScriptAdapter
+    repo = tmp_path/'repo'
+    for folder in ('src', 'bin', 'data', 'test'):
+        (repo/folder).mkdir(parents=True)
+    (repo/'src/a.js').write_text('a\n')
+    (repo/'src/b.js').write_text('b\n')
+    (repo/'bin/run').write_text('#!/bin/sh\n')
+    (repo/'bin/run').chmod(0o755)
+    (repo/'data/x.txt').write_text('x\n')
+    (repo/'test/t.js').write_text('t\n')
+    os.symlink('src/a.js', repo/'link')
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    config = validate(javascript(project={'repo': str(repo), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    root = adapter.checkout(1, sha)
+    # What a build adds: an output the repository does not hold, and dependencies.
+    (root/'dist').mkdir()
+    (root/'dist/out.js').write_text('built\n')
+    (root/'node_modules/dep').mkdir(parents=True)
+    record = adapter.snapshot_tree(1)
+    assert record['files']['src/a.js']['git'] and not record['files']['dist/out.js']['git']
+    kept = adapter.work/'checkout-records/1-kept'
+    assert sorted(p.relative_to(kept).as_posix() for p in kept.rglob('*') if p.is_file()) == ['dist/out.js']
+    assert adapter.restore_tree(1) == []
+
+    def tree():
+        return {p.relative_to(root).as_posix(): (os.readlink(p) if p.is_symlink() else p.read_text(), p.lstat().st_mode)
+                for p in sorted(root.rglob('*')) if p.is_symlink() or p.is_file()}
+
+    before = tree()
+    (root/'src/a.js').unlink()                       # a file of the package removed
+    (root/'src/b.js').write_text('changed\n')        # replaced
+    (root/'src/new.js').write_text('new\n')          # added
+    (root/'tmp/deep').mkdir(parents=True)
+    (root/'tmp/deep/x').write_text('x\n')            # a folder added
+    shutil.rmtree(root/'data')
+    (root/'data').write_text('a file where a folder was\n')
+    (root/'dist/out.js').write_text('other\n')       # a build output replaced
+    (root/'bin/run').chmod(0o644)
+    (root/'link').unlink()
+    os.symlink('src/b.js', root/'link')
+    # Where a run may write: dependencies, placed generated files, the developer test folder.
+    (root/'node_modules/dep/written.js').write_text('w\n')
+    (root/GENERATED_DIR/'g').mkdir(parents=True)
+    (root/GENERATED_DIR/'g/x.test.js').write_text('g\n')
+    (root/'test/t.js').write_text('placed developer tests\n')
+    assert adapter.restore_tree(1) == ['bin/run', 'data', 'data/x.txt', 'dist/out.js', 'link', 'src/a.js', 'src/b.js',
+                                       'src/new.js', 'tmp/', 'tmp/deep/x']
+    after = tree()
+    for left in ('node_modules/dep/written.js', GENERATED_DIR+'/g/x.test.js'):
+        assert after.pop(left)[0] in ('w\n', 'g\n')
+    assert after.pop('test/t.js')[0] == 'placed developer tests\n'
+    before.pop('test/t.js')
+    assert after == before
+    assert adapter.restore_tree(1) == []
+    # The same content written again is no change, and is not looked at twice.
+    (root/'src/a.js').write_text('a\n')
+    assert adapter.restore_tree(1) == []
+    # Another process finds the record: a run that was stopped before it put the tree back is made up for.
+    (root/'src/a.js').unlink()
+    assert JavaScriptAdapter(tmp_path/'exp', config).restore_tree(1) == ['src/a.js']
+    assert (root/'src/a.js').read_text() == 'a\n'
+    # A checkout from before trees were recorded is recorded at its first run.
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    adapter.forget_tree(1)
+    assert adapter.restore_tree(1) == [] and read_json(adapter.work/'checkout-records/1-tree.json')['made'] == 'first-run'
+    adapter.release(1)
+    assert not (adapter.work/'checkout-records/1-tree.json').exists() and not kept.exists()
+
+
+REMOVING = """const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+describe('writes into the package', function () {
+  it('removes a file of the package', function () {
+    const folder = path.dirname(require.resolve('tiny-stats/src/stats.js'));
+    fs.writeFileSync(path.join(folder, 'extra.js'), 'module.exports = 1;');
+    fs.unlinkSync(path.join(folder, 'stats.js'));
+    assert.ok(!fs.existsSync(path.join(folder, 'stats.js')));
+  });
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_a_generated_file_that_removes_a_file_of_the_package_does_not_fail_the_files_after_it(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.config import CHECKOUT_RULE, STAGES, stage_inputs
+    from test_survival.io import read_json
+    from test_survival.model import openrouter
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, '')
+    data = json.loads((exp/'experiment.yaml').read_text())
+    data['generators'][0]['params']['prompts'] = ['CoT', 'ZSL']
+    (exp/'experiment.yaml').write_text(json.dumps(data))
+    config = cfg.load(exp)
+    assert {s for s in STAGES if stage_inputs(config, s).get('checkout_rule') == CHECKOUT_RULE} == {'survive', 'cover', 'report'}
+
+    def fake_send(self, directory, body, prompt, key):
+        # The CoT file runs first and removes the module the ZSL file's test calls.
+        text = '###Test START##\n'+(REMOVING if 'CoT' in directory.parts else NEEDING % "'tiny-stats'")+'###Test END##'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    with (exp/'results/survival.csv').open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(r['dev_alive'], r['ouedraogo_alive']) for r in rows if r['evaluated'] == 'yes'] == [('2', '2'), ('1', '2')]
+    for index in (0, 2):
+        raw = read_json(exp/f'results/raw/{index}-ouedraogo.json')
+        assert [m['state'] for m in raw['methods']] == ['pass', 'pass']
+        assert [(e['file'].split('/')[-2], e['paths']) for e in raw['restored']] == [('CoT', ['src/extra.js', 'src/stats.js'])]
+        assert 'restored' not in read_json(exp/f'results/raw/{index}-dev.json')
+        root = exp/'work/js/checkouts'/str(index)
+        assert (root/'src/stats.js').is_file() and not (root/'src/extra.js').exists()
