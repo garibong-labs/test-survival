@@ -1735,7 +1735,7 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
     explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny')
                 for path in ('tiny.format', 'tiny.Box', 'tiny.Box.prototype.open')]
     answers = [{'tiny.Box.prototype.open': 'src/m.js', 'tiny.Box': 'src/m.js'}]
-    given, printed = [], ['']
+    given, printed, answers_of = [], [''], [[['test 1'], ['']]]
 
     def run_tool(self, tool, package, output, key, extra, log_name, timeout):
         output.mkdir(parents=True, exist_ok=True)
@@ -1745,7 +1745,8 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
         else:
             given.append(read_json(Path(extra[extra.index('--api')+1])))
             write_json(output/'report.json', {})
-            write_json(output/'prompts.json', dict(prompts=[{}, {}]))
+            # Two prompts; the second got a null completion, which is the empty answer.
+            write_json(output/'prompts.json', dict(prompts=[dict(completions=completions) for completions in answers_of[0]]))
             (output/'tests').mkdir()
             (output/'tests/test_0.js').write_text("it('opens', function () {});\n")
         return dict(exit_code=0, log='log')
@@ -1779,15 +1780,26 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
     # With no answer at all nothing is saved as a round, so the next run asks again.
     (directory/'generation.json').unlink()
     printed[0] = 'Failed to get completions: timeout of 60000ms exceeded\n'*6
-    with pytest.raises(JavaScriptError, match=r'no answer to any of its 6 requests \(6 failed\)'):
+    with pytest.raises(JavaScriptError, match=r'no answer to any of its 6 requests \(6 reported as failed\)'):
         generator().generate(1)
     assert not (directory/'generation.json').exists() and len(given) == 3
-    printed[0] = ''
+    # The same when the tool reported no request as failed but has no answer to any prompt
+    # (replies without a choice, to a tool that takes them for answers).
+    printed[0], kept, answers_of[0] = '', answers_of[0], [[], []]
+    with pytest.raises(JavaScriptError, match=r'no answer to any of its 6 requests \(0 reported as failed\)'):
+        generator().generate(1)
+    assert not (directory/'generation.json').exists() and len(given) == 4
+    # Once the answers are back, the next run asks again and saves the round.
+    answers_of[0] = kept
+    again = generator().generate(1)
+    assert [call['status'] for call in again.calls] == ['ok']*6 and len(given) == 5
+    assert [file.name for file in again.files] == ['test_0.js']
+    (directory/'generation.json').unlink()
     # Without the package loaded where tests run, no function is known to be in scope.
     answers[0] = None
     with pytest.raises(JavaScriptError, match='did not load'):
         generator().generate(1)
-    assert len(given) == 3
+    assert len(given) == 5
 
 
 def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monkeypatch):

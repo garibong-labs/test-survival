@@ -169,13 +169,17 @@ class TestPilotJavaScript:
         shutil.rmtree(output/'coverageData', ignore_errors=True)
         # testpilot2 records its prompts, not its requests: it sends one request for each completion of a
         # prompt, goes on after one that got no answer, and says so in its output. Two equal answers are
-        # two requests that succeeded, so the number of distinct answers says nothing about failures.
+        # two requests that succeeded, so the number of distinct answers says nothing about failures,
+        # except that no answer at all, to any prompt, is no request that succeeded: that also holds for
+        # a tool that does not report every such request (a null completion is an answer, the empty one).
         prompts = read_json(output/'prompts.json', {})
-        requests = len(prompts.get('prompts', []))*self.params['completions'] if isinstance(prompts, dict) else 0
+        listed = [prompt for prompt in prompts.get('prompts', []) if isinstance(prompt, dict)] if isinstance(prompts, dict) else []
+        requests = len(listed)*self.params['completions']
         failed = sum(line.startswith(FAILED_REQUEST) for line in (self.exp/result['log']).read_text(errors='replace').splitlines())
-        if failed and failed >= requests:
+        if (failed and failed >= requests) or (requests and not any(prompt.get('completions') for prompt in listed)):
             # Nothing is saved as a round: the next run asks again.
-            raise JavaScriptError(f'testpilot2 got no answer to any of its {requests} requests ({failed} failed); see {result["log"]}')
+            raise JavaScriptError(f'testpilot2 got no answer to any of its {requests} requests ({failed} reported as failed); '
+                                  f'see {result["log"]}')
         files = []
         for test in sorted((output/'tests').glob('*.js')):
             target = directory/'sources'/test.name
