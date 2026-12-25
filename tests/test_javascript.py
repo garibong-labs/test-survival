@@ -1876,12 +1876,21 @@ def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkey
         with pytest.raises(RuntimeError, match=rf'made by 2 testpilot2 process\(es\), and params.workers now gives {now}; .*--group t --force'):
             generator(workers).generate(1)
     assert given == {}
-    # A round saved before the number was recorded was made by one process.
+    # A round saved before the number was recorded was made by one process, whatever params.workers said.
+    # It does not say what time limit it had or whether it reached every function, so it is kept only
+    # while the group's rounds are those of this very configuration.
+    from test_survival.config import stage_hash
     write_json(directory/'generation.json', {key: value for key, value in record.items() if key not in ('processes', 'time_limit')})
-    assert generator(None).generate(1).files == result.files and generator(1).generate(1).files == result.files
+    with pytest.raises(RuntimeError, match=r'does not say what time limit.*--group t --force'):
+        generator(None).generate(1)
+    write_json(exp/'generated/t/rounds.json', dict(config_hash=stage_hash(settings(None), 'generate', 't'), rounds=[]))
+    assert generator(None).generate(1).files == result.files
+    with pytest.raises(RuntimeError, match=r'does not say what time limit.*--group t --force'):
+        generator(None, 600).generate(1)
     with pytest.raises(RuntimeError, match=r'made by 1 testpilot2 process\(es\), and params.workers now gives 2'):
         generator(2).generate(1)
     assert given == {}
+    (exp/'generated/t/rounds.json').unlink()
     # A process that fails stops the others, and no round is saved from those that were left.
     (directory/'generation.json').unlink()
     given.clear()
@@ -2086,6 +2095,78 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
         with pytest.raises(RuntimeError, match=r'generated/alpha/round1/generation.json chose its targets by another rule.*--group alpha --force'):
             generate.run(exp, config, **arguments)
     assert made == ['alpha', 'beta', 'alpha', 'beta']
+
+
+def test_generate_keeps_no_testpilot_round_this_configuration_would_not_make(tmp_path, monkeypatch):
+    from test_survival.config import stage_hash
+    from test_survival.generators.base import RoundResult
+    from test_survival.io import write_json
+    from test_survival.js.generators import testpilot
+    from test_survival.js.stages import generate
+    settings = lambda **params: validate(javascript(generators=[
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp', 'params': params,
+         'rounds': {'max': 2, 'until_dev_matched': True}}]))
+    made = []
+
+    class Fake:
+        def __init__(self, exp, config, group):
+            self.exp, self.group = exp, group
+
+        def generate(self, round_no):
+            made.append(round_no)
+            write_json(self.exp/'generated/t'/f'round{round_no}/generation.json',
+                       dict(files=[], calls=[], targets=testpilot.TARGETS, api=6, processes=1, time_limit=18000))
+            return RoundResult(files=[], calls=[])
+
+    monkeypatch.setitem(generate.IMPLEMENTATIONS, 'testpilot', Fake)
+    monkeypatch.setattr(generate, 'verify_tools', lambda *a: None)
+    monkeypatch.setattr(generate, 'freeze', lambda exp, config: 'populations fixed')
+
+    def experiment(name, config, developer_tests, complete, **record):
+        # One saved round of six functions with one test, which ended generation when there was one developer test.
+        exp = tmp_path/name
+        (exp/'dev').mkdir(parents=True)
+        (exp/'dev/dev-denominator.csv').write_text('id\n'+''.join(f'd{number}\n' for number in range(developer_tests)))
+        write_json(exp/'generated/t/round1/generation.json', dict(files=[], calls=[], targets=testpilot.TARGETS, api=6, **record))
+        write_json(exp/'generated/t/round1/population.json',
+                   dict(funnel=dict(files=1, files_with_tests=1), kept=[dict(id='round1/sources/test_0.js::a')], files=[]))
+        write_json(exp/'generated/t/rounds.json', dict(config_hash=stage_hash(config, 'generate', 't'), stopped='dev-matched',
+                                                       rounds=[dict(round=1, directory='round1')]))
+        if complete:
+            write_json(exp/'state/generate.json', dict(status='completed', config_hash=stage_hash(config, 'generate')))
+        return exp
+
+    three = settings(workers=3)
+    # A version before this one took params.workers but ran one process. Its round was made by one, and
+    # this configuration makes rounds of three: it is neither followed by a round of three (the developer
+    # tests are three now, so generation would go on) nor taken as this configuration's saved stop.
+    for name, developer_tests, complete in (('follows', 3, False), ('follows-complete', 3, True), ('stands', 1, False)):
+        with pytest.raises(RuntimeError, match=r'round1/generation.json was made by 1 testpilot2 process\(es\), and params.workers '
+                                               r'now gives 3; .*--group t --force'):
+            generate.run(experiment(name, three, developer_tests, complete), three)
+    assert made == []
+    # A stage that is complete and has nothing to add keeps the rounds it has.
+    assert generate.run(experiment('complete', three, 1, True), three).startswith('t: already generated')
+    # The same configuration with the round of one process goes on as before.
+    one = settings()
+    assert 't: max-rounds' in generate.run(experiment('one', one, 3, False), one) and made == [2]
+    # A round of that version does not say what time limit it had or whether it reached every function.
+    # Under another time limit, with the same number of processes, it is not taken for that limit's round.
+    made.clear()
+    longer = settings(time_limit=36000)
+    exp = experiment('limit', one, 3, False)
+    for arguments in ({}, dict(group='t')):
+        with pytest.raises(RuntimeError, match=r'does not say what time limit it had.*--group t --force'):
+            generate.run(exp, longer, **arguments)
+    assert made == []
+    assert 'populations fixed' in generate.run(exp, longer, group='t', force=True) and made == [1, 2]
+    # A round that says it reached every function is kept under another time limit; one that ran out of time is not.
+    made.clear()
+    assert 'populations fixed' in generate.run(experiment('known', one, 3, False, processes=1, time_limit=18000), longer) and made == [1, 2]
+    made.clear()
+    with pytest.raises(RuntimeError, match=r'ran out of time at params.time_limit 18000, which is now 36000'):
+        generate.run(experiment('short', one, 3, False, processes=1, time_limit=18000, out_of_time=5), longer)
+    assert made == []
 
 
 def test_ktester_prompts_say_how_the_test_reaches_the_function():

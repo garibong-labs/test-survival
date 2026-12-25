@@ -9,7 +9,7 @@ from ...rules.stop import decision
 from ...tool_source import verify as verify_tools
 from ..generators.ktester import KTesterJavaScript
 from ..generators.ouedraogo import OuedraogoJavaScript
-from ..generators.testpilot import TestPilotJavaScript, check_targets, other_rule
+from ..generators.testpilot import TestPilotJavaScript, check_runs, check_targets, other_rule
 from .population import count_round, freeze, generated_files
 
 IMPLEMENTATIONS = {'ktester': KTesterJavaScript, 'ouedraogo': OuedraogoJavaScript, 'testpilot': TestPilotJavaScript}
@@ -67,7 +67,8 @@ def run(exp, config, group=None, force=False):
     def retained():
         # Once, before this run makes or fixes anything: the TestPilot rounds it keeps, of
         # every group and not only the one asked for, chose their targets by the rule of
-        # this version. A group this run generates again from nothing has no round to keep.
+        # this version, and were made as this configuration makes them (the number of
+        # processes, the time limit). A group this run generates again from nothing has no round to keep.
         # The error names a rerun that works: for one group of another rule that group,
         # for several all groups, since generating one again would stop at the next.
         if not checked:
@@ -77,6 +78,7 @@ def run(exp, config, group=None, force=False):
             for other in tools:
                 if not (force and group in (None, other['name'])):
                     check_targets(exp, other, old)
+                    check_runs(exp, config, other)
 
     # A generate stage that is complete keeps its rounds as they are, unless this run adds to them.
     if force or not stage_current:

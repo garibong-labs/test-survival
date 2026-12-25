@@ -20,6 +20,7 @@ import subprocess
 import threading
 from urllib.parse import urlsplit, urlunsplit
 
+from ...config import legacy_stage_hash, stage_hash
 from ...generators.base import RoundResult
 from ...io import atomic_text, now, read_json, write_json
 from ...model.credentials import _read
@@ -130,27 +131,6 @@ class TestPilotJavaScript:
         scrub(output, key)
         return result
 
-    def processes(self, functions):
-        """How many testpilot2 processes generate for that many functions: no more than functions."""
-        return max(1, min(self.params.get('workers', 1), functions))
-
-    def check_run(self, records, path):
-        """Stop instead of taking a saved round for the one this configuration would make.
-
-        The number of processes and the time limit decide which functions a run reaches before the
-        limit, so a round that ran out of time is not the round of a run with more of either: it is
-        generated again, not marked as done. A round saved before these were recorded was made by
-        one process."""
-        made, now_ = records.get('processes', 1), self.processes(records.get('api', 0))
-        again = f'rerun generate with --group {self.group["name"]} --force to generate that group again'
-        if made != now_:
-            raise RuntimeError(f'Saved generation in {path} was made by {made} testpilot2 process(es), and params.workers '
-                               f'now gives {now_}; {again}')
-        limit = self.params.get('time_limit', 18000)
-        if records.get('out_of_time') and records.get('time_limit', 18000) != limit:
-            raise RuntimeError(f'Saved generation in {path} ran out of time at params.time_limit {records.get("time_limit", 18000)}, '
-                               f'which is now {limit}; {again}')
-
     def run_generation(self, tool, key, directory, output, selected):
         """Generate for the selected functions; returns (output folder, result of the run) for each process.
 
@@ -160,7 +140,7 @@ class TestPilotJavaScript:
         time limit. What is asked for a function does not depend on the process that takes it. A process
         that fails stops the others, since no round is saved without all of them."""
         limit = self.params.get('time_limit', 18000)
-        count = self.processes(len(selected))
+        count = processes(self.group, len(selected))
         if count == 1:
             package = self.package_copy()
             return [(output, self.run_tool(tool, package, output, key, ['--api', str(directory/'api.json'), '--timeLimit', str(limit)],
@@ -200,7 +180,7 @@ class TestPilotJavaScript:
             records = read_json(directory/'generation.json')
             check_saved(records, fingerprint(focal(self.exp, self.config)), directory/'generation.json')
             check_targets(self.exp, self.group)
-            self.check_run(records, directory/'generation.json')
+            check_runs(self.exp, self.config, self.group)
             return RoundResult(files=[self.exp/f for f in records['files']], calls=records['calls'])
         directory.mkdir(parents=True, exist_ok=True)
         key = _read(self.config['model'])
@@ -312,6 +292,41 @@ def check_targets(exp, generator, groups=()):
                            '--group, which generates every group of the experiment again')
     raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule; rerun generate with '
                        f'--group {generator["name"]} --force to generate that group again')
+
+
+def processes(generator, functions):
+    """How many testpilot2 processes generate for that many functions: no more than functions."""
+    return max(1, min(generator['params'].get('workers', 1), functions))
+
+
+def check_runs(exp, config, generator):
+    """Stop instead of keeping a saved round of this group that this configuration would not make.
+
+    The number of processes and the time limit decide which functions a run reaches before the
+    limit. A round made by another number of processes is not kept beside or in place of one of
+    this configuration, and a round that ran out of time is not the round of another time limit.
+    A round saved before these were recorded was made by one process, whatever params.workers
+    said, and does not say what limit it had or whether it reached every function: it is kept
+    only while the group's rounds are those of this very configuration."""
+    name, limit = generator['name'], generator['params'].get('time_limit', 18000)
+    again = f'rerun generate with --group {name} --force to generate that group again'
+    saved = (read_json(Path(exp)/'generated'/name/'rounds.json') or {}).get('config_hash')
+    unchanged = saved in (stage_hash(config, 'generate', name), legacy_stage_hash(config, 'generate', name))
+    for path in sorted((Path(exp)/'generated'/name).glob('round*/generation.json')):
+        record = read_json(path)
+        if not isinstance(record, dict):
+            continue
+        made, now_ = record.get('processes', 1), processes(generator, record.get('api', 0))
+        if made != now_:
+            raise RuntimeError(f'Saved generation in {path} was made by {made} testpilot2 process(es), and params.workers '
+                               f'now gives {now_}; {again}')
+        if 'time_limit' not in record:
+            if not unchanged:
+                raise RuntimeError(f'Saved generation in {path} does not say what time limit it had or whether it reached '
+                                   f'every function, and the configuration of {name} is not the one its rounds were made with; {again}')
+        elif record.get('out_of_time') and record['time_limit'] != limit:
+            raise RuntimeError(f'Saved generation in {path} ran out of time at params.time_limit {record["time_limit"]}, '
+                               f'which is now {limit}; {again}')
 
 
 def scrub(path, key):
