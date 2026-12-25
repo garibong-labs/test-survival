@@ -1735,10 +1735,11 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
     explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny')
                 for path in ('tiny.format', 'tiny.Box', 'tiny.Box.prototype.open')]
     answers = [{'tiny.Box.prototype.open': 'src/m.js', 'tiny.Box': 'src/m.js'}]
-    given = []
+    given, printed = [], ['']
 
     def run_tool(self, tool, package, output, key, extra, log_name, timeout):
         output.mkdir(parents=True, exist_ok=True)
+        (exp/'log').write_text('$ node run.js\n'+printed[0])
         if '--api' not in extra:
             write_json(output/'api.json', explored)
         else:
@@ -1769,12 +1770,24 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
     write_json(directory/'generation.json', {key: value for key, value in record.items() if key != 'targets'})
     with pytest.raises(RuntimeError, match='another rule.*--group t --force'):
         generator().generate(1)
-    # Without the package loaded where tests run, no function is known to be in scope.
+    # testpilot2 goes on after a request that got no answer and says so: that call failed.
     (directory/'generation.json').unlink()
+    printed[0] = 'Failed to get completions: Request failed with status code 503\nA test printed: Failed to get completions: x\n'
+    partly = generator().generate(1)
+    assert [call['status'] for call in partly.calls] == ['ok']*5+['failed'] and len(given) == 2
+    assert read_json(directory/'generation.json')['calls'] == partly.calls
+    # With no answer at all nothing is saved as a round, so the next run asks again.
+    (directory/'generation.json').unlink()
+    printed[0] = 'Failed to get completions: timeout of 60000ms exceeded\n'*6
+    with pytest.raises(JavaScriptError, match=r'no answer to any of its 6 requests \(6 failed\)'):
+        generator().generate(1)
+    assert not (directory/'generation.json').exists() and len(given) == 3
+    printed[0] = ''
+    # Without the package loaded where tests run, no function is known to be in scope.
     answers[0] = None
     with pytest.raises(JavaScriptError, match='did not load'):
         generator().generate(1)
-    assert len(given) == 1
+    assert len(given) == 3
 
 
 def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monkeypatch):
@@ -1789,10 +1802,10 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
     (exp/'dev').mkdir(parents=True)
     (exp/'dev/dev-denominator.csv').write_text('id\n')
 
-    def saved(name, **record):
-        # A group whose only round ended generation.
+    def saved(name, stopped='exhausted', **record):
+        # A group whose only round ended generation, or with stopped=None was to be followed by another.
         write_json(exp/'generated'/name/'round1/generation.json', dict(files=[], calls=[], **record))
-        write_json(exp/'generated'/name/'rounds.json', dict(config_hash=stage_hash(config, 'generate', name), stopped='exhausted',
+        write_json(exp/'generated'/name/'rounds.json', dict(config_hash=stage_hash(config, 'generate', name), stopped=stopped,
                                                             rounds=[dict(round=1, directory='round1')]))
 
     made = []
@@ -1843,6 +1856,17 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
     assert 'populations fixed' in generate.run(exp, config, force=True)
     assert made == ['alpha', 'beta', 'alpha', 'beta']
     assert all(read_json(exp/'generated'/name/'round1/generation.json')['targets'] == testpilot.TARGETS for name in ('alpha', 'beta'))
+    # The rule before this one took the same definition for the same function. A run of that version
+    # that was interrupted after round 1 gets no round 2 of this rule beside it: it stops before generating.
+    before = 'explored functions that a scope file defines'
+    assert before != testpilot.TARGETS
+    (exp/'state/generate.json').unlink()
+    saved('alpha', stopped=None, targets=before)
+    saved('beta', targets=testpilot.TARGETS)
+    for arguments in ({}, dict(group='alpha')):
+        with pytest.raises(RuntimeError, match=r'generated/alpha/round1/generation.json chose its targets by another rule.*--group alpha --force'):
+            generate.run(exp, config, **arguments)
+    assert made == ['alpha', 'beta', 'alpha', 'beta']
 
 
 def test_ktester_prompts_say_how_the_test_reaches_the_function():
@@ -2078,6 +2102,15 @@ def test_testpilot_tool_is_built_unchanged_from_the_runtime_branch(tmp_path, mon
     commit = _tool_checkout(each, handled+'export function checkNrCompletions(value) { return value; }\n')
     several['generators'][0]['tool_path'] = str(each)
     assert TestPilotJavaScript(tmp_path/'exp', several, several['generators'][0]).tool()[1]['commit'] == commit
+
+
+def test_javascript_testpilot_completions_are_checked_for_every_group():
+    groups = lambda *counts: [{'name': f't{index}', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp',
+                               'params': {'completions': count}} for index, count in enumerate(counts)]
+    assert [g['params']['completions'] for g in validate(javascript(generators=groups(2, 100)))['generators']] == [2, 100]
+    # The configuration is refused whole, before any group is generated or archived.
+    with pytest.raises(ConfigError, match=r'generators\[1\]\.params\.completions: must be <= 100 for JavaScript TestPilot'):
+        validate(javascript(generators=groups(2, 101)))
 
 
 def test_testpilot_origin_is_recorded_without_credentials():

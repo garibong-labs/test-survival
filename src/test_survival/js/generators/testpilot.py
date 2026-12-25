@@ -34,8 +34,11 @@ from .context import check_saved, explored_access, fingerprint, focal
 RUNTIME = 'tool/testpilot2-runtime branch of https://github.com/Hamjoon/testpilot2'
 NULL_HANDLED = 'content === null'
 EACH_COMPLETION_REQUESTED = 'checkNrCompletions'
-# How the targets are chosen, recorded with a generation: a generation saved under another rule is not reused.
-TARGETS = 'explored functions that a scope file defines'
+# What testpilot2 prints, once, for a request that got no answer after its attempts.
+FAILED_REQUEST = 'Failed to get completions: '
+# How the targets are chosen, recorded with a generation: a generation saved under another rule is not reused
+# and no round is added to it. Every change to the rule changes this text.
+TARGETS = 'explored functions that a scope file defines, each one function for testpilot2 and for a test'
 TEMPLATES = {'singletest': 'templates/template-singletest.hb', 'suite': 'templates/template.hb'}
 
 
@@ -156,22 +159,33 @@ class TestPilotJavaScript:
                       f'in {len({target["file"] for target in targets})} of {len(context["modules"])} scope files', self.config)
         package = self.package_copy()
         output = directory/'testpilot-output'
+        # What a run that stopped here left is not an answer of this one.
+        shutil.rmtree(output, ignore_errors=True)
         result = self.run_tool(tool, package, output, key, ['--api', str(directory/'api.json'),
                                                              '--timeLimit', str(self.params.get('time_limit', 18000))],
                                'generate', self.params.get('time_limit', 18000)+600)
         if result['exit_code'] != 0 or not (output/'report.json').is_file():
             raise JavaScriptError('testpilot2 generation failed; see '+result['log'])
         shutil.rmtree(output/'coverageData', ignore_errors=True)
+        # testpilot2 records its prompts, not its requests: it sends one request for each completion of a
+        # prompt, goes on after one that got no answer, and says so in its output. Two equal answers are
+        # two requests that succeeded, so the number of distinct answers says nothing about failures.
+        prompts = read_json(output/'prompts.json', {})
+        requests = len(prompts.get('prompts', []))*self.params['completions'] if isinstance(prompts, dict) else 0
+        failed = sum(line.startswith(FAILED_REQUEST) for line in (self.exp/result['log']).read_text(errors='replace').splitlines())
+        if failed and failed >= requests:
+            # Nothing is saved as a round: the next run asks again.
+            raise JavaScriptError(f'testpilot2 got no answer to any of its {requests} requests ({failed} failed); see {result["log"]}')
         files = []
         for test in sorted((output/'tests').glob('*.js')):
             target = directory/'sources'/test.name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(test, target)
             files.append(str(target.relative_to(self.exp)))
-        prompts = read_json(output/'prompts.json', {})
-        # testpilot2 records its prompts, not its requests: it sends one request for each completion of a prompt.
-        requests = len(prompts.get('prompts', []))*self.params['completions'] if isinstance(prompts, dict) else 0
-        calls = [dict(status='ok', source='testpilot2 prompts.json, one request for each completion')] * requests
+        calls = ([dict(status='ok', source='testpilot2 prompts.json, one request for each completion')] * (requests-failed)
+                 + [dict(status='failed', source=f'testpilot2 output, "{FAILED_REQUEST.strip()}"')] * failed)
+        if failed:
+            log(self.exp, f'generate: {self.group["name"]} {label}: {failed} of {requests} requests got no answer', self.config)
         record = dict(tool_commit=build['commit'], tool_origin=repository(build.get('origin', '')), api=len(selected), explored=len(api), targets=TARGETS,
                       files=files, calls=calls, report='testpilot-output/report.json', finished=now(),
                       context=fingerprint(context))
