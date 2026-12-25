@@ -437,9 +437,10 @@ GENERATED_RULE = 'process-per-file'
 # group. Before, such a change stayed for every test that ran at the commit
 # after it. The tree is the one recorded when the checkout was built: a
 # checkout without that record is extracted and built again, never taken as it
-# is. Part of the identity of survive and the stages after it wherever
+# is, and the developer tests of t are placed once the checkout of t is on
+# record. Part of the identity of survive and the stages after it wherever
 # generated tests are measured, and of every saved measurement.
-CHECKOUT_RULE = 'restored-to-the-recorded-build'
+CHECKOUT_RULE = 'restored-to-the-build-on-record'
 LAST_SCREEN_COMMIT = '90066f8'
 
 

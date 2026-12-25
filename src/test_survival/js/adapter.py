@@ -286,7 +286,14 @@ class JavaScriptAdapter:
         link.symlink_to(store/'node_modules', target_is_directory=True)
         return result
 
-    def build(self, index, sha):
+    def build(self, index, sha, again=False):
+        """Extract, install and build a commit; record the build and the tree it left.
+
+        With again, a checkout that prepare built is built once more because its
+        tree is not on record (`recorded`): a failure then is written beside the
+        logs and the record of the first build stays, so the commit is not taken
+        for one that never built.
+        """
         # A checkout that is built again starts from the tree its last build left. One without
         # that record (its build failed, or a version before trees were recorded built it and
         # ran tests in it since) is extracted again: what is in it cannot be told from damage.
@@ -314,7 +321,12 @@ class JavaScriptAdapter:
         record['finished'] = now()
         if record['build'] == 'ok':
             self.snapshot_tree(index)
-        write_json(self.exp/f'results/builds/{index}.json', record)
+        attempt = self.exp/f'results/js-logs/{index}-rebuild.json'
+        if again and record['build'] != 'ok':
+            write_json(attempt, record)
+        else:
+            write_json(self.exp/f'results/builds/{index}.json', record)
+            attempt.unlink(missing_ok=True)
         return record
 
     # The tree of a checkout ------------------------------------------------
@@ -359,10 +371,15 @@ class JavaScriptAdapter:
             raise JavaScriptError(f'Checkout {index} is not extracted; run prepare first')
         from ..pipeline import log
         log(self.exp, f'checkout {index}: the tree its build left is not on record; it is extracted and built again', self.config)
-        build = self.build(index, sha)
+        build = self.build(index, sha, again=True)
         if build['build'] != 'ok':
+            # The build record of prepare stays as it is: a commit that built then is still one
+            # of the commits this run measures, and the run stops here, so the next run builds
+            # it again and no report is written without it.
             raise JavaScriptError(f'Checkout {index} has no record of the tree its build left, and building it again failed '
-                                  f'({build.get("reason")}); see results/builds/{index}.json. The next run builds it again')
+                                  f'({build.get("reason")}); see results/js-logs/{index}-rebuild.json. The record of its first '
+                                  'build is kept and the next run builds it again; if it no longer builds, run prepare with '
+                                  '--force to record that')
         return self._tree(index)
 
     def forget_tree(self, index):
@@ -688,15 +705,14 @@ class JavaScriptAdapter:
     def package_name(self, root):
         return json.loads((root/'package.json').read_text())['name']
 
-    def link_modules(self, folder, root, sources):
-        """A test folder's own node_modules: the package itself and frozen test dependencies."""
-        modules = folder/'node_modules'
-        if modules.is_symlink():
-            modules.unlink()
-        elif modules.exists():
-            shutil.rmtree(modules)
-        modules.mkdir(parents=True)
-        name = self.package_name(root)
+    @staticmethod
+    def linkable(name, sources):
+        """{dependency name: its folder} of what a test folder links from `sources`, the first source first.
+
+        Not the package itself (`name`), which is linked to the checkout, and not
+        the dot entries of a dependency folder.
+        """
+        found = {}
         for source in sources:
             if not source.is_dir():
                 continue
@@ -705,17 +721,48 @@ class JavaScriptAdapter:
                     continue
                 if entry.name.startswith('@') and entry.is_dir():
                     for scoped in sorted(entry.iterdir()):
-                        full = f'{entry.name}/{scoped.name}'
-                        if full != name and not (modules/full).exists():
-                            (modules/entry.name).mkdir(exist_ok=True)
-                            (modules/full).symlink_to(scoped.resolve(), target_is_directory=True)
-                elif entry.name != name and not (modules/entry.name).exists():
-                    (modules/entry.name).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
+                        found.setdefault(f'{entry.name}/{scoped.name}', scoped)
+                else:
+                    found.setdefault(entry.name, entry)
+        found.pop(name, None)
+        return found
+
+    def link_modules(self, folder, root, sources):
+        """A test folder's own node_modules: the package itself and frozen test dependencies.
+
+        Returns the names of the dependencies it linked.
+        """
+        modules = folder/'node_modules'
+        if modules.is_symlink():
+            modules.unlink()
+        elif modules.exists():
+            shutil.rmtree(modules)
+        modules.mkdir(parents=True)
+        name = self.package_name(root)
+        linked = self.linkable(name, sources)
+        for full, entry in linked.items():
+            (modules/full).parent.mkdir(exist_ok=True)
+            (modules/full).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
         target = modules/name
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.is_symlink() or target.exists():
             target.unlink()
         target.symlink_to(root.resolve(), target_is_directory=True)
+        return sorted(linked)
+
+    def anchor_modules(self):
+        """The dependencies of t, which the developer tests of t are linked to at every commit.
+
+        The checkout of t is put on record first: while it is extracted and
+        built again its dependencies are not there, and a test folder placed
+        then would be left without them. Where the checkout links to an install
+        that commits share, this is that install and not the link: a test
+        running at t can replace the link for as long as it runs.
+        """
+        record = self.recorded(0)
+        folder = self.root(0)/'node_modules'
+        link = record['files'].get(os.path.relpath(folder, self.checkout_dir(0)), {}).get('link')
+        return Path(link) if link else folder
 
     def frozen_tests_digest(self):
         """Digest of the frozen developer test tree as it is on disk, helpers included."""
@@ -729,13 +776,20 @@ class JavaScriptAdapter:
 
     def place_dev_tests(self, index):
         """Replace the commit's test folder with the frozen developer tests of t."""
+        # The checkout of t before this one: its dependencies are what the tests are linked to.
+        source = self.anchor_modules()
         self.recorded(index)
         root = self.root(index)
         frozen = self.exp/'dev/js-tests-t'
         digest = self.frozen_tests_digest()
         target = root/self.js['test_dir']
         marker = root/'.survival-dev-tests.json'
-        if read_json(marker, {}).get('sha256') == digest and target.is_dir():
+        placed = read_json(marker, {})
+        # Placed tests are used again only with every dependency of t linked and there: a
+        # folder placed while t had none, or whose links lead nowhere now, is placed again.
+        if (placed.get('sha256') == digest and target.is_dir()
+                and placed.get('links') == sorted(self.linkable(self.package_name(root), [source]))
+                and all((target/'node_modules'/name).exists() for name in placed['links'])):
             return target
         if target.is_symlink():
             target.unlink()
@@ -745,8 +799,8 @@ class JavaScriptAdapter:
         if not (target/'package.json').exists():
             kind = read_json(self.exp/'dev/js-tests-t.json').get('module_type', 'commonjs')
             write_json(target/'package.json', dict(type=kind))
-        self.link_modules(target, root, [self.root(0)/'node_modules'])
-        write_json(marker, dict(sha256=digest))
+        links = self.link_modules(target, root, [source])
+        write_json(marker, dict(sha256=digest, links=links))
         return target
 
     def place_generated(self, index, group, files):

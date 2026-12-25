@@ -175,13 +175,14 @@ GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny
 
 
 def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=None, groups=('ouedraogo',), test_dir='test',
-                    last=None, **settings):
+                    first=None, last=None, **settings):
     """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file.
 
     dev_tests replaces the developer test files of t: {file name: content};
     rounds are the round settings of every generator group, groups their names;
-    test_dir is the folder of the developer tests; last(repo) makes the last
-    commit's change in place of the change of mean."""
+    test_dir is the folder of the developer tests; first(repo) adds to the
+    commit of t; last(repo) makes the last commit's change in place of the
+    change of mean."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
     (repo/test_dir).mkdir(parents=True)
@@ -196,6 +197,8 @@ def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=Non
     (repo/'index.js').write_text('module.exports = require("./src/stats.js");\n')
     for name, text in (dev_tests or {'mean.test.js': DEV_TEST}).items():
         (repo/test_dir/name).write_text(text)
+    if first:
+        first(repo)
     commit('t')
     subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
     (repo/'README.md').write_text('docs\n')
@@ -3503,25 +3506,13 @@ def test_an_experiment_measured_before_checkouts_were_put_back_is_built_and_meas
             return [(r['dev_alive'], r['ouedraogo_alive']) for r in csv.DictReader(stream) if r['evaluated'] == 'yes']
 
     monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
-    # The version before: no tree is recorded, nothing is put back, an install does not say what it
-    # installed, and no stage or saved row is of this rule. The removing test runs in every checkout.
-    with monkeypatch.context() as before:
-        before.setattr(cfg, 'CHECKOUT_RULE', 'before')
-        before.setattr(common, 'CHECKOUT_RULE', 'before')
-        before.setattr(JavaScriptAdapter, '_tree', lambda self, index: None)
-        before.setattr(JavaScriptAdapter, 'snapshot_tree', lambda self, index: None)
-        before.setattr(JavaScriptAdapter, 'recorded', lambda self, index: None)
-        before.setattr(JavaScriptAdapter, 'restore_tree', lambda self, index: [])
-        assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    # The version before runs the removing test in every checkout and leaves them so.
+    before_checkouts_were_put_back(monkeypatch, exp, config, pipeline)
     stores = sorted((exp/'work/js/node-modules').glob('*/complete.json'))
-    assert stores
-    for store in stores:
-        write_json(store, {k: v for k, v in read_json(store).items() if k != 'installed'})
-    assert alive() == [('2', '1'), ('1', '1')]
+    assert stores and alive() == [('2', '1'), ('1', '1')]
     for index in (0, 2):
         root = exp/'work/js/checkouts'/str(index)
         assert not (root/'src/stats.js').exists() and (root/'src/extra.js').is_file()
-        assert not (exp/f'work/js/checkout-records/{index}-tree.json').exists()
     # This version: what is in those checkouts is not taken for what their builds left. They are extracted
     # and built again, every group is measured again, and no row of the version before is used.
     assert pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
@@ -3536,6 +3527,128 @@ def test_an_experiment_measured_before_checkouts_were_put_back_is_built_and_meas
         root = exp/'work/js/checkouts'/str(index)
         assert (root/'src/stats.js').is_file() and not (root/'src/extra.js').exists()
     assert all('installed' in read_json(store) for store in stores)
+
+
+def before_checkouts_were_put_back(monkeypatch, exp, config, pipeline):
+    """Run an experiment to its end as the version before did, and leave what it left.
+
+    No tree is recorded, nothing is put back, an install does not say what it
+    installed, and no stage or saved row is of this rule.
+    """
+    from test_survival import config as cfg
+    from test_survival.io import read_json, write_json
+    from test_survival.js import common
+    from test_survival.js.adapter import JavaScriptAdapter
+    with monkeypatch.context() as before:
+        before.setattr(cfg, 'CHECKOUT_RULE', 'before')
+        before.setattr(common, 'CHECKOUT_RULE', 'before')
+        before.setattr(JavaScriptAdapter, '_tree', lambda self, index: None)
+        before.setattr(JavaScriptAdapter, 'snapshot_tree', lambda self, index: None)
+        before.setattr(JavaScriptAdapter, 'recorded', lambda self, index: dict(files={}))
+        before.setattr(JavaScriptAdapter, 'restore_tree', lambda self, index: [])
+        assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    for store in (exp/'work/js/node-modules').glob('*/complete.json'):
+        write_json(store, {k: v for k, v in read_json(store).items() if k != 'installed'})
+    for index in (0, 2):
+        assert not (exp/f'work/js/checkout-records/{index}-tree.json').exists()
+
+
+def alive_rows(exp):
+    with (exp/'results/survival.csv').open() as stream:
+        return [(r['dev_alive'], r['ouedraogo_alive']) for r in csv.DictReader(stream) if r['evaluated'] == 'yes']
+
+
+@pytest.mark.javascript_integration
+def test_a_commit_whose_build_fails_when_it_is_built_again_is_not_left_out(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.io import read_json
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED)
+    before_checkouts_were_put_back(monkeypatch, exp, config, pipeline)
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    first = read_json(exp/'results/builds/2.json')
+    install, failed = JavaScriptAdapter.install, []
+
+    def fails_once(self, index, root):
+        if index == 2 and not failed:
+            failed.append(index)
+            (self.exp/'results/js-logs/2-install.log').write_text('the registry did not answer\n')
+            return dict(exit_code=1, log='results/js-logs/2-install.log')
+        return install(self, index, root)
+
+    monkeypatch.setattr(JavaScriptAdapter, 'install', fails_once)
+    # The build of the last commit fails once while this version builds it again. The run stops, the
+    # record of the build prepare made stays, and no survival table is written without the commit.
+    config = cfg.load(exp)
+    with pytest.raises(JavaScriptError, match='building it again failed'):
+        pipeline.run(exp, config, no_panel=True, no_progress=True)
+    assert failed == [2] and read_json(exp/'results/builds/2.json') == first
+    assert read_json(exp/'results/js-logs/2-rebuild.json')['build'] == 'fail'
+    assert read_json(exp/'state/survive.json').get('status') != 'completed'
+    # The next run builds it again and measures it; nothing has to be forced.
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    assert read_json(exp/'results/builds/2.json')['build'] == 'ok' and not (exp/'results/js-logs/2-rebuild.json').exists()
+    assert [m['state'] for m in read_json(exp/'results/raw/2-dev.json')['methods']] == ['pass', 'fail']
+
+
+@pytest.mark.javascript_integration
+def test_developer_tests_wait_for_the_dependencies_of_t_while_t_is_built_again(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    import time
+    from test_survival import config as cfg
+    from test_survival.io import read_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    helper = {'name': 'anchor-helper', 'version': '1.0.0', 'main': 'index.js'}
+
+    def first(repo):
+        # A development dependency that only t has, and that the developer tests of t load.
+        (repo/'helper').mkdir()
+        (repo/'helper/package.json').write_text(json.dumps(helper))
+        (repo/'helper/index.js').write_text('module.exports = () => 2;\n')
+        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {'anchor-helper': 'file:./helper'}}))
+
+    def last(repo):
+        shutil.rmtree(repo/'helper')
+        (repo/'package.json').write_text(json.dumps(PACKAGE))
+        (repo/'src/stats.js').write_text(SOURCE_V2)
+
+    dev = DEV_TEST.replace('const stats', 'const two = require("anchor-helper");\nconst stats').replace(
+        'stats.mean([1, 3]), 2)', 'stats.mean([1, 3]), two())')
+    assert 'anchor-helper' in dev and 'two())' in dev
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'mean.test.js': dev},
+                                                  first=first, last=last, runner={'workers': {'survive': 4}})
+    before_checkouts_were_put_back(monkeypatch, exp, config, pipeline)
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    install = JavaScriptAdapter.install
+
+    def slow_at_t(self, index, root):
+        # The last commit is ready long before the dependencies of t are installed again.
+        if index == 0:
+            time.sleep(1.5)
+        return install(self, index, root)
+
+    monkeypatch.setattr(JavaScriptAdapter, 'install', slow_at_t)
+    assert pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    raw = read_json(exp/'results/raw/2-dev.json')
+    assert [(m['state'], 'anchor-helper' in m.get('message', '')) for m in raw['methods']] == [('pass', False), ('fail', False)]
+    # Placed tests whose link to a dependency of t leads nowhere are placed again, not used as they are.
+    adapter = JavaScriptAdapter(exp, cfg.load(exp))
+    link = exp/'work/js/checkouts/2/test/node_modules/anchor-helper'
+    assert link.exists() and read_json(exp/'work/js/checkouts/2/.survival-dev-tests.json')['links'] == ['anchor-helper']
+    link.unlink()
+    adapter.place_dev_tests(2)
+    assert link.exists()
+    # So are tests placed while t had no dependencies at all.
+    marker = exp/'work/js/checkouts/2/.survival-dev-tests.json'
+    marker.write_text(json.dumps(dict(read_json(marker), links=[])))
+    link.unlink()
+    adapter.place_dev_tests(2)
+    assert link.exists() and read_json(marker)['links'] == ['anchor-helper']
 
 
 @pytest.mark.javascript_integration
