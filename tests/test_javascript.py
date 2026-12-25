@@ -1546,6 +1546,15 @@ def test_ktester_gives_every_target_of_a_round_files_of_its_own(tmp_path, monkey
     assert len({ktester.stored(ident) for _, ident in found}) == len(found)
     assert len({(key.casefold(), name.casefold()) for (key, _, _), (name, _) in zip(long, found)}) == len(found)
     assert found == ktester.identified(long) and len(ktester.fitted('k'*300).encode()) == ktester.ID_BYTES
+    # At the bound: two paths that differ in case only, with ids of 180 bytes (not cut: the ids would be one on a
+    # file system that does not tell case apart) and of 181 (cut: their digests differ, their test files would be one).
+    for width in (51, 52):
+        folder = 'src.lib.'+'l'*112+'.calc'
+        pair = [(folder, 'x', ['a'*width, 'Go']), (folder, 'x', ['a'*width, 'go'])]
+        assert [len(f'{folder}.{".".join(keys)}'.encode()) for _, _, keys in pair] == [width+129]*2
+        (first, one), (second, other) = ktester.identified(pair)
+        assert first == 'a'*width+'.Go' and re.fullmatch('a'*width+r'\.go-[0-9a-f]{8}', second)
+        assert ktester.stored(one) != ktester.stored(other) and max(len(one.encode()), len(other.encode())) <= ktester.ID_BYTES
 
     # A round whose two modules would share an id: every target is generated, each in files of its own.
     config = validate(javascript(generators=[{'name': 'ktester', 'method': 'ktester', 'impl': 'native'}]))
@@ -1581,6 +1590,21 @@ def test_ktester_checks_every_saved_generation_before_a_model_call(tmp_path, mon
                         lambda self, directory, context, made_from, module, function, how: made.append(function['name']) or dict(file=None, calls=[]))
     module = focal['modules'][0]
     record = tmp_path/'generated/ktester/round1/records/src.stats.total.json'
+    # A round that was begun and does not say this rule was begun by another version, which can have named its
+    # targets another way: its calls would not be found and would be made again. Nothing is generated.
+    write_json(record, dict(id='src.stats.total', file=None, calls=[]))
+    with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version.*--group ktester --force'):
+        generator.generate(1)
+    assert made == [] and not (tmp_path/'generated/ktester/round1/targets.json').exists()
+    record.unlink()
+    (tmp_path/'generated/ktester/round1/runs/src.stats.total/init').mkdir(parents=True)
+    with pytest.raises(RuntimeError, match='was begun by a version'):
+        generator.generate(1)
+    assert made == []
+    (tmp_path/'generated/ktester/round1/runs/src.stats.total/init').rmdir()
+    (tmp_path/'generated/ktester/round1/runs/src.stats.total').rmdir()
+    # A round says its rule from its first step, so one this version began goes on.
+    write_json(tmp_path/'generated/ktester/round1/targets.json', dict(rule=ktester.TARGETS, targets=3))
     # `total` is the last target. Saved by a version that did not record how the test
     # reaches it, or for another way: nothing is generated for the targets before it.
     for made_from in (fingerprint(focal, module),

@@ -294,23 +294,30 @@ def identified(targets):
     The name is what the target's test file goes by in its module's folder: a
     function the scope lists by its name and one that has only a path by the
     path (context.path_name). The id is the module key and this name joined by
-    `.` (see fitted for one that is too long to be part of a file name), and
-    it is the id of no target before it in the round: both parts can hold dots
-    (`src.a` with `b.calc`, `src.a.b` with `calc`), so a target whose id is
-    taken gets a digest in its name.
+    `.` (see fitted for one that is too long to be part of a file name).
+    Neither the id nor the test file, the module's folder and the name, is
+    that of a target before it in the round, also for a file system that does
+    not tell case apart: both parts of an id can hold dots (`src.a` with
+    `b.calc`, `src.a.b` with `calc`), and two ids that were cut differ in
+    their digests where their names may not. A target that would share either
+    gets a digest in its name.
     """
     taken, found = set(), []
+
+    def places(key, stem):
+        return {('id', stored(fitted(f'{key}.{stem}'))), ('file', stored(fitted(key)), stored(stem))}
+
     for key, name, keys in targets:
         whole = [name] if keys is None else keys
         stem = name if keys is None else path_name(keys)
         if len(stem.encode()) > NAME_BYTES:
             stem = digested(whole)
         length = 8
-        while stored(fitted(f'{key}.{stem}')) in taken:
+        while places(key, stem) & taken:
             if length > 64:
                 raise RuntimeError(f'No file name tells the function {name} of {key} from the targets before it')
             stem, length = digested(whole, length), length+4
-        taken.add(stored(fitted(f'{key}.{stem}')))
+        taken |= places(key, stem)
         found.append((stem, fitted(f'{key}.{stem}')))
     return found
 
@@ -351,6 +358,17 @@ class KTesterJavaScript:
         # Every target of the round has its id before the first model call: the id names
         # its calls, its record and the folder its test file is repaired in.
         named = identified([(module['key'], function['name'], keys) for module, function, _, keys in targets])
+        # A round says its rule from its first step. One that was begun and does not say this
+        # rule was begun by a version that chose or named its targets another way: its calls
+        # and records would not be found under the ids of this one, and would be made again.
+        said = read_json(directory/RULE)
+        if not (isinstance(said, dict) and said.get('rule') == TARGETS):
+            if any((directory/part).is_dir() and any((directory/part).iterdir()) for part in ('runs', 'records', 'sources')):
+                raise RuntimeError(
+                    f'{directory.relative_to(self.exp)} was begun by a version that chose or named its targets by another rule, so '
+                    'the model calls it made cannot be matched to the targets of this one and none is made beside them; '
+                    f'rerun generate with --group {self.group["name"]} --force to generate the group again')
+        write_json(directory/RULE, dict(rule=TARGETS, targets=len(targets)))
         # A generation is reused only for the same source and the same way of reaching
         # the function. Every saved one is checked before the first model call.
         jobs = []
@@ -374,8 +392,6 @@ class KTesterJavaScript:
                                        'rerun generate with --force to generate again') from error
         with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
             records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
-        # The rule that chose the targets is saved first: a round that is saved says its rule.
-        write_json(directory/RULE, dict(rule=TARGETS, targets=len(records)))
         write_json(directory/'generation.json', records)
         return RoundResult(files=[self.exp/r['file'] for r in records if r['file']], calls=[c for r in records for c in r['calls']])
 
