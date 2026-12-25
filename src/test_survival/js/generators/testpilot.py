@@ -26,10 +26,14 @@ from .context import check_saved, explored_access, fingerprint, focal
 
 # Every change to the author tool lives on the tool/testpilot2-runtime branch of the fork
 # Hamjoon/testpilot2 (null completions, the single-test template sentence about the require
-# lines); the experiment builds the checkout unchanged. A null completion crashes upstream
-# testpilot2, so a checkout without that change is refused.
+# lines, a request for each completion, a documentation example without a comment, quotes
+# in a test title); the experiment builds the checkout unchanged. A null completion crashes
+# upstream testpilot2, so a checkout without that change is refused. Upstream sends one
+# request for a prompt whatever --numCompletions says, so a checkout without that change is
+# refused when more than one completion is asked for.
 RUNTIME = 'tool/testpilot2-runtime branch of https://github.com/Hamjoon/testpilot2'
 NULL_HANDLED = 'content === null'
+EACH_COMPLETION_REQUESTED = 'checkNrCompletions'
 # How the targets are chosen, recorded with a generation: a generation saved under another rule is not reused.
 TARGETS = 'explored functions that a scope file defines'
 TEMPLATES = {'singletest': 'templates/template-singletest.hb', 'suite': 'templates/template.hb'}
@@ -67,6 +71,9 @@ class TestPilotJavaScript:
         origin = repository(remote.stdout.strip()) if remote.returncode == 0 else ''
         if NULL_HANDLED not in (source/'src/chatmodel.ts').read_text():
             raise JavaScriptError(f'testpilot2 at {commit[:7]} does not handle null completions; use the {RUNTIME}')
+        if self.params['completions'] > 1 and EACH_COMPLETION_REQUESTED not in (source/'src/chatmodel.ts').read_text():
+            raise JavaScriptError(f'testpilot2 at {commit[:7]} gets one completion for a prompt whatever params.completions '
+                                  f'({self.params["completions"]}) says; use the {RUNTIME}')
         marker = read_json(target/'survival-build.json', {})
         # A build is reused only when it came unchanged from this clean checkout. Builds made
         # before the runtime branch carry the adapter's own patch ("changes") and are rebuilt.
@@ -162,7 +169,9 @@ class TestPilotJavaScript:
             shutil.copy2(test, target)
             files.append(str(target.relative_to(self.exp)))
         prompts = read_json(output/'prompts.json', {})
-        calls = [dict(status='ok', source='testpilot2 prompts.json')] * len(prompts.get('prompts', [])) if isinstance(prompts, dict) else []
+        # testpilot2 records its prompts, not its requests: it sends one request for each completion of a prompt.
+        requests = len(prompts.get('prompts', []))*self.params['completions'] if isinstance(prompts, dict) else 0
+        calls = [dict(status='ok', source='testpilot2 prompts.json, one request for each completion')] * requests
         record = dict(tool_commit=build['commit'], tool_origin=repository(build.get('origin', '')), api=len(selected), explored=len(api), targets=TARGETS,
                       files=files, calls=calls, report='testpilot-output/report.json', finished=now(),
                       context=fingerprint(context))

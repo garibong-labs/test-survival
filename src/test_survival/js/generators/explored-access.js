@@ -6,8 +6,8 @@
 // folder does. <api file> is the api.json testpilot2 writes: for each function
 // the access path that names it (the package name, then `.name`, `[0]` or
 // `['a-b']` for each property) and its source text. The answer file gets, for
-// every path that leads testpilot2 and a test to the same definition of the
-// listed function, the scope file that defines it (defining-file.js) by its
+// every path that leads testpilot2 and a test to one and the same function,
+// the listed one, the scope file that defines it (defining-file.js) by its
 // position in the arguments, or -1. No answer file is written when the package
 // does not load from the test folder.
 const fs = require('fs');
@@ -80,14 +80,15 @@ for (const entry of Array.isArray(api) ? api : []) {
   if (keys === null) continue;
   // The function testpilot2 listed is known here by its source text alone, so the
   // path counts only where that says enough: on both sides it leads to a function
-  // of that text, and all of those are defined in one place. No such function on
-  // the test's side: a test reaches something else by this path. Such functions
-  // from different files, on one side or one on each: the same text can close
-  // over other values, so what testpilot2 listed and ran is not what is measured.
+  // of that text, and it is one function object. No such function on the test's
+  // side: a test reaches something else by this path. Several such functions, on
+  // one side or one on each: the same text can close over other values, in
+  // another file or made twice by one factory, so what testpilot2 listed and ran
+  // is not known to be what is measured.
   const listedAs = (root) => reached(root, keys).filter((value) => typeof value === 'function' && text(value) === listed);
-  const [tested, listedThere] = [listedAs(loaded), listedAs(explored)];
-  const origins = [...new Set([...tested, ...listedThere].map((value) => definitions.among(value, scope)))];
-  if (tested.length > 0 && listedThere.length > 0 && origins.length === 1) functions.push({ path: accessPath, file: origins[0] });
+  const [tested, listedThere] = [new Set(listedAs(loaded)), new Set(listedAs(explored))];
+  const [only] = tested;
+  if (tested.size === 1 && listedThere.size === 1 && listedThere.has(only)) functions.push({ path: accessPath, file: definitions.among(only, scope) });
 }
 write(out, JSON.stringify({ functions }));
 // A loaded package can keep the process alive (a timer, an open handle).

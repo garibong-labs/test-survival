@@ -1652,9 +1652,11 @@ def test_testpilot_targets_are_the_explored_functions_a_scope_file_defines(tmp_p
         # loads to explore the package and to run a candidate test, leads to lib/out.js.
         'map': (dict(name='tiny-map', version='1.0.0', main='index.js', exports={'.': './src/in.js'}), {
             'src/in.js': 'const by = 2;\nexports.f = function f(x) { return x * 2; };\nexports.g = function g(x) { return x + 1; };\n'
-                         'exports.h = function h(x) { return x * by; };\nexports.shared = function shared(x) { return x - 1; };\n',
+                         'exports.h = function h(x) { return x * by; };\nexports.shared = function shared(x) { return x - 1; };\n'
+                         'exports.make = function make(by) { return function made(x) { return x * by; }; };\nexports.made = exports.make(2);\n',
             'lib/out.js': 'const by = 3;\nexports.f = function f(x) { return x * 3; };\nexports.g = function g(x) { return x + 1; };\n'
-                          "exports.h = function h(x) { return x * by; };\nexports.shared = require('../src/in').shared;\n",
+                          "exports.h = function h(x) { return x * by; };\nexports.shared = require('../src/in').shared;\n"
+                          "exports.made = require('../src/in').make(3);\n",
             'index.js': "module.exports = require('./lib/out');\n"},
             ['src/in.js'])}
     for module, (package, files, scope) in packages.items():
@@ -1707,8 +1709,9 @@ require('fs').writeFileSync(process.argv[3], JSON.stringify(api));
     assert defined('api', {'tiny-api.scaled': 'pkg.default.scaled'}) == {}
     # What testpilot2 listed for `tiny-map.f` is not what a test reaches by that path: no target.
     # `g` and `h` have the same text in both files, but testpilot2 ran the one outside the scope
-    # (`h` gives 9 there and 6 in a test): no target either. `shared` is one function on both sides.
-    assert defined('map', {'tiny-map.f': 'pkg.f', 'tiny-map.g': 'pkg.g', 'tiny-map.h': 'pkg.h',
+    # (`h` gives 9 there and 6 in a test): no target either. `made` is defined once, in the scope
+    # file, and made twice (9 and 6 again): no target. `shared` is one function on both sides.
+    assert defined('map', {'tiny-map.f': 'pkg.f', 'tiny-map.g': 'pkg.g', 'tiny-map.h': 'pkg.h', 'tiny-map.made': 'pkg.made',
                            'tiny-map.shared': 'pkg.shared'}) == {'tiny-map.shared': 'src/in.js'}
     # A package that does not load from a test's folder has no answer.
     (tmp_path/'checkout/map/package.json').write_text(json.dumps(dict(packages['map'][0], exports={'.': './src/gone.js'})))
@@ -1728,7 +1731,7 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
     monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
     monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
     config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
-        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'}]))
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp', 'params': {'completions': 3}}]))
     explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny')
                 for path in ('tiny.format', 'tiny.Box', 'tiny.Box.prototype.open')]
     answers = [{'tiny.Box.prototype.open': 'src/m.js', 'tiny.Box': 'src/m.js'}]
@@ -1741,7 +1744,7 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
         else:
             given.append(read_json(Path(extra[extra.index('--api')+1])))
             write_json(output/'report.json', {})
-            write_json(output/'prompts.json', dict(prompts=[{}]))
+            write_json(output/'prompts.json', dict(prompts=[{}, {}]))
             (output/'tests').mkdir()
             (output/'tests/test_0.js').write_text("it('opens', function () {});\n")
         return dict(exit_code=0, log='log')
@@ -1759,7 +1762,8 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
                                                       dict(path='tiny.Box.prototype.open', file='src/m.js')]
     record = read_json(directory/'generation.json')
     assert (record['api'], record['explored'], record['targets']) == (2, 3, testpilot.TARGETS)
-    assert [file.name for file in result.files] == ['test_0.js'] and len(result.calls) == 1
+    # Two prompts with three completions each are six requests.
+    assert [file.name for file in result.files] == ['test_0.js'] and len(result.calls) == 6
     # The saved generation is reused, but not one whose targets were chosen by another rule.
     assert generator().generate(1).files == result.files and len(given) == 1
     write_json(directory/'generation.json', {key: value for key, value in record.items() if key != 'targets'})
@@ -2065,6 +2069,15 @@ def test_testpilot_tool_is_built_unchanged_from_the_runtime_branch(tmp_path, mon
     # The same clean checkout reuses its own build.
     again, cached = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
     assert cached == marker
+    # More than one completion for a prompt needs the change that sends a request for each.
+    several = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(fork), 'params': {'completions': 2}}]))
+    with pytest.raises(JavaScriptError, match=r'one completion for a prompt whatever params.completions \(2\).*tool/testpilot2-runtime'):
+        TestPilotJavaScript(tmp_path/'exp', several, several['generators'][0]).tool()
+    each = tmp_path/'each'
+    commit = _tool_checkout(each, handled+'export function checkNrCompletions(value) { return value; }\n')
+    several['generators'][0]['tool_path'] = str(each)
+    assert TestPilotJavaScript(tmp_path/'exp', several, several['generators'][0]).tool()[1]['commit'] == commit
 
 
 def test_testpilot_origin_is_recorded_without_credentials():
