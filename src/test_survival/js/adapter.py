@@ -158,9 +158,11 @@ class JavaScriptAdapter:
             env.update(extra)
         return env
 
-    def execute(self, command, cwd, log, timeout, env=None, stall=None):
+    def execute(self, command, cwd, log, timeout, env=None, stall=None, stop=None):
         """Run a command. stall is (file, seconds): the command is also stopped,
-        with exit code 'stalled', when the file has not grown for that long."""
+        with exit code 'stalled', when the file has not grown for that long.
+        stop is a threading.Event: once it is set the command is stopped, with
+        exit code 'stopped'."""
         log = Path(log)
         log.parent.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
@@ -175,7 +177,7 @@ class JavaScriptAdapter:
                 code = 'missing-tool'
             else:
                 try:
-                    code = self._wait(process, started+timeout, stall)
+                    code = self._wait(process, started+timeout, stall, stop)
                 except BaseException:
                     # An interrupted wait must not leave the command running.
                     process.kill()
@@ -185,7 +187,7 @@ class JavaScriptAdapter:
                     log=str(log.relative_to(self.exp)))
 
     @staticmethod
-    def _wait(process, deadline, stall):
+    def _wait(process, deadline, stall, stop=None):
         watched, quiet = stall or (None, None)
         size, moved = -1, time.monotonic()
         while True:
@@ -197,13 +199,15 @@ class JavaScriptAdapter:
                     grown = -1
                 if grown != size:
                     size, moved = grown, current
-            if current >= deadline:
+            if stop is not None and stop.is_set():
+                code = 'stopped'
+            elif current >= deadline:
                 code = 'timeout'
             elif watched is not None and current-moved >= quiet:
                 code = 'stalled'
             else:
                 try:
-                    return process.wait(1 if watched is not None else deadline-current)
+                    return process.wait(1 if watched is not None or stop is not None else deadline-current)
                 except subprocess.TimeoutExpired:
                     continue
             process.kill()

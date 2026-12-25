@@ -1802,6 +1802,113 @@ def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monk
     assert len(given) == 5
 
 
+def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkeypatch):
+    import threading
+    from test_survival.io import read_json, write_json
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    from test_survival.js.generators import testpilot
+    exp, root = tmp_path/'exp', tmp_path/'checkout'
+    (root/'src').mkdir(parents=True)
+    (root/'package.json').write_text(json.dumps(dict(name='tiny', version='1.0.0', main='src/m.js')))
+    (root/'src/m.js').write_text('module.exports = {};\n')
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    write_json(exp/'population/scope.json', dict(classes=[dict(file='src/m.js', functions=[])]))
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
+    settings = lambda workers: validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp',
+         'params': {'completions': 2, 'workers': workers, 'time_limit': 60}}]))
+    paths = ['tiny.a', 'tiny.b', 'tiny.c', 'tiny.d', 'tiny.e']
+    explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny') for path in paths]
+    given, lock, exits, printed = {}, threading.Lock(), {}, {}
+
+    def run_tool(self, tool, package, output, key, extra, log_name, timeout, **how):
+        output.mkdir(parents=True, exist_ok=True)
+        (exp/f'{log_name}.log').write_text('$ node run.js\n'+printed.get(log_name, ''))
+        if '--api' not in extra:
+            write_json(output/'api.json', explored)
+            return dict(exit_code=0, log=f'{log_name}.log')
+        functions = [entry['accessPath'] for entry in read_json(Path(extra[extra.index('--api')+1]))]
+        with lock:
+            given[log_name] = dict(functions=functions, package=package, output=output, how=how, limit=extra[extra.index('--timeLimit')+1])
+        code = exits.get(log_name, 0)
+        if code == 'wait':
+            # Goes on until another process fails, as the real command would be stopped.
+            assert how['stop'].wait(10)
+            return dict(exit_code='stopped', log=f'{log_name}.log')
+        if code == 0:
+            write_json(output/'report.json', {})
+            write_json(output/'prompts.json', dict(prompts=[dict(completions=['test']) for function in functions]))
+            (output/'tests').mkdir()
+            for number, function in enumerate(functions):
+                (output/f'tests/test_{number}.js').write_text(f"it('{function}', function () {{}});\n")
+        return dict(exit_code=code, log=f'{log_name}.log')
+
+    monkeypatch.setattr(testpilot, '_read', lambda model: 'key')
+    monkeypatch.setattr(testpilot.TestPilotJavaScript, 'tool', lambda self: (tmp_path/'tool', dict(commit='c0ffee', origin='')))
+    monkeypatch.setattr(testpilot.TestPilotJavaScript, 'run_tool', run_tool)
+    monkeypatch.setattr(testpilot, 'explored_access', lambda exp, config, context, api: {path: 'src/m.js' for path in paths})
+    generator = lambda workers: testpilot.TestPilotJavaScript(exp, settings(workers), settings(workers)['generators'][0])
+    directory = exp/'generated/t/round1'
+    # Two processes take the functions in turn, in the order explored, each on its own copy of the package,
+    # in its own output folder and with the whole time limit.
+    result = generator(2).generate(1)
+    assert given['generate-part-01']['functions'] == ['tiny.a', 'tiny.c', 'tiny.e']
+    assert given['generate-part-02']['functions'] == ['tiny.b', 'tiny.d']
+    assert given['generate-part-01']['package'] != given['generate-part-02']['package']
+    assert [given[name]['output'] for name in sorted(given)] == [directory/'testpilot-output'/part for part in ('part-01', 'part-02')]
+    assert {run['limit'] for run in given.values()} == {'60'} and given['generate-part-01']['how']['stop'] is given['generate-part-02']['how']['stop']
+    # Every process numbers its tests from zero: a source file carries its process, and none is lost.
+    assert [file.name for file in result.files] == ['part-01-test_0.js', 'part-01-test_1.js', 'part-01-test_2.js',
+                                                    'part-02-test_0.js', 'part-02-test_1.js']
+    assert "it('tiny.d'" in (directory/'sources/part-02-test_1.js').read_text()
+    record = read_json(directory/'generation.json')
+    # Five prompts with two completions each are ten requests, whatever process sent them.
+    assert len(result.calls) == 10 and record['api'] == 5 and record['processes'] == 2 and 'out_of_time' not in record
+    assert record['reports'] == ['testpilot-output/part-01/report.json', 'testpilot-output/part-02/report.json']
+    # A process that fails stops the others, and no round is saved from those that were left.
+    (directory/'generation.json').unlink()
+    given.clear()
+    exits.update({'generate-part-01': 'wait', 'generate-part-02': 1})
+    with pytest.raises(JavaScriptError, match=r'generation failed; see generate-part-02\.log'):
+        generator(2).generate(1)
+    assert given['generate-part-01']['how']['stop'].is_set() and not (directory/'generation.json').exists()
+    # The functions the time limit left out, and the requests that got no answer, are those of every process.
+    exits.clear()
+    printed.update({'generate-part-01': 'Time limit reached, 2 worklist items ignored.\nFailed to get completions: timeout\n',
+                    'generate-part-02': 'Time limit reached, 1 worklist items ignored.\n'})
+    late = generator(2).generate(1)
+    assert read_json(directory/'generation.json')['out_of_time'] == 3
+    assert [call['status'] for call in late.calls] == ['ok']*9+['failed']
+    assert '3 of 5 functions not asked for' in (exp/'state/log.txt').read_text()
+    # No more processes than functions; one process works as without the parameter.
+    (directory/'generation.json').unlink()
+    given.clear(), printed.clear()
+    many = generator(8).generate(1)
+    assert sorted(given) == [f'generate-part-0{number}' for number in range(1, 6)] and len(many.files) == 5
+    (directory/'generation.json').unlink()
+    given.clear()
+    one = generator(1).generate(1)
+    assert list(given) == ['generate'] and given['generate']['how'] == {} and given['generate']['output'] == directory/'testpilot-output'
+    assert [file.name for file in one.files] == [f'test_{number}.js' for number in range(5)]
+    assert read_json(directory/'generation.json')['report'] == 'testpilot-output/report.json'
+    assert not (directory/'api-parts').exists() and not (directory/'testpilot-output/part-01').exists()
+
+
+def test_a_command_is_stopped_when_asked(tmp_path):
+    import sys
+    import threading
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter, stop = JavaScriptAdapter(tmp_path/'exp', config), threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    started = time.monotonic()
+    result = adapter.execute([sys.executable, '-c', 'import time; time.sleep(60)'], tmp_path, tmp_path/'exp/log', 60, stop=stop)
+    assert result['exit_code'] == 'stopped' and time.monotonic()-started < 10
+    # A command that ends by itself is not touched by an event that is never set.
+    assert adapter.execute([sys.executable, '-c', 'pass'], tmp_path, tmp_path/'exp/log', 60, stop=threading.Event())['exit_code'] == 0
+
+
 def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monkeypatch):
     from test_survival.config import stage_hash
     from test_survival.generators.base import RoundResult
