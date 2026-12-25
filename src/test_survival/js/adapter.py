@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import time
 
@@ -162,7 +163,10 @@ class JavaScriptAdapter:
         """Run a command. stall is (file, seconds): the command is also stopped,
         with exit code 'stalled', when the file has not grown for that long.
         stop is a threading.Event: once it is set the command is stopped, with
-        exit code 'stopped'."""
+        exit code 'stopped'. Such a command runs in a process group of its own,
+        and however it is stopped (the event, the timeout, an interrupt) every
+        process of the group is stopped with it: what it started must not go on
+        working in folders the caller then cleans or uses again."""
         log = Path(log)
         log.parent.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
@@ -171,7 +175,8 @@ class JavaScriptAdapter:
             stream.flush()
             try:
                 process = subprocess.Popen(command, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT,
-                                           env=env or self.environment(), stdin=subprocess.DEVNULL)
+                                           env=env or self.environment(), stdin=subprocess.DEVNULL,
+                                           **(dict(process_group=0) if stop is not None else {}))
             except FileNotFoundError as exc:
                 stream.write(f'\n{exc}\n')
                 code = 'missing-tool'
@@ -180,8 +185,7 @@ class JavaScriptAdapter:
                     code = self._wait(process, started+timeout, stall, stop)
                 except BaseException:
                     # An interrupted wait must not leave the command running.
-                    process.kill()
-                    process.wait()
+                    self._end(process, stop is not None)
                     raise
         return dict(command=command, exit_code=code, seconds=round(time.monotonic()-started, 3),
                     log=str(log.relative_to(self.exp)))
@@ -210,9 +214,19 @@ class JavaScriptAdapter:
                     return process.wait(1 if watched is not None or stop is not None else deadline-current)
                 except subprocess.TimeoutExpired:
                     continue
-            process.kill()
-            process.wait()
+            JavaScriptAdapter._end(process, stop is not None)
             return code
+
+    @staticmethod
+    def _end(process, group):
+        """Kill the command; with group, every process of the group it leads."""
+        if group:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        process.kill()
+        process.wait()
 
     @contextmanager
     def install_lock(self):

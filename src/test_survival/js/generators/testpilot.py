@@ -130,6 +130,27 @@ class TestPilotJavaScript:
         scrub(output, key)
         return result
 
+    def processes(self, functions):
+        """How many testpilot2 processes generate for that many functions: no more than functions."""
+        return max(1, min(self.params.get('workers', 1), functions))
+
+    def check_run(self, records, path):
+        """Stop instead of taking a saved round for the one this configuration would make.
+
+        The number of processes and the time limit decide which functions a run reaches before the
+        limit, so a round that ran out of time is not the round of a run with more of either: it is
+        generated again, not marked as done. A round saved before these were recorded was made by
+        one process."""
+        made, now_ = records.get('processes', 1), self.processes(records.get('api', 0))
+        again = f'rerun generate with --group {self.group["name"]} --force to generate that group again'
+        if made != now_:
+            raise RuntimeError(f'Saved generation in {path} was made by {made} testpilot2 process(es), and params.workers '
+                               f'now gives {now_}; {again}')
+        limit = self.params.get('time_limit', 18000)
+        if records.get('out_of_time') and records.get('time_limit', 18000) != limit:
+            raise RuntimeError(f'Saved generation in {path} ran out of time at params.time_limit {records.get("time_limit", 18000)}, '
+                               f'which is now {limit}; {again}')
+
     def run_generation(self, tool, key, directory, output, selected):
         """Generate for the selected functions; returns (output folder, result of the run) for each process.
 
@@ -139,7 +160,7 @@ class TestPilotJavaScript:
         time limit. What is asked for a function does not depend on the process that takes it. A process
         that fails stops the others, since no round is saved without all of them."""
         limit = self.params.get('time_limit', 18000)
-        count = max(1, min(self.params.get('workers', 1), len(selected)))
+        count = self.processes(len(selected))
         if count == 1:
             package = self.package_copy()
             return [(output, self.run_tool(tool, package, output, key, ['--api', str(directory/'api.json'), '--timeLimit', str(limit)],
@@ -179,6 +200,7 @@ class TestPilotJavaScript:
             records = read_json(directory/'generation.json')
             check_saved(records, fingerprint(focal(self.exp, self.config)), directory/'generation.json')
             check_targets(self.exp, self.group)
+            self.check_run(records, directory/'generation.json')
             return RoundResult(files=[self.exp/f for f in records['files']], calls=records['calls'])
         directory.mkdir(parents=True, exist_ok=True)
         key = _read(self.config['model'])
@@ -234,11 +256,19 @@ class TestPilotJavaScript:
             # Nothing is saved as a round: the next run asks again.
             raise JavaScriptError(f'testpilot2 got no answer to any of its {requests} requests ({failed} reported as failed); '
                                   f'see {logs}')
-        files = []
+        # testpilot2 writes one file for one test source, whatever prompts gave it. A process knows only
+        # its own tests, so a source that several of them wrote is taken once here, from the first: the
+        # round's files are those one process would have written. The output folders keep every copy.
+        files, written, repeated = [], set(), 0
         for folder, result in runs:
             # Every process numbers its tests from zero, so a test of one of several carries its folder's name.
             prefix = '' if folder == output else folder.name+'-'
             for test in sorted((folder/'tests').glob('*.js')):
+                source = test.read_bytes()
+                if source in written:
+                    repeated += 1
+                    continue
+                written.add(source)
                 target = directory/'sources'/(prefix+test.name)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(test, target)
@@ -253,7 +283,8 @@ class TestPilotJavaScript:
         reports = [str((folder/'report.json').relative_to(directory)) for folder, result in runs]
         record = dict(tool_commit=build['commit'], tool_origin=repository(build.get('origin', '')), api=len(selected), explored=len(api), targets=TARGETS,
                       files=files, calls=calls, finished=now(),
-                      **(dict(report=reports[0]) if len(reports) == 1 else dict(processes=len(reports), reports=reports)),
+                      processes=len(reports), time_limit=self.params.get('time_limit', 18000),
+                      **(dict(report=reports[0]) if len(reports) == 1 else dict(reports=reports, repeated_sources=repeated)),
                       **(dict(out_of_time=left) if left else {}),
                       context=fingerprint(context))
         write_json(directory/'generation.json', record)

@@ -1815,9 +1815,9 @@ def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkey
     write_json(exp/'population/scope.json', dict(classes=[dict(file='src/m.js', functions=[])]))
     monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
     monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
-    settings = lambda workers: validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+    settings = lambda workers, limit=60: validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
         {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp',
-         'params': {'completions': 2, 'workers': workers, 'time_limit': 60}}]))
+         'params': {'completions': 2, 'time_limit': limit, **({'workers': workers} if workers else {})}}]))
     paths = ['tiny.a', 'tiny.b', 'tiny.c', 'tiny.d', 'tiny.e']
     explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny') for path in paths]
     given, lock, exits, printed = {}, threading.Lock(), {}, {}
@@ -1848,7 +1848,7 @@ def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkey
     monkeypatch.setattr(testpilot.TestPilotJavaScript, 'tool', lambda self: (tmp_path/'tool', dict(commit='c0ffee', origin='')))
     monkeypatch.setattr(testpilot.TestPilotJavaScript, 'run_tool', run_tool)
     monkeypatch.setattr(testpilot, 'explored_access', lambda exp, config, context, api: {path: 'src/m.js' for path in paths})
-    generator = lambda workers: testpilot.TestPilotJavaScript(exp, settings(workers), settings(workers)['generators'][0])
+    generator = lambda workers, limit=60: testpilot.TestPilotJavaScript(exp, settings(workers, limit), settings(workers, limit)['generators'][0])
     directory = exp/'generated/t/round1'
     # Two processes take the functions in turn, in the order explored, each on its own copy of the package,
     # in its own output folder and with the whole time limit.
@@ -1866,6 +1866,22 @@ def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkey
     # Five prompts with two completions each are ten requests, whatever process sent them.
     assert len(result.calls) == 10 and record['api'] == 5 and record['processes'] == 2 and 'out_of_time' not in record
     assert record['reports'] == ['testpilot-output/part-01/report.json', 'testpilot-output/part-02/report.json']
+    assert (record['time_limit'], record['repeated_sources']) == (60, 0)
+    # The saved round is that of two processes: it is reused by a run of two, with any time limit since it
+    # did not run out of time, and refused by a run of another number, which would reach other functions
+    # before the limit. No more processes than functions are counted.
+    given.clear()
+    assert generator(2).generate(1).files == result.files and generator(2, 120).generate(1).files == result.files
+    for workers, now in ((None, 1), (1, 1), (3, 3), (8, 5)):
+        with pytest.raises(RuntimeError, match=rf'made by 2 testpilot2 process\(es\), and params.workers now gives {now}; .*--group t --force'):
+            generator(workers).generate(1)
+    assert given == {}
+    # A round saved before the number was recorded was made by one process.
+    write_json(directory/'generation.json', {key: value for key, value in record.items() if key not in ('processes', 'time_limit')})
+    assert generator(None).generate(1).files == result.files and generator(1).generate(1).files == result.files
+    with pytest.raises(RuntimeError, match=r'made by 1 testpilot2 process\(es\), and params.workers now gives 2'):
+        generator(2).generate(1)
+    assert given == {}
     # A process that fails stops the others, and no round is saved from those that were left.
     (directory/'generation.json').unlink()
     given.clear()
@@ -1881,6 +1897,12 @@ def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkey
     assert read_json(directory/'generation.json')['out_of_time'] == 3
     assert [call['status'] for call in late.calls] == ['ok']*9+['failed']
     assert '3 of 5 functions not asked for' in (exp/'state/log.txt').read_text()
+    # A round that ran out of time is not the round of a run with another time limit.
+    given.clear()
+    assert generator(2).generate(1).files == late.files
+    with pytest.raises(RuntimeError, match=r'ran out of time at params.time_limit 60, which is now 600; .*--group t --force'):
+        generator(2, 600).generate(1)
+    assert given == {}
     # No more processes than functions; one process works as without the parameter.
     (directory/'generation.json').unlink()
     given.clear(), printed.clear()
@@ -1895,6 +1917,68 @@ def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkey
     assert not (directory/'api-parts').exists() and not (directory/'testpilot-output/part-01').exists()
 
 
+def test_testpilot_processes_freeze_the_tests_one_process_would(tmp_path, monkeypatch):
+    from test_survival.io import read_json, write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import testpilot
+    from test_survival.js.stages import generate
+    root = tmp_path/'checkout'
+    (root/'src').mkdir(parents=True)
+    (root/'package.json').write_text(json.dumps(dict(name='tiny', version='1.0.0', main='src/m.js')))
+    (root/'src/m.js').write_text('module.exports = {};\n')
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
+    paths = [f'tiny.f{number}' for number in range(6)]
+    explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny') for path in paths]
+
+    def run_tool(self, tool, package, output, key, extra, log_name, timeout, **how):
+        output.mkdir(parents=True, exist_ok=True)
+        (self.exp/f'{log_name}.log').write_text('$ node run.js\n')
+        if '--api' not in extra:
+            write_json(output/'api.json', explored)
+            return dict(exit_code=0, log=f'{log_name}.log')
+        functions = read_json(Path(extra[extra.index('--api')+1]))
+        # The model gives every prompt the same test. testpilot2 writes one file for one test source,
+        # and one more for the test only this process got.
+        write_json(output/'report.json', {})
+        write_json(output/'prompts.json', dict(prompts=[dict(completions=['same']) for function in functions]))
+        (output/'tests').mkdir()
+        (output/'tests/test_0.js').write_text("it('is the same test', function () {});\n")
+        if any(function['accessPath'] == 'tiny.f1' for function in functions):
+            (output/'tests/test_1.js').write_text("it('is another test', function () {});\n")
+        return dict(exit_code=0, log=f'{log_name}.log')
+
+    monkeypatch.setattr(testpilot, '_read', lambda model: 'key')
+    monkeypatch.setattr(testpilot.TestPilotJavaScript, 'tool', lambda self: (tmp_path/'tool', dict(commit='c0ffee', origin='')))
+    monkeypatch.setattr(testpilot.TestPilotJavaScript, 'run_tool', run_tool)
+    monkeypatch.setattr(testpilot, 'explored_access', lambda exp, config, context, api: {path: 'src/m.js' for path in paths})
+    monkeypatch.setattr(generate, 'verify_tools', lambda *a: None)
+    monkeypatch.setattr(generate, 'freeze', lambda exp, config: 'populations fixed')
+    outcome = {}
+    for workers in (1, 3):
+        exp = tmp_path/f'exp{workers}'
+        write_json(exp/'results/anchor.json', dict(sha='abc'))
+        write_json(exp/'population/scope.json', dict(classes=[dict(file='src/m.js', functions=[])]))
+        (exp/'dev').mkdir(parents=True)
+        (exp/'dev/dev-denominator.csv').write_text('id\na\nb\nc\n')
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+            {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp', 'params': {'workers': workers},
+             'rounds': {'max': 2, 'until_dev_matched': True}}]))
+        generate.run(exp, config)
+        rounds = read_json(exp/'generated/t/rounds.json')
+        outcome[workers] = (rounds['stopped'], [entry['funnel']['tests'] for entry in rounds['rounds']],
+                            [entry['model_calls'] for entry in rounds['rounds']])
+    # Three developer tests. One process writes the repeated test once and the other test: two tests in a
+    # round, so a second round follows. Three processes each write the repeated test; taken as three it
+    # would match the developer tests after one round.
+    assert outcome[1] == ('dev-matched', [2, 2], [6, 6]) and outcome[3] == outcome[1]
+    record = read_json(tmp_path/'exp3/generated/t/round1/generation.json')
+    assert [Path(file).name for file in record['files']] == ['part-01-test_0.js', 'part-02-test_1.js']
+    # Every request is still counted, and every process's own output is kept as it was written.
+    assert (len(record['calls']), record['repeated_sources']) == (6, 2)
+    assert all((tmp_path/f'exp3/generated/t/round1/testpilot-output/part-0{part}/tests/test_0.js').is_file() for part in (1, 2, 3))
+
+
 def test_a_command_is_stopped_when_asked(tmp_path):
     import sys
     import threading
@@ -1907,6 +1991,22 @@ def test_a_command_is_stopped_when_asked(tmp_path):
     assert result['exit_code'] == 'stopped' and time.monotonic()-started < 10
     # A command that ends by itself is not touched by an event that is never set.
     assert adapter.execute([sys.executable, '-c', 'pass'], tmp_path, tmp_path/'exp/log', 60, stop=threading.Event())['exit_code'] == 0
+    # What the command started is stopped with it: the tool's test runner must not go on in a folder
+    # the caller cleans or uses again.
+    began, late = tmp_path/'began', tmp_path/'late'
+    child = f'import pathlib, time; pathlib.Path({str(began)!r}).write_text("x"); time.sleep(1.5); pathlib.Path({str(late)!r}).write_text("x")'
+    parent = f'import subprocess, sys, time; subprocess.Popen([sys.executable, "-c", {child!r}]); time.sleep(60)'
+
+    def stop_once_begun(stop):
+        while not began.exists():
+            time.sleep(0.05)
+        stop.set()
+
+    stop = threading.Event()
+    threading.Thread(target=stop_once_begun, args=(stop,), daemon=True).start()
+    assert adapter.execute([sys.executable, '-c', parent], tmp_path, tmp_path/'exp/log', 60, stop=stop)['exit_code'] == 'stopped'
+    time.sleep(2.5)
+    assert began.exists() and not late.exists()
 
 
 def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monkeypatch):
