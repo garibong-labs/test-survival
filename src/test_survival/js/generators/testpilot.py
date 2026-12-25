@@ -170,12 +170,27 @@ class TestPilotJavaScript:
         return RoundResult(files=[self.exp/f for f in files], calls=calls)
 
 
-def check_targets(exp, generator):
-    """Stop instead of keeping a round of this group whose targets were chosen by another rule."""
-    for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json')):
-        if (read_json(record) or {}).get('targets') != TARGETS:
-            raise RuntimeError(f'Saved generation in {record} chose its targets by another rule; rerun generate with '
-                               f'--group {generator["name"]} --force to generate that group again')
+def other_rule(exp, generator):
+    """The saved rounds of this group whose targets were chosen by another rule."""
+    return [record for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json'))
+            if (read_json(record) or {}).get('targets') != TARGETS]
+
+
+def check_targets(exp, generator, groups=()):
+    """Stop instead of keeping a round of this group whose targets were chosen by another rule.
+
+    `groups` names every group of the experiment that has such a round, when the caller
+    knows them. One run generates one group again or all of them, so with several such
+    groups the rerun to name is the one for all: naming one group would stop at the next."""
+    records = other_rule(exp, generator)
+    if not records:
+        return
+    if len(groups) > 1:
+        raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule, and so did other groups '
+                           f'({", ".join(groups)}); --group takes one group, so rerun generate with --force and without '
+                           '--group, which generates every group of the experiment again')
+    raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule; rerun generate with '
+                       f'--group {generator["name"]} --force to generate that group again')
 
 
 def scrub(path, key):

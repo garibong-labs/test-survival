@@ -1,14 +1,15 @@
 'use strict';
 // Which scope file defines each function testpilot2 explored.
-// Usage, from the folder tests run in:
+// Usage, from the package's folder, where tests run:
 //   node explored-access.js <answer file> <test folder> <runtime folder> <package> <api file> <scope file>...
 // <test folder> is a folder whose node_modules holds the package, as a test's
 // folder does. <api file> is the api.json testpilot2 writes: for each function
 // the access path that names it (the package name, then `.name`, `[0]` or
 // `['a-b']` for each property) and its source text. The answer file gets, for
-// every path that leads a test to the function testpilot2 listed, the scope
-// file that defines the function (defining-file.js) by its position in the
-// arguments, or -1. No answer file is written when the package does not load.
+// every path that leads testpilot2 and a test to the same definition of the
+// listed function, the scope file that defines it (defining-file.js) by its
+// position in the arguments, or -1. No answer file is written when the package
+// does not load from the test folder.
 const fs = require('fs');
 const path = require('path');
 const write = fs.writeFileSync;
@@ -18,8 +19,14 @@ const load = require('module').createRequire(path.join(folder, 'test.js'));
 const scope = files.map(real);
 const definitions = new Definitions(runtime);
 const api = JSON.parse(fs.readFileSync(list, 'utf8'));
+// A test loads the package by its name. testpilot2 loads it by its folder, to
+// explore it and again to run a candidate test (its validator rewrites the
+// test's require to the folder), so an `exports` map can lead the two to
+// different files.
 let loaded;
 try { loaded = load(name); } catch (error) { process.exit(0); }
+let explored = null;
+try { explored = require(process.cwd()); } catch (error) { /* no path is kept */ }
 
 const STEP = /\.([A-Za-z_$][\w$]*)|\[(\d+)\]|\['((?:[^'\\]|\\.)*)'\]/y;
 // The properties a path names after the package: [{text, key}], or null when it is not a path testpilot2 writes.
@@ -49,10 +56,10 @@ const widened = (values, prefix) => {
   }
   return all;
 };
-// The values a path can stand for.
-const reached = (keys) => {
+// The values a path can stand for, from the loaded package `root`.
+const reached = (root, keys) => {
   let prefix = name;
-  let values = widened([loaded], prefix);
+  let values = root === null || root === undefined ? [] : widened([root], prefix);
   for (const step of keys) {
     values = values.map((value) => property(value, step.key)).filter((value) => value !== undefined && value !== null);
     prefix += step.text;
@@ -72,14 +79,15 @@ for (const entry of Array.isArray(api) ? api : []) {
   const keys = steps(accessPath.slice(name.length));
   if (keys === null) continue;
   // The function testpilot2 listed is known here by its source text alone, so the
-  // path counts only where that says enough. No function of that text: a test
-  // reaches something else by this path (testpilot2 loads the package by its
-  // folder, a test by its name, and an `exports` map can lead the two to
-  // different files). Functions of that text from different files: which of them
-  // testpilot2 listed is not known. Both are left out.
-  const matches = reached(keys).filter((value) => typeof value === 'function' && text(value) === listed);
-  const origins = [...new Set(matches.map((value) => definitions.among(value, scope)))];
-  if (origins.length === 1) functions.push({ path: accessPath, file: origins[0] });
+  // path counts only where that says enough: on both sides it leads to a function
+  // of that text, and all of those are defined in one place. No such function on
+  // the test's side: a test reaches something else by this path. Such functions
+  // from different files, on one side or one on each: the same text can close
+  // over other values, so what testpilot2 listed and ran is not what is measured.
+  const listedAs = (root) => reached(root, keys).filter((value) => typeof value === 'function' && text(value) === listed);
+  const [tested, listedThere] = [listedAs(loaded), listedAs(explored)];
+  const origins = [...new Set([...tested, ...listedThere].map((value) => definitions.among(value, scope)))];
+  if (tested.length > 0 && listedThere.length > 0 && origins.length === 1) functions.push({ path: accessPath, file: origins[0] });
 }
 write(out, JSON.stringify({ functions }));
 // A loaded package can keep the process alive (a timer, an open handle).

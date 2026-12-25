@@ -1648,10 +1648,13 @@ def test_testpilot_targets_are_the_explored_functions_a_scope_file_defines(tmp_p
                         '  list: [inner.twice],\n  outside: outside.outside,\n  twice: outside.twice,\n  scaled: inner.scaled,\n  Emitter,\n'
                         "  default: Object.assign(require('./src/chosen'), { twice: inner.twice, scaled: outside.scaled }),\n};\n"},
             ['src/calc.js', 'src/rules/no-x.js', 'src/chosen.js', 'src/inner.js']),
-        # A test loads the package by its name and gets src/in.js; its folder leads to lib/out.js.
+        # A test loads the package by its name and gets src/in.js; its folder, which testpilot2
+        # loads to explore the package and to run a candidate test, leads to lib/out.js.
         'map': (dict(name='tiny-map', version='1.0.0', main='index.js', exports={'.': './src/in.js'}), {
-            'src/in.js': 'exports.f = function f(x) { return x * 2; };\nexports.g = function g(x) { return x + 1; };\n',
-            'lib/out.js': 'exports.f = function f(x) { return x * 3; };\nexports.g = function g(x) { return x + 1; };\n',
+            'src/in.js': 'const by = 2;\nexports.f = function f(x) { return x * 2; };\nexports.g = function g(x) { return x + 1; };\n'
+                         'exports.h = function h(x) { return x * by; };\nexports.shared = function shared(x) { return x - 1; };\n',
+            'lib/out.js': 'const by = 3;\nexports.f = function f(x) { return x * 3; };\nexports.g = function g(x) { return x + 1; };\n'
+                          "exports.h = function h(x) { return x * by; };\nexports.shared = require('../src/in').shared;\n",
             'index.js': "module.exports = require('./lib/out');\n"},
             ['src/in.js'])}
     for module, (package, files, scope) in packages.items():
@@ -1703,11 +1706,13 @@ require('fs').writeFileSync(process.argv[3], JSON.stringify(api));
     assert defined('api', {'tiny-api.scaled': 'pkg.scaled'}) == {}
     assert defined('api', {'tiny-api.scaled': 'pkg.default.scaled'}) == {}
     # What testpilot2 listed for `tiny-map.f` is not what a test reaches by that path: no target.
-    # `g` has the same text in both files, and a test reaches the one of the scope file.
-    assert defined('map', {'tiny-map.f': 'pkg.f', 'tiny-map.g': 'pkg.g'}) == {'tiny-map.g': 'src/in.js'}
-    # A package that does not load has no answer.
-    (tmp_path/'checkout/map/src/in.js').write_text("throw new Error('no');\n")
-    assert defined('map', {'tiny-map.g': 'pkg.g'}) is None
+    # `g` and `h` have the same text in both files, but testpilot2 ran the one outside the scope
+    # (`h` gives 9 there and 6 in a test): no target either. `shared` is one function on both sides.
+    assert defined('map', {'tiny-map.f': 'pkg.f', 'tiny-map.g': 'pkg.g', 'tiny-map.h': 'pkg.h',
+                           'tiny-map.shared': 'pkg.shared'}) == {'tiny-map.shared': 'src/in.js'}
+    # A package that does not load from a test's folder has no answer.
+    (tmp_path/'checkout/map/package.json').write_text(json.dumps(dict(packages['map'][0], exports={'.': './src/gone.js'})))
+    assert defined('map', {'tiny-map.shared': 'pkg.shared'}) is None
 
 
 def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monkeypatch):
@@ -1824,6 +1829,16 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
     write_json(exp/'state/generate.json', dict(status='completed', config_hash=stage_hash(config, 'generate')))
     assert generate.run(exp, config).startswith('alpha: already generated; beta: already generated')
     assert made == ['alpha', 'beta']
+    # Both groups are of the other rule now. Generating either again would stop at the other,
+    # so the error names the rerun that works: all groups.
+    for name in ('alpha', 'beta'):
+        with pytest.raises(RuntimeError, match=r'so did other groups \(alpha, beta\).*--force and without --group') as stopped:
+            generate.run(exp, config, group=name, force=True)
+        assert '--group alpha' not in str(stopped.value) and '--group beta' not in str(stopped.value)
+    assert made == ['alpha', 'beta']
+    assert 'populations fixed' in generate.run(exp, config, force=True)
+    assert made == ['alpha', 'beta', 'alpha', 'beta']
+    assert all(read_json(exp/'generated'/name/'round1/generation.json')['targets'] == testpilot.TARGETS for name in ('alpha', 'beta'))
 
 
 def test_ktester_prompts_say_how_the_test_reaches_the_function():
