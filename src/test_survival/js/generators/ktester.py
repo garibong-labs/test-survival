@@ -430,8 +430,15 @@ class KTesterJavaScript:
                 except RuntimeError as error:
                     raise RuntimeError(f'Model calls saved in {started.parent} were made for another prompt; '
                                        'rerun generate with --force to generate again') from error
-        with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
-            records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
+        # Repairs of several targets run at once in the checkout of t, so it is not put back
+        # after each of them (that would take a file from under a test of another target):
+        # it is before the first and after the last, for what is measured there later.
+        self.adapter.restore_tree(0)
+        try:
+            with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
+                records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
+        finally:
+            self.adapter.restore_tree(0)
         write_json(directory/'generation.json', records)
         return RoundResult(files=[self.exp/r['file'] for r in records if r['file']], calls=[c for r in records for c in r['calls']])
 
@@ -503,7 +510,8 @@ class KTesterJavaScript:
         atomic_text(scratch, code)
         base, placed = self.adapter.place_generated(0, group, {location: scratch})
         production = self.adapter.production_files(self.adapter.root(0))
-        run = self.adapter.run_tests(0, f'ktester-repair/{group}-{attempt}', 'mocha', base, [placed[location]], production, coverage=False)
+        run = self.adapter.run_tests(0, f'ktester-repair/{group}-{attempt}', 'mocha', base, [placed[location]], production,
+                                     coverage=False, restore=False)
         if run['load_errors']:
             return LOAD, next(iter(run['load_errors'].values())), -1.0, []
         if run['timeouts'] or run['crashes']:

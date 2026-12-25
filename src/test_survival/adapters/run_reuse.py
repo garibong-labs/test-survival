@@ -169,6 +169,11 @@ _FROZEN_TREE_EQUIVALENT = {
     # maven_dependencies.py — parallel scheduling and synchronization only.
     '0b3b12b06ef332ae9ccaca7916cc167c2fcbe09e7de080b293098de048f2b6c2':
         'e1d40e13d54a3fbedd070cb862a0c03845c52daa9d3bcb719b7ca4d423e2518a',
+    # io.py writing text that holds half of a surrogate pair with that half
+    # escaped, where it raised before. No record was written from such text, and
+    # every other text is written byte for byte as before.
+    '624d2b27602c8b27d827b455f4b3c471f39d2356a577ced87b27c718bed9574e':
+        'b5ed89a3a26e4e7c154acad5aff350ca476ec3a794b34e7834df24635d099bc5',
     # java_maven.py
     '0b202e9452a6b884258a4750f22e8b399de1baa6b3b9cf8725e66d009da6637e':
         '28f4a4ad6145ec377513bf2cb128263d71e918bd40065daba3433842d22d792d',

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 
@@ -107,6 +108,24 @@ def compress_file(path):
     return target
 
 
+LONE_SURROGATE = re.compile('[\ud800-\udfff]')
+
+
+def well_formed(text):
+    """`text` with every lone surrogate written as its escape (`\\ud800`), so that it is text UTF-8 can hold.
+
+    JSON may hold half of a surrogate pair as an escape and a JSON parser hands it on as a
+    character: a model writes `"\\ud800"` as the input of a case, a test prints one in a
+    failure message. Written as the escape again, JSON text keeps its value and a prompt or a
+    JavaScript string says the same character.
+    """
+    try:
+        text.encode('utf-8')
+        return text
+    except UnicodeEncodeError:
+        return LONE_SURROGATE.sub(lambda found: '\\u%04x' % ord(found.group()), text)
+
+
 def atomic_text(path, text, *, compress=False, permissions=None):
     path = Path(path)
     compress = compress or path.suffix == '.gz'
@@ -115,7 +134,7 @@ def atomic_text(path, text, *, compress=False, permissions=None):
     fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=target.name+'.', suffix='.tmp')
     try:
         if permissions is not None:os.fchmod(fd, permissions)
-        data = text.encode('utf-8')
+        data = well_formed(text).encode('utf-8')
         with os.fdopen(fd, 'wb') as stream:
             stream.write(gzip.compress(data, compresslevel=6, mtime=0) if compress else data)
             stream.flush()

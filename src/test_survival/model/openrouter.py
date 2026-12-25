@@ -9,7 +9,7 @@ import urllib.request
 from . import calls
 from ..lifecycle import owner_experiment
 from .credentials import _read
-from ..io import now,read_json,write_json,atomic_text
+from ..io import now,read_json,write_json,atomic_text,well_formed
 
 ENDPOINT='https://openrouter.ai/api/v1/chat/completions'
 
@@ -27,7 +27,7 @@ class OpenRouter:
         self.resend_interrupted = bool(self.run_id and run.get('resend_interrupted'))
 
     def request(self,prompt,params):
-        return dict(model=self.model['name'],temperature=params['temperature'],max_tokens=params['max_tokens'],messages=[dict(role='user',content=prompt)])
+        return dict(model=self.model['name'],temperature=params['temperature'],max_tokens=params['max_tokens'],messages=[dict(role='user',content=well_formed(prompt))])
 
     def verify(self,prompt,params,directory):
         """Reject a recorded call whose request ledger does not match this request."""
@@ -37,6 +37,8 @@ class OpenRouter:
 
     def complete(self, prompt, params, directory):
         directory = Path(directory)
+        # A prompt built from parsed JSON can hold a lone surrogate; it is sent, hashed and saved as text UTF-8 can hold.
+        prompt = well_formed(prompt)
         body = self.request(prompt, params)
         with calls.admission_lock(self.exp):
             if self.exp:
@@ -95,7 +97,7 @@ class OpenRouter:
             error_type=type(exc).__name__
             write_json(directory/'raw-response.json',{'transport_error':error_type})
         choices=data.get('choices',[]) if isinstance(data,dict) else []
-        choice=choices[0] if choices else {};content=choice.get('message',{}).get('content');text=content if isinstance(content,str) else ''
+        choice=choices[0] if choices else {};content=choice.get('message',{}).get('content');text=well_formed(content) if isinstance(content,str) else ''
         if status=='ok' and not text:status='empty-content'
         atomic_text(directory/'response.md',text)
         usage=data.get('usage',{}) if isinstance(data,dict) else {};write_json(directory/'usage.json',usage)

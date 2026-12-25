@@ -18,6 +18,27 @@ from test_survival.config import ConfigError, validate
 from test_survival.js.common import classify, rewrite_imports, skip_reason, stem
 
 
+@pytest.fixture(autouse=True)
+def checkouts_made_by_hand(monkeypatch):
+    """A test that writes a checkout folder itself has no extraction and no build behind it.
+
+    Such a folder (no record that a commit was extracted into it, which every
+    checkout of a run has), also one a test leaves out because nothing runs in
+    it, is recorded as built when it is first used; any other checkout goes
+    the way of the adapter.
+    """
+    from test_survival.js.adapter import JavaScriptAdapter
+    recorded = JavaScriptAdapter._recorded
+
+    def by_hand(self, index):
+        extracted = (self.work/'checkout-records'/f'{index}.json').exists()
+        if self._tree(index) is None and not extracted:
+            return self.snapshot_tree(index)
+        return recorded(self, index)
+
+    monkeypatch.setattr(JavaScriptAdapter, '_recorded', by_hand)
+
+
 def javascript(**extra):
     data = {'name': 'js', 'project': {'repo': '/p', 'language': 'javascript', 'build': 'auto'}, 'anchor': 'v1',
             'survival': {'execution': 'batch'}}
@@ -153,14 +174,18 @@ DEV_TEST = 'const assert = require("assert");\nconst stats = require("../index.j
 GENERATED = "const assert = require('assert');\nconst tiny_stats = require('tiny-stats');\ndescribe('sum', function () {\n  it('doesn\\'t drop items', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });\n});\n"
 
 
-def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=None, groups=('ouedraogo',), **settings):
+def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=None, groups=('ouedraogo',), test_dir='test',
+                    first=None, last=None, **settings):
     """A three-commit package (t, a docs commit, a change of mean) with one stubbed generated file.
 
     dev_tests replaces the developer test files of t: {file name: content};
-    rounds are the round settings of every generator group, groups their names."""
+    rounds are the round settings of every generator group, groups their names;
+    test_dir is the folder of the developer tests; first(repo) adds to the
+    commit of t; last(repo) makes the last commit's change in place of the
+    change of mean."""
     repo = tmp_path/'repo'
     (repo/'src').mkdir(parents=True)
-    (repo/'test').mkdir()
+    (repo/test_dir).mkdir(parents=True)
 
     def commit(message):
         subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
@@ -171,12 +196,17 @@ def tiny_experiment(tmp_path, monkeypatch, generated, dev_tests=None, rounds=Non
     (repo/'src/stats.js').write_text(SOURCE_V1)
     (repo/'index.js').write_text('module.exports = require("./src/stats.js");\n')
     for name, text in (dev_tests or {'mean.test.js': DEV_TEST}).items():
-        (repo/'test'/name).write_text(text)
+        (repo/test_dir/name).write_text(text)
+    if first:
+        first(repo)
     commit('t')
     subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
     (repo/'README.md').write_text('docs\n')
     commit('docs only')
-    (repo/'src/stats.js').write_text(SOURCE_V2)
+    if last:
+        last(repo)
+    else:
+        (repo/'src/stats.js').write_text(SOURCE_V2)
     commit('empty input returns 0')
 
     exp = tmp_path/'exp'
@@ -704,12 +734,13 @@ def test_premature_exit_runs_files_alone(tmp_path):
     base.mkdir(parents=True)
     (base/'a.test.js').write_text("describe('a', () => { it('exits', () => { process.exit(7); }); });\n")
     (base/'b.test.js').write_text("describe('b', () => { it('passes', () => {}); });\n")
+    # Every file is in the checkout before the first run: a run leaves the checkout as it found it.
+    (base/'c.test.js').write_text("describe('s', () => { afterEach(() => process.exit(7)); it('x', () => {}); });\n")
+    (base/'d.test.js').write_text("describe('s', () => { after(() => process.exit(7)); it('y', () => {}); });\n")
     run = adapter.run_tests(1, 'check', 'mocha', base, [base/'a.test.js', base/'b.test.js'], [], coverage=False)
     assert list(run['crashes']) == ['a.test.js']
     assert {i: u['state'] for i, u in run['units'].items()} == {'b.test.js::b > passes': 'pass'}
     # A test whose teardown exits early has not passed.
-    (base/'c.test.js').write_text("describe('s', () => { afterEach(() => process.exit(7)); it('x', () => {}); });\n")
-    (base/'d.test.js').write_text("describe('s', () => { after(() => process.exit(7)); it('y', () => {}); });\n")
     files = [base/'c.test.js', base/'d.test.js', base/'b.test.js']
     run = adapter.run_tests(1, 'teardown', 'mocha', base, files, [], coverage=False)
     assert sorted(run['crashes']) == ['c.test.js', 'd.test.js']
@@ -3221,3 +3252,423 @@ def test_testpilot_tool_refuses_a_checkout_git_cannot_read(tmp_path, monkeypatch
     config['generators'][0]['tool_path'] = str(local)
     _, marker = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0]).tool()
     assert marker['origin'] == '' and marker['commit']
+
+
+def test_a_checkout_is_put_back_as_its_build_left_it(tmp_path):
+    from test_survival.config import CHECKOUT_RULE
+    from test_survival.io import read_json, write_json
+    from test_survival.js.adapter import GENERATED_DIR, JavaScriptAdapter, JavaScriptError
+    repo = tmp_path/'repo'
+    for folder in ('src', 'bin', 'data', 'test'):
+        (repo/folder).mkdir(parents=True)
+    (repo/'src/a.js').write_text('a\n')
+    (repo/'src/b.js').write_text('b\n')
+    (repo/'bin/run').write_text('#!/bin/sh\n')
+    (repo/'bin/run').chmod(0o755)
+    (repo/'data/x.txt').write_text('x\n')
+    (repo/'test/t.js').write_text('t\n')
+    os.symlink('src/a.js', repo/'link')
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    config = validate(javascript(project={'repo': str(repo), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    root = adapter.checkout(1, sha)
+    # What a build adds: an output the repository does not hold, and dependencies.
+    (root/'dist').mkdir()
+    (root/'dist/out.js').write_text('built\n')
+    (root/'node_modules/dep').mkdir(parents=True)
+    record = adapter.snapshot_tree(1)
+    assert record['files']['src/a.js']['git'] and not record['files']['dist/out.js']['git']
+    kept = adapter.work/'checkout-records/1-kept'
+    assert sorted(p.relative_to(kept).as_posix() for p in kept.rglob('*') if p.is_file()) == ['dist/out.js']
+    assert adapter.restore_tree(1) == []
+
+    def tree():
+        return {p.relative_to(root).as_posix(): (os.readlink(p) if p.is_symlink() else p.read_text(), p.lstat().st_mode)
+                for p in sorted(root.rglob('*')) if p.is_symlink() or p.is_file()}
+
+    before = tree()
+    (root/'src/a.js').unlink()                       # a file of the package removed
+    (root/'src/b.js').write_text('changed\n')        # replaced
+    (root/'src/new.js').write_text('new\n')          # added
+    (root/'tmp/deep').mkdir(parents=True)
+    (root/'tmp/deep/x').write_text('x\n')            # a folder added
+    shutil.rmtree(root/'data')
+    (root/'data').write_text('a file where a folder was\n')
+    (root/'dist/out.js').write_text('other\n')       # a build output replaced
+    (root/'bin/run').chmod(0o644)
+    (root/'link').unlink()
+    os.symlink('src/b.js', root/'link')
+    # Where a run may write: inside an installed package, placed generated files, the developer test folder.
+    (root/'node_modules/dep/written.js').write_text('w\n')
+    (root/GENERATED_DIR/'g').mkdir(parents=True)
+    (root/GENERATED_DIR/'g/x.test.js').write_text('g\n')
+    (root/'test/t.js').write_text('placed developer tests\n')
+    assert adapter.restore_tree(1) == ['bin/run', 'data', 'data/x.txt', 'dist/out.js', 'link', 'src/a.js', 'src/b.js',
+                                       'src/new.js', 'tmp/', 'tmp/deep/x']
+    after = tree()
+    for left in ('node_modules/dep/written.js', GENERATED_DIR+'/g/x.test.js'):
+        assert after.pop(left)[0] in ('w\n', 'g\n')
+    assert after.pop('test/t.js')[0] == 'placed developer tests\n'
+    before.pop('test/t.js')
+    assert after == before
+    assert adapter.restore_tree(1) == []
+    # The same content written again is no change, and is not looked at twice.
+    (root/'src/a.js').write_text('a\n')
+    assert adapter.restore_tree(1) == []
+    # Another process finds the record: a run that was stopped before it put the tree back is made up for.
+    (root/'src/a.js').unlink()
+    assert JavaScriptAdapter(tmp_path/'exp', config).restore_tree(1) == ['src/a.js']
+    assert (root/'src/a.js').read_text() == 'a\n'
+    # What a run installs is removed (a test that installs the package it could not load), in a folder of the
+    # checkout and in an install that checkouts share by a link; tools' own dot folders are left.
+    for made in ('added', '@scope/added', '.bin/added', '.cache/tool'):
+        (root/'node_modules'/made).mkdir(parents=True)
+    (root/'sub/node_modules/other').mkdir(parents=True)
+    assert adapter.restore_tree(1) == ['node_modules/.bin/added', 'node_modules/@scope/added', 'node_modules/added',
+                                       'sub/', 'sub/node_modules/']
+    assert sorted(p.name for p in (root/'node_modules').iterdir()) == ['.bin', '.cache', '@scope', 'dep']
+    shutil.rmtree(root/'node_modules/dep')
+    assert adapter.restore_tree(1) == ['node_modules/dep (removed, not put back)']
+    shutil.rmtree(root/'node_modules')
+    store = tmp_path/'store/node_modules'
+    (store/'dep').mkdir(parents=True)
+    os.symlink(store, root/'node_modules')
+    adapter.snapshot_tree(1)
+    (root/'node_modules/installed').mkdir()
+    (root/'node_modules/installed/index.js').write_text('i\n')
+    assert adapter.restore_tree(1) == ['node_modules/installed'] and sorted(p.name for p in store.iterdir()) == ['dep']
+    # A shared install says what it installed before any checkout is linked to it: what a test at another
+    # commit installed into it before this checkout was built is not taken for a dependency.
+    (store/'early').mkdir()
+    write_json(store.parent/'complete.json', dict(installed=['dep']))
+    assert adapter.snapshot_tree(1)['dependencies'] == {'node_modules': ['dep']}
+    assert adapter.restore_tree(1) == ['node_modules/early'] and sorted(p.name for p in store.iterdir()) == ['dep']
+    (root/'node_modules').unlink()
+    (root/'node_modules/own').mkdir(parents=True)
+    assert adapter.restore_tree(1) == ['node_modules']
+    assert os.readlink(root/'node_modules') == str(store) and adapter.restore_tree(1) == []
+    # A checkout without a record of the tree its build left (an earlier version built it, and its runs may
+    # have left anything in it) is not taken as it is: it is extracted and built again before it is used.
+    record = adapter.work/'checkout-records/1-tree.json'
+    for legacy in (None, dict(read_json(record), rule='restored-after-each-run')):
+        adapter = JavaScriptAdapter(tmp_path/'exp', config)
+        adapter.install = lambda index, root: dict(exit_code=0, cached=True)
+        adapter.forget_tree(1)
+        if legacy:
+            write_json(record, legacy)
+        (root/'src/a.js').unlink()
+        (root/'src/left.js').write_text('left by a test of the earlier version\n')
+        assert adapter.restore_tree(1) == [] and read_json(record)['rule'] == CHECKOUT_RULE
+        assert (root/'src/a.js').read_text() == 'a\n' and not (root/'src/left.js').exists()
+        assert read_json(tmp_path/'exp/results/builds/1.json')['build'] == 'ok'
+    # A test is placed after that, never before: placing looks for the record too.
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    adapter.install = lambda index, root: dict(exit_code=0, cached=True)
+    adapter.runtime = lambda: tmp_path/'runtime'
+    adapter.link_modules = lambda folder, root, sources: None
+    adapter.forget_tree(1)
+    (root/'src/left.js').write_text('left\n')
+    base, placed = adapter.place_generated(1, 'g', {'x.test.js': repo/'test/t.js'})
+    assert placed['x.test.js'].is_file() and not (root/'src/left.js').exists() and adapter.restore_tree(1) == []
+    # A build that fails leaves no record, and says so.
+    adapter.forget_tree(1)
+    adapter.install = lambda index, root: dict(exit_code=1, log='results/js-logs/1-install.log')
+    with pytest.raises(JavaScriptError, match='building it again failed'):
+        adapter.restore_tree(1)
+    adapter.release(1)
+    assert not (adapter.work/'checkout-records/1-tree.json').exists() and not kept.exists()
+
+
+def test_a_folder_above_the_placed_developer_tests_is_not_removed_with_what_a_run_added(tmp_path):
+    from test_survival.js.adapter import JavaScriptAdapter
+    repo = tmp_path/'repo'
+    (repo/'src').mkdir(parents=True)
+    (repo/'src/a.js').write_text('a\n')
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    config = validate(javascript(project={'repo': str(repo), 'language': 'javascript', 'build': 'npm'},
+                                 javascript={'test_dir': 'tests/unit/cases'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    # The commit has no tests folder any more; the developer tests of t are placed where they were at t.
+    root = adapter.checkout(1, sha)
+    adapter.snapshot_tree(1)
+    (root/'tests/unit/cases').mkdir(parents=True)
+    (root/'tests/unit/cases/a.test.js').write_text('placed\n')
+    assert adapter.restore_tree(1) == []
+    # What a run adds beside them goes; the folders above the placed tests and the tests stay.
+    (root/'tests/written.js').write_text('w\n')
+    (root/'tests/unit/tmp/deep').mkdir(parents=True)
+    (root/'tests/unit/tmp/deep/x').write_text('x\n')
+    (root/'tests/other').mkdir()
+    assert adapter.restore_tree(1) == ['tests/other/', 'tests/unit/tmp/', 'tests/unit/tmp/deep/x', 'tests/written.js']
+    assert sorted(p.relative_to(root).as_posix() for p in (root/'tests').rglob('*')) == [
+        'tests/unit', 'tests/unit/cases', 'tests/unit/cases/a.test.js']
+    assert adapter.restore_tree(1) == []
+
+
+REMOVING = """const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+describe('writes into the package', function () {
+  it('removes a file of the package', function () {
+    const folder = path.dirname(require.resolve('tiny-stats/src/stats.js'));
+    fs.writeFileSync(path.join(folder, 'extra.js'), 'module.exports = 1;');
+    fs.unlinkSync(path.join(folder, 'stats.js'));
+    assert.ok(!fs.existsSync(path.join(folder, 'stats.js')));
+  });
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_a_generated_file_that_removes_a_file_of_the_package_does_not_fail_the_files_after_it(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.config import CHECKOUT_RULE, STAGES, stage_inputs
+    from test_survival.io import read_json
+    from test_survival.model import openrouter
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, '')
+    data = json.loads((exp/'experiment.yaml').read_text())
+    data['generators'][0]['params']['prompts'] = ['CoT', 'ZSL']
+    (exp/'experiment.yaml').write_text(json.dumps(data))
+    config = cfg.load(exp)
+    assert {s for s in STAGES if stage_inputs(config, s).get('checkout_rule') == CHECKOUT_RULE} == {'survive', 'cover', 'report'}
+
+    def fake_send(self, directory, body, prompt, key):
+        # The CoT file runs first and removes the module the ZSL file's test calls.
+        text = '###Test START##\n'+(REMOVING if 'CoT' in directory.parts else NEEDING % "'tiny-stats'")+'###Test END##'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    with (exp/'results/survival.csv').open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(r['dev_alive'], r['ouedraogo_alive']) for r in rows if r['evaluated'] == 'yes'] == [('2', '2'), ('1', '2')]
+    for index in (0, 2):
+        raw = read_json(exp/f'results/raw/{index}-ouedraogo.json')
+        assert [m['state'] for m in raw['methods']] == ['pass', 'pass']
+        assert [(e['file'].split('/')[-2], e['paths']) for e in raw['restored']] == [('CoT', ['src/extra.js', 'src/stats.js'])]
+        assert 'restored' not in read_json(exp/f'results/raw/{index}-dev.json')
+        root = exp/'work/js/checkouts'/str(index)
+        assert (root/'src/stats.js').is_file() and not (root/'src/extra.js').exists()
+    # A run that was stopped after the test removed the file and before it was put back, with the developer
+    # rows saved: the checkout is put back before the production files are listed from it, so the rows
+    # measured then cover the same lines as those of the run that was not stopped, and say what was put back.
+    coverage = (exp/'results/coverage-t.md').read_text()
+    lines = {index: [m['lines'] for m in read_json(exp/f'results/raw/{index}-ouedraogo.json')['methods']] for index in (0, 2)}
+    assert all(any(lines[index]) for index in lines)
+    for index in (0, 2):
+        for saved in (exp/'results/raw').glob(f'{index}-ouedraogo.json*'):
+            saved.unlink()
+        root = exp/'work/js/checkouts'/str(index)
+        (root/'src/extra.js').write_text('module.exports = 1;')
+        (root/'src/stats.js').unlink()
+    for stage in ('survive', 'cover', 'report'):
+        assert pipeline.run(exp, config, stage=stage, force=True, no_panel=True, no_progress=True) == [stage]
+    for index in (0, 2):
+        raw = read_json(exp/f'results/raw/{index}-ouedraogo.json')
+        assert [m['state'] for m in raw['methods']] == ['pass', 'pass'] and [m['lines'] for m in raw['methods']] == lines[index]
+        assert [(e['file'] and e['file'].split('/')[-2], e['paths']) for e in raw['restored']] == [
+            (None, ['src/extra.js', 'src/stats.js']), ('CoT', ['src/extra.js', 'src/stats.js'])]
+        assert 'restored' not in read_json(exp/f'results/raw/{index}-dev.json')
+    assert (exp/'results/coverage-t.md').read_text() == coverage
+
+
+@pytest.mark.javascript_integration
+def test_an_experiment_measured_before_checkouts_were_put_back_is_built_and_measured_again(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.io import read_json, write_json
+    from test_survival.js import common
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.model import openrouter
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, '')
+    data = json.loads((exp/'experiment.yaml').read_text())
+    data['generators'][0]['params']['prompts'] = ['CoT', 'ZSL']
+    (exp/'experiment.yaml').write_text(json.dumps(data))
+    config = cfg.load(exp)
+
+    def fake_send(self, directory, body, prompt, key):
+        text = '###Test START##\n'+(REMOVING if 'CoT' in directory.parts else NEEDING % "'tiny-stats'")+'###Test END##'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    def alive():
+        with (exp/'results/survival.csv').open() as stream:
+            return [(r['dev_alive'], r['ouedraogo_alive']) for r in csv.DictReader(stream) if r['evaluated'] == 'yes']
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+    # The version before runs the removing test in every checkout and leaves them so.
+    before_checkouts_were_put_back(monkeypatch, exp, config, pipeline)
+    stores = sorted((exp/'work/js/node-modules').glob('*/complete.json'))
+    assert stores and alive() == [('2', '1'), ('1', '1')]
+    for index in (0, 2):
+        root = exp/'work/js/checkouts'/str(index)
+        assert not (root/'src/stats.js').exists() and (root/'src/extra.js').is_file()
+    # This version: what is in those checkouts is not taken for what their builds left. They are extracted
+    # and built again, every group is measured again, and no row of the version before is used.
+    assert pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    assert alive() == [('2', '2'), ('1', '2')]
+    log = (exp/'state/log.txt').read_text()
+    for index in (0, 2):
+        assert f'checkout {index}: the tree its build left is not on record; it is extracted and built again' in log
+        raw = read_json(exp/f'results/raw/{index}-ouedraogo.json')
+        assert [m['state'] for m in raw['methods']] == ['pass', 'pass']
+        assert [(e['file'].split('/')[-2], e['paths']) for e in raw['restored']] == [('CoT', ['src/extra.js', 'src/stats.js'])]
+        assert 'restored' not in read_json(exp/f'results/raw/{index}-dev.json')
+        root = exp/'work/js/checkouts'/str(index)
+        assert (root/'src/stats.js').is_file() and not (root/'src/extra.js').exists()
+    assert all('installed' in read_json(store) for store in stores)
+
+
+def before_checkouts_were_put_back(monkeypatch, exp, config, pipeline):
+    """Run an experiment to its end as the version before did, and leave what it left.
+
+    No tree is recorded, nothing is put back, an install does not say what it
+    installed, and no stage or saved row is of this rule.
+    """
+    from test_survival import config as cfg
+    from test_survival.io import read_json, write_json
+    from test_survival.js import common
+    from test_survival.js.adapter import JavaScriptAdapter
+    with monkeypatch.context() as before:
+        before.setattr(cfg, 'CHECKOUT_RULE', 'before')
+        before.setattr(common, 'CHECKOUT_RULE', 'before')
+        before.setattr(JavaScriptAdapter, '_tree', lambda self, index: None)
+        before.setattr(JavaScriptAdapter, 'snapshot_tree', lambda self, index: None)
+        before.setattr(JavaScriptAdapter, 'recorded', lambda self, index: dict(files={}))
+        before.setattr(JavaScriptAdapter, 'restore_tree', lambda self, index: [])
+        assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    for store in (exp/'work/js/node-modules').glob('*/complete.json'):
+        write_json(store, {k: v for k, v in read_json(store).items() if k != 'installed'})
+    for index in (0, 2):
+        assert not (exp/f'work/js/checkout-records/{index}-tree.json').exists()
+
+
+def alive_rows(exp):
+    with (exp/'results/survival.csv').open() as stream:
+        return [(r['dev_alive'], r['ouedraogo_alive']) for r in csv.DictReader(stream) if r['evaluated'] == 'yes']
+
+
+@pytest.mark.javascript_integration
+def test_a_commit_whose_build_fails_when_it_is_built_again_is_not_left_out(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.io import read_json
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED)
+    before_checkouts_were_put_back(monkeypatch, exp, config, pipeline)
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    first = read_json(exp/'results/builds/2.json')
+    install, failed = JavaScriptAdapter.install, []
+
+    def fails_once(self, index, root):
+        if index == 2 and not failed:
+            failed.append(index)
+            (self.exp/'results/js-logs/2-install.log').write_text('the registry did not answer\n')
+            return dict(exit_code=1, log='results/js-logs/2-install.log')
+        return install(self, index, root)
+
+    monkeypatch.setattr(JavaScriptAdapter, 'install', fails_once)
+    # The build of the last commit fails once while this version builds it again. The run stops, the
+    # record of the build prepare made stays, and no survival table is written without the commit.
+    config = cfg.load(exp)
+    with pytest.raises(JavaScriptError, match='building it again failed'):
+        pipeline.run(exp, config, no_panel=True, no_progress=True)
+    assert failed == [2] and read_json(exp/'results/builds/2.json') == first
+    assert read_json(exp/'results/js-logs/2-rebuild.json')['build'] == 'fail'
+    assert read_json(exp/'state/survive.json').get('status') != 'completed'
+    # The next run builds it again and measures it; nothing has to be forced.
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    assert read_json(exp/'results/builds/2.json')['build'] == 'ok' and not (exp/'results/js-logs/2-rebuild.json').exists()
+    assert [m['state'] for m in read_json(exp/'results/raw/2-dev.json')['methods']] == ['pass', 'fail']
+
+
+@pytest.mark.javascript_integration
+def test_developer_tests_wait_for_the_dependencies_of_t_while_t_is_built_again(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    import time
+    from test_survival import config as cfg
+    from test_survival.io import read_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    helper = {'name': 'anchor-helper', 'version': '1.0.0', 'main': 'index.js'}
+
+    def first(repo):
+        # A development dependency that only t has, and that the developer tests of t load.
+        (repo/'helper').mkdir()
+        (repo/'helper/package.json').write_text(json.dumps(helper))
+        (repo/'helper/index.js').write_text('module.exports = () => 2;\n')
+        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {'anchor-helper': 'file:./helper'}}))
+
+    def last(repo):
+        shutil.rmtree(repo/'helper')
+        (repo/'package.json').write_text(json.dumps(PACKAGE))
+        (repo/'src/stats.js').write_text(SOURCE_V2)
+
+    dev = DEV_TEST.replace('const stats', 'const two = require("anchor-helper");\nconst stats').replace(
+        'stats.mean([1, 3]), 2)', 'stats.mean([1, 3]), two())')
+    assert 'anchor-helper' in dev and 'two())' in dev
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'mean.test.js': dev},
+                                                  first=first, last=last, runner={'workers': {'survive': 4}})
+    before_checkouts_were_put_back(monkeypatch, exp, config, pipeline)
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    install = JavaScriptAdapter.install
+
+    def slow_at_t(self, index, root):
+        # The last commit is ready long before the dependencies of t are installed again.
+        if index == 0:
+            time.sleep(1.5)
+        return install(self, index, root)
+
+    monkeypatch.setattr(JavaScriptAdapter, 'install', slow_at_t)
+    assert pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    assert alive_rows(exp) == [('2', '1'), ('1', '1')]
+    raw = read_json(exp/'results/raw/2-dev.json')
+    assert [(m['state'], 'anchor-helper' in m.get('message', '')) for m in raw['methods']] == [('pass', False), ('fail', False)]
+    # Placed tests whose link to a dependency of t leads nowhere are placed again, not used as they are.
+    adapter = JavaScriptAdapter(exp, cfg.load(exp))
+    link = exp/'work/js/checkouts/2/test/node_modules/anchor-helper'
+    assert link.exists() and read_json(exp/'work/js/checkouts/2/.survival-dev-tests.json')['links'] == ['anchor-helper']
+    link.unlink()
+    adapter.place_dev_tests(2)
+    assert link.exists()
+    # So are tests placed while t had no dependencies at all.
+    marker = exp/'work/js/checkouts/2/.survival-dev-tests.json'
+    marker.write_text(json.dumps(dict(read_json(marker), links=[])))
+    link.unlink()
+    adapter.place_dev_tests(2)
+    assert link.exists() and read_json(marker)['links'] == ['anchor-helper']
+
+
+@pytest.mark.javascript_integration
+def test_developer_tests_run_at_a_commit_that_no_longer_has_the_folder_above_their_folder(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_json
+
+    def last(repo):
+        # The whole tests folder goes; the source only gets a comment.
+        shutil.rmtree(repo/'tests')
+        (repo/'src/stats.js').write_text('// the same functions\n'+SOURCE_V1)
+
+    exp, config, repo, pipeline = tiny_experiment(
+        tmp_path, monkeypatch, GENERATED, dev_tests={'mean.test.js': DEV_TEST.replace('"../index.js"', '"tiny-stats"')},
+        test_dir='tests/unit', last=last, javascript={'dev_runner': 'mocha', 'test_dir': 'tests/unit'})
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    with (exp/'results/survival.csv').open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(r['dev_alive'], r['ouedraogo_alive']) for r in rows if r['evaluated'] == 'yes'] == [('2', '1'), ('2', '1')]
+    raw = read_json(exp/'results/raw/2-dev.json')
+    assert [m['state'] for m in raw['methods']] == ['pass', 'pass'] and 'restored' not in raw
+    assert (exp/'work/js/checkouts/2/tests/unit/mean.test.js').is_file()

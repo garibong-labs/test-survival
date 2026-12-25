@@ -109,6 +109,8 @@ class TestPilotJavaScript:
         target = self.work/name
         if target.exists():
             shutil.rmtree(target)
+        # As its build left it: a run that was stopped in the checkout can have left it changed.
+        self.adapter.restore_tree(0)
         shutil.copytree(self.adapter.root(0), target, symlinks=True,
                         ignore=shutil.ignore_patterns('.survival-generated', '.survival-dev-tests.json'))
         return target
