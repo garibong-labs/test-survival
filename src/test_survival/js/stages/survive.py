@@ -46,11 +46,15 @@ def run(exp, config):
 
     def job(row, context):
         index = int(row['index'])
+        # Put back first: the production files are listed from the checkout, and a run that was
+        # stopped can have left one of them removed. What is put back goes into the first row.
+        left = adapter.restore_tree(index)
         production = adapter.production_files(adapter.root(index))
         for group in groups:
             if current(index, group):
                 continue
-            methods, run = run_group(adapter, index, group, frozen[group], 'survive', production=production)
+            methods, run = run_group(adapter, index, group, frozen[group], 'survive', production=production, restored=left)
+            left = []
             # Test files that changed the package: what they changed was put back before the next file ran.
             restored = {'restored': run['restored']} if run['restored'] else {}
             write_json(exp/f'results/raw/{index}-{group}.json', dict(index=index, sha=row['sha'], group=group, phase='A',

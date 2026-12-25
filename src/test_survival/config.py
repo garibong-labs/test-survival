@@ -432,12 +432,14 @@ MOCHA_RULE = 'files-alone-when-given-up'
 # are measured, and of a saved measurement of a generated group.
 GENERATED_RULE = 'process-per-file'
 # A JavaScript test run leaves the checkout as the build left it: what a test
-# file wrote into the package (a file replaced, removed or added) is put back
-# after every generated file and after a developer group. Before, such a change
-# stayed for every test that ran at the commit after it. Part of the identity
-# of survive and the stages after it wherever generated tests are measured, and
-# of every saved measurement.
-CHECKOUT_RULE = 'restored-after-each-run'
+# file wrote into the package (a file replaced, removed or added, a package
+# installed) is put back after every generated file and after a developer
+# group. Before, such a change stayed for every test that ran at the commit
+# after it. The tree is the one recorded when the checkout was built: a
+# checkout without that record is extracted and built again, never taken as it
+# is. Part of the identity of survive and the stages after it wherever
+# generated tests are measured, and of every saved measurement.
+CHECKOUT_RULE = 'restored-to-the-recorded-build'
 LAST_SCREEN_COMMIT = '90066f8'
 
 

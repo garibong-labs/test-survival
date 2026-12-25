@@ -71,6 +71,7 @@ def run(exp, config):
             continue
         if not all(result_exists(exp/f'results/raw/{i}-{g}.json') for g in groups):
             continue
+        adapter.restore_tree(i)
         root = adapter.root(i)
         files = adapter.production_files(root) if production else [f for f in scope_files if (root/f).is_file()]
         universes[i] = line_maps(exp, config, adapter, i, files, groups)

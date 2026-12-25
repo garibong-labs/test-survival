@@ -199,10 +199,18 @@ def measurement_key(adapter, sha, group, rows):
     return digest.hexdigest()
 
 
-def run_group(adapter, index, group, rows, label, *, coverage=True, production=None):
-    """Run one group's units at a commit; returns (methods, run)."""
+def run_group(adapter, index, group, rows, label, *, coverage=True, production=None, restored=()):
+    """Run one group's units at a commit; returns (methods, run).
+
+    The checkout is put back as its build left it before anything is read from
+    it: a run that was stopped can have left a file of the package removed, and
+    the production files are listed from the checkout. `restored` is what the
+    caller put back itself before it listed them; with what is put back here it
+    opens the run's `restored`.
+    """
     exp, config = adapter.exp, adapter.config
     files = group_files(exp, config, group, rows)
+    left = sorted({*restored, *adapter.restore_tree(index)})
     if group in dev_groups(config):
         base = adapter.place_dev_tests(index)
         runner = config['javascript']['dev_runner']
@@ -219,6 +227,8 @@ def run_group(adapter, index, group, rows, label, *, coverage=True, production=N
         production = adapter.production_files(adapter.root(index))
     expected = declared_at(rows, dict(zip(files, paths)), runner)
     run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage, ui=ui, alone=alone)
+    if left:
+        run['restored'].insert(0, dict(file=None, paths=left))
     return classify(expected, run), run
 
 

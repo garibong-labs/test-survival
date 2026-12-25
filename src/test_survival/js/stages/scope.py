@@ -110,6 +110,8 @@ def developer_units(exp, config, adapter):
 
 def run(exp, config):
     adapter = make_adapter(exp, config)
+    # The modules and the developer tests are read from the checkout of t as its build left it.
+    adapter.restore_tree(0)
     rows, errors = candidates(exp, config, adapter)
     write_json(exp/'population/js-modules-t.json', dict(modules=rows, parse_errors=errors))
     dev_files = dev_test_files(exp, config)

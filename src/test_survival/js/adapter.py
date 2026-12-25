@@ -106,10 +106,11 @@ class JavaScriptAdapter:
         folder = self.checkout_dir(index)
         return folder/self.module if self.module else folder
 
-    def checkout(self, index, sha):
+    def checkout(self, index, sha, fresh=False):
+        """Extract a commit; one that is extracted already is kept unless `fresh`."""
         target = self.checkout_dir(index)
         marker = self.work/'checkout-records'/f'{index}.json'
-        if read_json(marker, {}).get('sha') == sha and target.is_dir():
+        if not fresh and read_json(marker, {}).get('sha') == sha and target.is_dir():
             return self.root(index)
         if target.exists():
             shutil.rmtree(target)
@@ -251,8 +252,11 @@ class JavaScriptAdapter:
         logs = self.exp/'results/js-logs'
         link = root/'node_modules'
         with self.install_lock():
-            if (store/'complete.json').is_file():
-                result = dict(read_json(store/'complete.json'), cached=True)
+            done = read_json(store/'complete.json')
+            # An install that does not say what it installed was made before runs were cleaned
+            # up after: a test may have installed into it since. It is installed again.
+            if done is not None and 'installed' in done:
+                result = dict({k: v for k, v in done.items() if k != 'installed'}, cached=True)
             else:
                 if store.exists():
                     shutil.rmtree(store)
@@ -273,17 +277,22 @@ class JavaScriptAdapter:
                     shutil.move(str(root/'node_modules'), str(store/'node_modules'))
                 else:
                     (store/'node_modules').mkdir()
-                write_json(store/'complete.json', {k: v for k, v in result.items() if k != 'cached'})
+                # Said before any checkout links to it: every checkout that shares the install
+                # knows the same packages, whatever a test at another commit installs meanwhile.
+                write_json(store/'complete.json', {**{k: v for k, v in result.items() if k != 'cached'},
+                                                   'installed': self._installed(store/'node_modules')})
         if link.is_symlink() or link.exists():
             link.unlink() if link.is_symlink() else shutil.rmtree(link)
         link.symlink_to(store/'node_modules', target_is_directory=True)
         return result
 
     def build(self, index, sha):
-        root = self.checkout(index, sha)
-        # A checkout that is built again starts from the tree its last build left.
-        if self._tree_record(index).is_file():
-            self.restore_tree(index)
+        # A checkout that is built again starts from the tree its last build left. One without
+        # that record (its build failed, or a version before trees were recorded built it and
+        # ran tests in it since) is extracted again: what is in it cannot be told from damage.
+        root = self.checkout(index, sha, fresh=self._tree(index) is None)
+        if self._tree(index) is not None:
+            self._restore(index)
         record = dict(index=index, sha=sha, started=now(), node=self.node_version())
         install = self.install(index, root)
         record['install'] = install
@@ -319,6 +328,43 @@ class JavaScriptAdapter:
         with self._tree_guard:
             return self._tree_locks.setdefault(index, threading.Lock())
 
+    def _tree(self, index):
+        """The record of the tree a checkout's build left, or None where this rule has none."""
+        record = self._trees.get(index)
+        if record is None:
+            record = read_json(self._tree_record(index))
+            if record is None or record.get('rule') != CHECKOUT_RULE:
+                return None
+            self._trees[index] = record
+        return record
+
+    def recorded(self, index):
+        """Make sure the tree a checkout's build left is on record; return the record.
+
+        A checkout without one was built by a version that did not record trees,
+        and tests may have run in it since: nothing tells what its build left
+        from what a test left. It is extracted and built again, not taken as it
+        is. Tests are placed after this, never before: a new extraction holds
+        no placed test.
+        """
+        with self._tree_lock(index):
+            return self._recorded(index)
+
+    def _recorded(self, index):
+        record = self._tree(index)
+        if record is not None:
+            return record
+        sha = read_json(self.work/'checkout-records'/f'{index}.json', {}).get('sha')
+        if not sha:
+            raise JavaScriptError(f'Checkout {index} is not extracted; run prepare first')
+        from ..pipeline import log
+        log(self.exp, f'checkout {index}: the tree its build left is not on record; it is extracted and built again', self.config)
+        build = self.build(index, sha)
+        if build['build'] != 'ok':
+            raise JavaScriptError(f'Checkout {index} has no record of the tree its build left, and building it again failed '
+                                  f'({build.get("reason")}); see results/builds/{index}.json. The next run builds it again')
+        return self._tree(index)
+
     def forget_tree(self, index):
         """Drop the recorded tree of a checkout that is removed or extracted again."""
         self._trees.pop(index, None)
@@ -336,8 +382,7 @@ class JavaScriptAdapter:
         `node_modules`, also the link to an install that checkouts share) is not
         walked: what is installed in it is listed by name.
         """
-        top, root = str(self.checkout_dir(index)), self.root(index)
-        outside = {str(root/GENERATED_DIR), str(root/self.js['test_dir']), str(root/'.survival-dev-tests.json')}
+        top, outside = str(self.checkout_dir(index)), self._outside(index)
         files, folders, dependencies = {}, [], {}
         for here, directories, names in os.walk(top):
             descend = []
@@ -360,6 +405,23 @@ class JavaScriptAdapter:
                 if path not in outside:
                     files[os.path.relpath(path, top)] = os.lstat(path)
         return files, folders, dependencies
+
+    def _outside(self, index):
+        """The paths of a checkout that placing tests writes, which a run is not held to."""
+        root = self.root(index)
+        return {str(root/GENERATED_DIR), str(root/self.js['test_dir']), str(root/'.survival-dev-tests.json')}
+
+    @staticmethod
+    def _said(folder):
+        """What the install behind a dependency folder says it installed; None for a folder of the checkout's own.
+
+        Checkouts with the same lockfile share one install, and a test at one of
+        them can install into it while another is built: what the install wrote
+        down before any checkout was linked to it is the same for all of them.
+        """
+        if os.path.islink(folder):
+            return read_json(Path(os.readlink(folder)).parent/'complete.json', {}).get('installed')
+        return None
 
     @staticmethod
     def _installed(folder):
@@ -406,7 +468,7 @@ class JavaScriptAdapter:
                     tracked[os.fsdecode(path)] = fields[2].decode()
         return tracked
 
-    def snapshot_tree(self, index, made='build'):
+    def snapshot_tree(self, index):
         """Record the tree of a checkout as its build left it.
 
         The record names every file with the id of its content. A file whose
@@ -421,6 +483,9 @@ class JavaScriptAdapter:
         if kept.exists():
             shutil.rmtree(kept)
         files, folders, dependencies = self._tree_walk(index)
+        for folder, listed in dependencies.items():
+            said = self._said(top/folder)
+            dependencies[folder] = listed if said is None else said
         entries = {}
         for relative, stat in files.items():
             path = top/relative
@@ -436,7 +501,7 @@ class JavaScriptAdapter:
             else:
                 # A socket or a pipe: known, never put back.
                 entries[relative] = dict(other=True)
-        record = dict(index=index, sha=sha, made=made, rule=CHECKOUT_RULE, created=now(), folders=folders,
+        record = dict(index=index, sha=sha, rule=CHECKOUT_RULE, created=now(), folders=folders,
                       dependencies=dependencies, files=entries)
         write_json(self._tree_record(index), record)
         self._trees[index] = record
@@ -450,79 +515,80 @@ class JavaScriptAdapter:
         rules from and removed again, taking the package's own file with it)
         would change the package for every test that runs at the commit after
         it. Files are compared by size, times and mode, and by content when
-        those differ. A checkout built before trees were recorded is recorded
-        as it is at its first run.
+        those differ. A checkout whose build left no record is extracted and
+        built again first (`recorded`).
         """
         with self._tree_lock(index):
-            record = self._trees.get(index) or read_json(self._tree_record(index))
-            if record is None:
-                self.snapshot_tree(index, made='first-run')
-                return []
-            self._trees[index] = record
-            top = self.checkout_dir(index)
-            files, folders, dependencies = self._tree_walk(index)
-            changed, touched = [], False
-            # What a run installed is removed: a test that installs the package it could not load
-            # would have every later test find that package, at this commit and at every commit
-            # that shares the install. A package a run removed is not installed again; the path
-            # says so.
-            known = record.get('dependencies')
-            if known is None:
-                # A record from before dependency folders were listed.
-                known = record['dependencies'] = dependencies
-                touched = True
-            for folder, installed in dependencies.items():
-                link = record['files'].get(folder, {}).get('link')
-                if link is not None and not ((top/folder).is_symlink() and os.readlink(top/folder) == link):
-                    # The link to the install was replaced: it is put back below, and what stands in its place goes.
+            self._recorded(index)
+            return self._restore(index)
+
+    def _restore(self, index):
+        """restore_tree for a checkout whose record is at hand; the caller holds what keeps other runs out."""
+        record = self._tree(index)
+        top = self.checkout_dir(index)
+        files, folders, dependencies = self._tree_walk(index)
+        changed, touched = [], False
+        # What a run installed is removed: a test that installs the package it could not load
+        # would have every later test find that package, at this commit and at every commit
+        # that shares the install. A package a run removed is not installed again; the path
+        # says so.
+        known = record['dependencies']
+        for folder, installed in dependencies.items():
+            link = record['files'].get(folder, {}).get('link')
+            if link is not None and not ((top/folder).is_symlink() and os.readlink(top/folder) == link):
+                # The link to the install was replaced: it is put back below, and what stands in its place goes.
+                continue
+            if folder not in known:
+                if not (top/folder).is_symlink():
+                    shutil.rmtree(top/folder, ignore_errors=True)
+                    changed.append(folder+'/')
+                continue
+            for name in sorted(set(installed)-set(known[folder])):
+                path = top/folder/name
+                if path.is_dir() and not path.is_symlink():
+                    # Checkouts that share the install may remove it at the same time.
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    path.unlink(missing_ok=True)
+                changed.append(f'{folder}/{name}')
+            changed.extend(f'{folder}/{name} (removed, not put back)' for name in sorted(set(known[folder])-set(installed)))
+        # A dependency folder that is a link is one of the files below and is linked again.
+        changed.extend(f'{folder}/ (removed, not put back)' for folder in sorted(set(known)-set(dependencies))
+                       if folder not in record['files'])
+        for relative in sorted(set(files)-set(record['files'])):
+            (top/relative).unlink(missing_ok=True)
+            changed.append(relative)
+        # A folder the build did not leave goes with what is in it, unless tests are placed
+        # under it (the developer test folder of t at a commit that has no such folder any
+        # more): that one stays, and what else a run put into it went above or goes below.
+        placed = [os.path.relpath(path, top)+'/' for path in self._outside(index)]
+        for relative in sorted(set(folders)-set(record['folders'])):
+            if (top/relative).is_dir() and not any(path.startswith(relative+'/') for path in placed):
+                shutil.rmtree(top/relative)
+                changed.append(relative+'/')
+        for relative in record['folders']:
+            self._folder(top/relative, top)
+        for relative, entry in record['files'].items():
+            path, stat = top/relative, files.get(relative)
+            if entry.get('other'):
+                continue
+            if 'link' in entry:
+                if stat is not None and stat_module.S_ISLNK(stat.st_mode) and os.readlink(path) == entry['link']:
                     continue
-                if folder not in known:
-                    if not (top/folder).is_symlink():
-                        shutil.rmtree(top/folder, ignore_errors=True)
-                        changed.append(folder+'/')
+            elif stat is not None and stat_module.S_ISREG(stat.st_mode):
+                if self._signature(stat) == entry['stat']:
                     continue
-                for name in sorted(set(installed)-set(known[folder])):
-                    path = top/folder/name
-                    if path.is_dir() and not path.is_symlink():
-                        # Checkouts that share the install may remove it at the same time.
-                        shutil.rmtree(path, ignore_errors=True)
-                    else:
-                        path.unlink(missing_ok=True)
-                    changed.append(f'{folder}/{name}')
-                changed.extend(f'{folder}/{name} (removed, not put back)' for name in sorted(set(known[folder])-set(installed)))
-            # A dependency folder that is a link is one of the files below and is linked again.
-            changed.extend(f'{folder}/ (removed, not put back)' for folder in sorted(set(known)-set(dependencies))
-                           if folder not in record['files'])
-            for relative in sorted(set(files)-set(record['files'])):
-                (top/relative).unlink(missing_ok=True)
-                changed.append(relative)
-            for relative in sorted(set(folders)-set(record['folders'])):
-                if (top/relative).is_dir():
-                    shutil.rmtree(top/relative)
-                    changed.append(relative+'/')
-            for relative in record['folders']:
-                self._folder(top/relative, top)
-            for relative, entry in record['files'].items():
-                path, stat = top/relative, files.get(relative)
-                if entry.get('other'):
+                if (stat.st_size == entry['stat'][0] and stat_module.S_IMODE(stat.st_mode) == entry['stat'][3]
+                        and self._blob(path) == entry['blob']):
+                    # Rewritten with the same content: nothing to put back.
+                    entry['stat'], touched = self._signature(stat), True
                     continue
-                if 'link' in entry:
-                    if stat is not None and stat_module.S_ISLNK(stat.st_mode) and os.readlink(path) == entry['link']:
-                        continue
-                elif stat is not None and stat_module.S_ISREG(stat.st_mode):
-                    if self._signature(stat) == entry['stat']:
-                        continue
-                    if (stat.st_size == entry['stat'][0] and stat_module.S_IMODE(stat.st_mode) == entry['stat'][3]
-                            and self._blob(path) == entry['blob']):
-                        # Rewritten with the same content: nothing to put back.
-                        entry['stat'], touched = self._signature(stat), True
-                        continue
-                self._put_back(index, relative, entry, record)
-                touched = True
-                changed.append(relative)
-            if touched:
-                write_json(self._tree_record(index), record)
-            return sorted(changed)
+            self._put_back(index, relative, entry, record)
+            touched = True
+            changed.append(relative)
+        if touched:
+            write_json(self._tree_record(index), record)
+        return sorted(changed)
 
     @staticmethod
     def _folder(path, top):
@@ -663,6 +729,7 @@ class JavaScriptAdapter:
 
     def place_dev_tests(self, index):
         """Replace the commit's test folder with the frozen developer tests of t."""
+        self.recorded(index)
         root = self.root(index)
         frozen = self.exp/'dev/js-tests-t'
         digest = self.frozen_tests_digest()
@@ -684,6 +751,7 @@ class JavaScriptAdapter:
 
     def place_generated(self, index, group, files):
         """Copy a group's generated test files into the checkout; return their placed paths."""
+        self.recorded(index)
         root = self.root(index)
         target = root/GENERATED_DIR/group
         if target.exists():
