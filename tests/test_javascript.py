@@ -1504,7 +1504,10 @@ def test_ktester_targets_a_function_only_a_package_path_names(tmp_path, monkeypa
     # The round says by which rule its targets were chosen, beside its records.
     directory = tmp_path/'generated/ktester/round1'
     assert len(read_json(directory/'generation.json')) == 5
-    assert read_json(directory/'targets.json') == dict(rule=ktester.TARGETS, targets=5)
+    said = read_json(directory/'targets.json')
+    assert (said['rule'], said['targets']) == (ktester.TARGETS, 5)
+    # ... and the id and the test file of each, which a later run holds its own against.
+    assert said['files']['src.stats.mean'] == 'sources/src.stats/mean.test.js' and len(set(said['files'].values())) == 5
     assert ktester.other_rule(tmp_path, dict(name='ktester')) == []
     # So does a round that finds no target. One saved before rounds said their rule does not, and
     # is a round of another rule also when it is empty: this rule can find targets where that found none.
@@ -1512,7 +1515,7 @@ def test_ktester_targets_a_function_only_a_package_path_names(tmp_path, monkeypa
     monkeypatch.setattr(ktester.KTesterJavaScript, 'process', record)
     generator.generate(2)
     assert read_json(tmp_path/'generated/ktester/round2/generation.json') == []
-    assert read_json(tmp_path/'generated/ktester/round2/targets.json') == dict(rule=ktester.TARGETS, targets=0)
+    assert read_json(tmp_path/'generated/ktester/round2/targets.json') == dict(rule=ktester.TARGETS, targets=0, files={})
     assert ktester.other_rule(tmp_path, dict(name='ktester')) == []
     for number, legacy in ((3, []), (4, [dict(id='src.stats.mean', file=None, calls=[])])):
         write_json(tmp_path/f'generated/ktester/round{number}/generation.json', legacy)
@@ -1547,6 +1550,15 @@ def test_ktester_gives_every_target_of_a_round_files_of_its_own(tmp_path, monkey
     assert len({ktester.stored(ident) for _, ident in found}) == len(found)
     assert len({(key.casefold(), name.casefold()) for (key, _, _), (name, _) in zip(long, found)}) == len(found)
     assert found == ktester.identified(long) and len(ktester.fitted('k'*300).encode()) == ktester.ID_BYTES
+    # At the bound: two paths that differ in case only, with ids of 180 bytes (not cut: the ids would be one on a
+    # file system that does not tell case apart) and of 181 (cut: their digests differ, their test files would be one).
+    for width in (51, 52):
+        folder = 'src.lib.'+'l'*112+'.calc'
+        pair = [(folder, 'x', ['a'*width, 'Go']), (folder, 'x', ['a'*width, 'go'])]
+        assert [len(f'{folder}.{".".join(keys)}'.encode()) for _, _, keys in pair] == [width+129]*2
+        (first, one), (second, other) = ktester.identified(pair)
+        assert first == 'a'*width+'.Go' and re.fullmatch('a'*width+r'\.go-[0-9a-f]{8}', second)
+        assert ktester.stored(one) != ktester.stored(other) and max(len(one.encode()), len(other.encode())) <= ktester.ID_BYTES
 
     # A round whose two modules would share an id: every target is generated, each in files of its own.
     config = validate(javascript(generators=[{'name': 'ktester', 'method': 'ktester', 'impl': 'native'}]))
@@ -1582,6 +1594,37 @@ def test_ktester_checks_every_saved_generation_before_a_model_call(tmp_path, mon
                         lambda self, directory, context, made_from, module, function, how: made.append(function['name']) or dict(file=None, calls=[]))
     module = focal['modules'][0]
     record = tmp_path/'generated/ktester/round1/records/src.stats.total.json'
+    # A round that was begun and does not say this rule was begun by another version, which can have named its
+    # targets another way: its calls would not be found and would be made again. Nothing is generated.
+    write_json(record, dict(id='src.stats.total', file=None, calls=[]))
+    with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version.*--group ktester --force'):
+        generator.generate(1)
+    assert made == [] and not (tmp_path/'generated/ktester/round1/targets.json').exists()
+    record.unlink()
+    (tmp_path/'generated/ktester/round1/runs/src.stats.total/init').mkdir(parents=True)
+    with pytest.raises(RuntimeError, match='was begun by a version'):
+        generator.generate(1)
+    assert made == []
+    (tmp_path/'generated/ktester/round1/runs/src.stats.total/init').rmdir()
+    (tmp_path/'generated/ktester/round1/runs/src.stats.total').rmdir()
+    # A later round that was begun so stops the run before it goes through the rounds before it.
+    (tmp_path/'generated/ktester/round2/runs/src.stats.total/init').mkdir(parents=True)
+    with pytest.raises(RuntimeError, match=r'generated/ktester/round2 was begun by a version'):
+        generator.generate(1)
+    assert made == [] and not (tmp_path/'generated/ktester/round1/targets.json').exists()
+    shutil.rmtree(tmp_path/'generated/ktester/round2')
+    # A round says its rule and the files of its targets from its first step, so one this version began goes on.
+    placed = {f'src.stats.{name}': f'sources/src.stats/{name}.test.js' for name in ('mean', 'spread', 'total')}
+    said = tmp_path/'generated/ktester/round1/targets.json'
+    write_json(record, dict(id='src.stats.total', file=None, calls=[]))
+    # One that says the rule and other files, or none and has not ended, was named another way.
+    for other in (dict(placed, **{'src.stats.total': 'sources/src.stats/Total.test.js'}),
+                  {ident: file for ident, file in placed.items() if ident != 'src.stats.total'}, None):
+        write_json(said, dict(rule=ktester.TARGETS, targets=3, **({} if other is None else dict(files=other))))
+        with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version'):
+            generator.generate(1)
+        assert made == []
+    write_json(said, dict(rule=ktester.TARGETS, targets=3, files=placed))
     # `total` is the last target. Saved by a version that did not record how the test
     # reaches it, or for another way: nothing is generated for the targets before it.
     for made_from in (fingerprint(focal, module),
@@ -2005,6 +2048,120 @@ def test_ktester_generates_for_a_long_path_and_a_package_named_module(tmp_path, 
     assert len(prompts) == 10 and not [step for _, step in prompts if step.startswith('repair')]
     frozen = read_json(exp/'results/frozen-denominators.json')
     assert len(frozen['ktester']) >= 2 and len({row['id'].split('::')[0] for row in frozen['ktester']}) == 2
+
+
+@pytest.mark.parametrize('width', [51, 52])
+def test_ktester_goes_on_with_a_round_of_the_version_before_only_under_the_same_files(tmp_path, monkeypatch, width):
+    # Two methods whose names differ in case only, with ids of 180 bytes (the version before named them as this
+    # one does) and of 181 (it cut both ids to digests and left their test files `Go` and `go`, which this one
+    # tells apart). Its round, saved with its real model calls and stopped before its tests were counted, goes
+    # on here only where the ids and files are the same; otherwise nothing is sent beside it.
+    pytest.importorskip('tree_sitter_javascript')
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg, pipeline
+    from test_survival.io import read_json, write_json
+    from test_survival.js.generators import context, ktester
+    from test_survival.js.stages import generate
+    from test_survival.model import openrouter
+    repo = tmp_path/'repo'
+    folder, key = 'src/lib/'+'l'*112, 'a'*width
+    (repo/folder).mkdir(parents=True)
+    (repo/'test').mkdir()
+    (repo/'package.json').write_text(json.dumps(dict(PACKAGE, name='tiny-calc')))
+    (repo/folder/'calc.js').write_text(f"module.exports = {{ {key}: {{ Go(x) {{ return 3 * x; }}, go(x) {{ return 2 * x; }} }} }};\n")
+    (repo/'index.js').write_text(f'module.exports = require("./{folder}/calc.js");\n')
+    (repo/'test/go.test.js').write_text('const assert = require("assert");\nconst calc = require("../index.js");\n'
+                                        f'describe("go", function () {{ it("doubles", function () {{ assert.strictEqual(calc.{key}.go(2), 4); }}); }});\n')
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
+    exp = tmp_path/'exp'
+    exp.mkdir()
+    (exp/'experiment.yaml').write_text(json.dumps({
+        'name': 'upgrade', 'project': {'repo': str(repo), 'language': 'javascript', 'build': 'npm'}, 'anchor': 'v1', 'range': {'branch': 'main'},
+        'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-calc'}},
+        'scope': {'rule': 'explicit', 'classes': [folder+'/calc.js']}, 'survival': {'execution': 'batch'},
+        'coverage': {'universe': 'production'},
+        'generators': [{'name': 'ktester', 'method': 'ktester', 'impl': 'native', 'params': {'fix_tries': 2, 'workers': 1}}]}))
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'no-call-is-made-0f3a')
+    sent = []
+
+    def fake_send(self, directory, body, prompt, key):
+        sent.append((directory.parent.name, directory.name))
+        if directory.name.startswith('cases-'):
+            text = '```json\n[{"group": "plain", "cases": [{"input": [2], "expected": "a number"}]}]\n```'
+        else:
+            declaration = re.search(r'with `(const [^`]+)`', prompt).group(1)
+            called = re.search(r'calls the focal function as `([^`]+)`', prompt).group(1)
+            text = ("```javascript\nconst assert = require('assert');\n"+declaration+"\ndescribe('told', function () {\n"
+                    f"  it('{directory.name} doubles or triples', function () {{ assert.ok([4, 6].includes({called}(2))); }});\n}});\n```")
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    def before(targets):
+        # As the version before named its targets: only their ids were kept apart.
+        taken, found = set(), []
+        for module, name, keys in targets:
+            stem, length = context.path_name(keys), 8
+            while ktester.stored(ktester.fitted(f'{module}.{stem}')) in taken:
+                stem, length = context.digested(keys, length), length+4
+            taken.add(ktester.stored(ktester.fitted(f'{module}.{stem}')))
+            found.append((stem, ktester.fitted(f'{module}.{stem}')))
+        return found
+
+    def stopped(*arguments, **named):
+        raise RuntimeError('stopped before the tests of the round were counted')
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+    now, count = ktester.identified, generate.count_round
+    monkeypatch.setattr(ktester, 'identified', before)
+    monkeypatch.setattr(generate, 'count_round', stopped)
+    with pytest.raises(RuntimeError, match='stopped before the tests of the round were counted'):
+        pipeline.run(exp, cfg.load(exp), until='generate', no_panel=True, no_progress=True)
+    monkeypatch.setattr(ktester, 'identified', now)
+    monkeypatch.setattr(generate, 'count_round', count)
+    directory = exp/'generated/ktester/round1'
+    # That version said the rule when the round ended, and not the files.
+    write_json(directory/'targets.json', dict(rule=ktester.TARGETS, targets=2))
+    saved = read_json(directory/'generation.json')
+    assert len(sent) == 10 and [record['function'] for record in saved] == [key+'.Go', key+'.go']
+    assert not (exp/'generated/ktester/rounds.json').exists()
+
+    def kept():
+        return {path.relative_to(directory).as_posix(): path.read_text()
+                for part in ('runs', 'records', 'sources') for path in sorted((directory/part).rglob('*')) if path.is_file()}
+
+    was = kept()
+    sent.clear()
+    if width == 51:
+        assert Path(saved[0]['file']).name == key+'.Go.test.js' and re.fullmatch(key+r'\.go-[0-9a-f]{8}\.test\.js', Path(saved[1]['file']).name)
+        assert pipeline.run(exp, cfg.load(exp), until='generate', no_panel=True, no_progress=True)[-1] == 'generate'
+        # Nothing was asked again, the records and files are the saved ones, and the round now says its files.
+        assert sent == [] and kept() == was and read_json(directory/'generation.json') == saved
+        assert read_json(directory/'targets.json')['files'] == {
+            record['id']: Path(record['file']).relative_to('generated/ktester/round1').as_posix() for record in saved}
+    else:
+        assert [Path(record['file']).name for record in saved] == [key+'.Go.test.js', key+'.go.test.js']
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match=r'generated/ktester/round1.*another rule.*--group ktester --force'):
+                pipeline.run(exp, cfg.load(exp), until='generate', no_panel=True, no_progress=True)
+            # Nothing was asked, and nothing of the round was touched.
+            assert sent == [] and kept() == was and read_json(directory/'targets.json') == dict(rule=ktester.TARGETS, targets=2)
+        # Nor is such a round kept beside another group's once it has ended.
+        assert ktester.other_rule(exp, dict(name='ktester')) == [directory/'generation.json']
+        assert pipeline.run(exp, cfg.load(exp), stage='generate', group='ktester', force=True, no_panel=True, no_progress=True)[-1] == 'generate'
+        assert len(sent) == 10
+    # Either way each method has a test file of its own that calls it, also for a file system that does not tell
+    # case apart, and both are counted.
+    records = read_json(directory/'generation.json')
+    files = [exp/record['file'] for record in records]
+    assert len({str(file).casefold() for file in files}) == 2 and all(record['status'] == 'ok' for record in records)
+    assert [re.findall(r'\.(Go|go)\(2\)', file.read_text())[0] for file in files] == ['Go', 'go']
+    assert all(len(set(re.findall(r'\.(Go|go)\(2\)', file.read_text()))) == 1 for file in files)
+    frozen = read_json(exp/'results/frozen-denominators.json')
+    assert len({row['id'].split('::')[0] for row in frozen['ktester']}) == 2
 
 
 @pytest.mark.javascript_integration

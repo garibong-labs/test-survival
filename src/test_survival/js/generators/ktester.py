@@ -248,16 +248,53 @@ def render_context(context):
     return '\n@input{context information}\n'+''.join(f'{key}: \n{value}\n' for key, value in context.items())+'\n'
 
 
+def begun(directory):
+    """Whether a round has model calls, records or test files."""
+    return any((directory/part).is_dir() and any((directory/part).iterdir()) for part in ('runs', 'records', 'sources'))
+
+
+def said_files(exp, directory):
+    """{id: test file from the round's folder} of the targets of a saved round, None when it does not say them.
+
+    A round of this version says them in its rule file from its first step. One
+    of the version before said only the rule, and only when it ended: its
+    targets and files are those of its records. A round that says another rule
+    or none, or that rule and neither, says nothing this version can go by.
+    """
+    said = read_json(directory/RULE)
+    if not (isinstance(said, dict) and said.get('rule') == TARGETS):
+        return None
+    if isinstance(said.get('files'), dict):
+        return said['files']
+    records = read_json(directory/'generation.json')
+    if not isinstance(records, list):
+        return None
+    found, folder = {}, Path(directory).relative_to(exp)
+    for record in records:
+        try:
+            found[record['id']] = Path(record['file']).relative_to(folder).as_posix() if record.get('file') else None
+        except ValueError:
+            found[record['id']] = record['file']
+    return found if len(found) == len(records) else None
+
+
+def apart(paths):
+    """Whether no two of these test files (from a round's folder) are one, also for a file system that does not tell case apart."""
+    places = [(stored(Path(path).parent.name), stored(Path(path).name)) for path in paths if path]
+    return len(set(places)) == len(places)
+
+
 def other_rule(exp, generator):
-    """The saved rounds of this group whose targets were chosen by another rule.
+    """The saved rounds of this group whose targets were chosen or named by another rule.
 
     A round saved before rounds said their rule is one of them, also one that
     found no target: the rule of this version can find targets where that one
-    found none.
+    found none. So is a round of the version that gave two targets one test
+    file where their names differ in case only.
     """
     def chosen_here(directory):
-        said = read_json(directory/RULE)
-        return isinstance(said, dict) and said.get('rule') == TARGETS
+        placed = said_files(exp, directory)
+        return placed is not None and apart(placed.values())
     return [record for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json'))
             if not chosen_here(record.parent)]
 
@@ -294,23 +331,30 @@ def identified(targets):
     The name is what the target's test file goes by in its module's folder: a
     function the scope lists by its name and one that has only a path by the
     path (context.path_name). The id is the module key and this name joined by
-    `.` (see fitted for one that is too long to be part of a file name), and
-    it is the id of no target before it in the round: both parts can hold dots
-    (`src.a` with `b.calc`, `src.a.b` with `calc`), so a target whose id is
-    taken gets a digest in its name.
+    `.` (see fitted for one that is too long to be part of a file name).
+    Neither the id nor the test file, the module's folder and the name, is
+    that of a target before it in the round, also for a file system that does
+    not tell case apart: both parts of an id can hold dots (`src.a` with
+    `b.calc`, `src.a.b` with `calc`), and two ids that were cut differ in
+    their digests where their names may not. A target that would share either
+    gets a digest in its name.
     """
     taken, found = set(), []
+
+    def places(key, stem):
+        return {('id', stored(fitted(f'{key}.{stem}'))), ('file', stored(fitted(key)), stored(stem))}
+
     for key, name, keys in targets:
         whole = [name] if keys is None else keys
         stem = name if keys is None else path_name(keys)
         if len(stem.encode()) > NAME_BYTES:
             stem = digested(whole)
         length = 8
-        while stored(fitted(f'{key}.{stem}')) in taken:
+        while places(key, stem) & taken:
             if length > 64:
                 raise RuntimeError(f'No file name tells the function {name} of {key} from the targets before it')
             stem, length = digested(whole, length), length+4
-        taken.add(stored(fitted(f'{key}.{stem}')))
+        taken |= places(key, stem)
         found.append((stem, fitted(f'{key}.{stem}')))
     return found
 
@@ -351,6 +395,20 @@ class KTesterJavaScript:
         # Every target of the round has its id before the first model call: the id names
         # its calls, its record and the folder its test file is repaired in.
         named = identified([(module['key'], function['name'], keys) for module, function, _, keys in targets])
+        placed = {ident: f'sources/{fitted(module["key"])}/{stem}.test.js' for (module, _, _, _), (stem, ident) in zip(targets, named)}
+        # A round says its rule, its targets and their files from its first step. A round of this
+        # group that was begun and does not say these ids and files, this one or another, was
+        # begun by a version that chose or named its targets another way: its calls and records
+        # would not be found under the ids of this one and would be made again, and a file of
+        # its could be that of two targets. Every round is looked at before the first model
+        # call of this one, since a run goes through the rounds before the one it stopped in.
+        for other in sorted(path for path in directory.parent.glob('round*') if path.is_dir()):
+            if begun(other) and said_files(self.exp, other) != placed:
+                raise RuntimeError(
+                    f'{other.relative_to(self.exp)} was begun by a version that chose or named its targets by another rule, so '
+                    'the model calls it made cannot be matched to the targets of this one and none is made beside them; '
+                    f'rerun generate with --group {self.group["name"]} --force to generate the group again')
+        write_json(directory/RULE, dict(rule=TARGETS, targets=len(targets), files=placed))
         # A generation is reused only for the same source and the same way of reaching
         # the function. Every saved one is checked before the first model call.
         jobs = []
@@ -381,8 +439,6 @@ class KTesterJavaScript:
                 records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
         finally:
             self.adapter.restore_tree(0)
-        # The rule that chose the targets is saved first: a round that is saved says its rule.
-        write_json(directory/RULE, dict(rule=TARGETS, targets=len(records)))
         write_json(directory/'generation.json', records)
         return RoundResult(files=[self.exp/r['file'] for r in records if r['file']], calls=[c for r in records for c in r['calls']])
 
