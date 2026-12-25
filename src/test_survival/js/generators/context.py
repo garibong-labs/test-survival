@@ -11,6 +11,7 @@ from ..adapter import JavaScriptAdapter
 
 MODULE_ACCESS = Path(__file__).with_name('module-access.js')
 PACKAGE_ACCESS = Path(__file__).with_name('package-access.js')
+EXPLORED_ACCESS = Path(__file__).with_name('explored-access.js')
 DEFINING_FILE = Path(__file__).with_name('defining-file.js')
 IDENTIFIER = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
 
@@ -94,6 +95,35 @@ def focal(exp, config):
     return result
 
 
+def prober(exp, config):
+    """The checkout at t and a function that runs one of the helpers on it and returns its answer, or None.
+
+    The code is loaded where tests run, the checkout, and resolved from a
+    test's folder. What it prints is not read: the helper answers in a file.
+    """
+    adapter = JavaScriptAdapter(exp, config)
+    root = adapter.root(0)
+    folder = adapter.work/'module-access'
+    adapter.link_modules(folder, root, [])
+    out = folder/'answer.json'
+    runtime = adapter.runtime()  # the source-map reader that coverage uses
+    timeout = config['runner']['timeouts']['compile']
+
+    def ask(helper, *arguments):
+        out.unlink(missing_ok=True)
+        try:
+            subprocess.run(['node', str(helper), str(out), str(folder), str(runtime), *arguments],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                           timeout=timeout, cwd=root, env=adapter.environment())
+            return read_json(out)
+        except (subprocess.TimeoutExpired, ValueError):
+            return None
+        finally:
+            out.unlink(missing_ok=True)
+
+    return root, ask
+
+
 def shortest(found, name):
     """Lists of keys that lead to the function `name`, the one a test should use first."""
     return sorted(found, key=lambda keys: (len(keys), keys[-1:] != [name], len(member(keys)), keys))
@@ -115,24 +145,7 @@ def access(exp, config, context):
     saved = read_json(path)
     if saved is not None and saved.get('identity') == identity:
         return saved
-    adapter = JavaScriptAdapter(exp, config)
-    root = adapter.root(0)
-    folder = adapter.work/'module-access'
-    adapter.link_modules(folder, root, [])
-    out = folder/'answer.json'
-    runtime = adapter.runtime()  # the source-map reader that coverage uses
-
-    def ask(helper, *arguments):
-        # The code is loaded where tests run, the checkout, and resolved from a
-        # test's folder. What it prints is not read: the helper answers in a file.
-        out.unlink(missing_ok=True)
-        try:
-            subprocess.run(['node', str(helper), str(out), str(folder), str(runtime), *arguments],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                           timeout=timeout, cwd=root, env=adapter.environment())
-            return read_json(out)
-        except (subprocess.TimeoutExpired, ValueError):
-            return None
+    root, ask = prober(exp, config)
 
     modules = {}
     for module in context['modules']:
@@ -166,7 +179,6 @@ def access(exp, config, context):
                 package.setdefault(context['modules'][index]['key'], {}).setdefault(name, []).append(keys)
     package = {key: [dict(name=name, keys=shortest(found, name)[0]) for name, found in functions.items()]
                for key, functions in package.items()}
-    out.unlink(missing_ok=True)
     result = dict(identity=identity, modules=modules, package=package)
     write_json(path, result)
     return result
@@ -198,6 +210,26 @@ def package_access(exp, config, context):
     name.
     """
     return access(exp, config, context)['package']
+
+
+def explored_access(exp, config, context, api):
+    """The scope file that defines each function of a testpilot2 API file, by access path.
+
+    testpilot2 explores the loaded package and names every function it finds by
+    a path of properties (`pkg.f`, `pkg.Class.prototype.method`,
+    `pkg.rules['a-b'].create`). A path is in the answer when the function it
+    leads to is defined by a scope file, as package_access defines it: the path
+    maps to that file. None when the package does not load from a test's
+    folder within the compile timeout.
+    """
+    root, ask = prober(exp, config)
+    files = [module['file'] for module in context['modules']]
+    answer = ask(EXPLORED_ACCESS, context['package'], str(api), *(str(root/file) for file in files))
+    try:
+        return {f['path']: files[f['file']] for f in answer['functions']
+                if isinstance(f['path'], str) and isinstance(f['file'], int) and 0 <= f['file'] < len(files)}
+    except (KeyError, TypeError):
+        return None
 
 
 def library_rule(package):

@@ -2,8 +2,8 @@
 
 The tool is copied into the experiment, built there, and run twice on a copy
 of the package at t: first with no time budget, which writes the API it
-explores and makes no model call; then on that API restricted to the scope
-modules' functions. Its model client posts OpenAI-style chat requests to the
+explores and makes no model call; then on the functions of that API that
+the scope files define. Its model client posts OpenAI-style chat requests to the
 endpoint in TESTPILOT_LLM_API_ENDPOINT, here OpenRouter's. The tests it writes
 (passing or not) are the round's sources; every test in them is counted.
 
@@ -22,7 +22,7 @@ from ...model.credentials import _read
 from ...model.openrouter import ENDPOINT
 from ...pipeline import log
 from ..adapter import JavaScriptAdapter, JavaScriptError
-from .context import check_saved, fingerprint, focal
+from .context import check_saved, explored_access, fingerprint, focal
 
 # Every change to the author tool lives on the tool/testpilot2-runtime branch of the fork
 # Hamjoon/testpilot2 (null completions, the single-test template sentence about the require
@@ -30,6 +30,8 @@ from .context import check_saved, fingerprint, focal
 # testpilot2, so a checkout without that change is refused.
 RUNTIME = 'tool/testpilot2-runtime branch of https://github.com/Hamjoon/testpilot2'
 NULL_HANDLED = 'content === null'
+# How the targets are chosen, recorded with a generation: a generation saved under another rule is not reused.
+TARGETS = 'explored functions that a scope file defines'
 TEMPLATES = {'singletest': 'templates/template-singletest.hb', 'suite': 'templates/template.hb'}
 
 
@@ -118,6 +120,7 @@ class TestPilotJavaScript:
         if read_json(directory/'generation.json') is not None:
             records = read_json(directory/'generation.json')
             check_saved(records, fingerprint(focal(self.exp, self.config)), directory/'generation.json')
+            check_targets(self.exp, self.group)
             return RoundResult(files=[self.exp/f for f in records['files']], calls=records['calls'])
         directory.mkdir(parents=True, exist_ok=True)
         key = _read(self.config['model'])
@@ -131,22 +134,19 @@ class TestPilotJavaScript:
         if result['exit_code'] != 0 or not (explore/'api.json').is_file():
             raise JavaScriptError('testpilot2 API exploration failed; see '+result['log'])
         api = json.loads((explore/'api.json').read_text())
-        # The tool lists a function once, under one of the names the package
-        # exports it by (simple-statistics exports mean also as average).
-        explored = {entry['accessPath']: entry for entry in api}
-        selected, missing = [], []
-        for module in context['modules']:
-            for function in module['functions']:
-                names = [n for n in [function['access'], *function['aliases']] if n]
-                found = next((explored[f'{context["package"]}.{n}'] for n in names if f'{context["package"]}.{n}' in explored), None)
-                if found is None:
-                    missing.extend(f'{context["package"]}.{n}' for n in names[:1])
-                elif found not in selected:
-                    selected.append(found)
+        # A target is an explored function that a scope file defines, whatever path
+        # the package exposes it by: a function, a class, a method, a nested one.
+        defined = explored_access(self.exp, self.config, context, explore/'api.json')
+        if defined is None:
+            raise JavaScriptError(f'The package {context["package"]} did not load from a test folder, so the scope '
+                                  'files of the functions testpilot2 explored are not known')
+        selected = [entry for entry in api if entry['accessPath'] in defined]
+        targets = [dict(path=entry['accessPath'], file=defined[entry['accessPath']]) for entry in selected]
         write_json(directory/'api-explored.json', api)
         write_json(directory/'api.json', selected)
-        log(self.exp, f'generate: {self.group["name"]} {label}: {len(selected)} of {len(api)} explored functions in scope'
-                      + (f'; not found: {", ".join(missing)}' if missing else ''), self.config)
+        write_json(directory/'api-scope.json', targets)
+        log(self.exp, f'generate: {self.group["name"]} {label}: {len(selected)} of {len(api)} explored functions are defined '
+                      f'in {len({target["file"] for target in targets})} of {len(context["modules"])} scope files', self.config)
         package = self.package_copy()
         output = directory/'testpilot-output'
         result = self.run_tool(tool, package, output, key, ['--api', str(directory/'api.json'),
@@ -163,11 +163,34 @@ class TestPilotJavaScript:
             files.append(str(target.relative_to(self.exp)))
         prompts = read_json(output/'prompts.json', {})
         calls = [dict(status='ok', source='testpilot2 prompts.json')] * len(prompts.get('prompts', [])) if isinstance(prompts, dict) else []
-        record = dict(tool_commit=build['commit'], tool_origin=repository(build.get('origin', '')), api=len(selected), missing=missing,
+        record = dict(tool_commit=build['commit'], tool_origin=repository(build.get('origin', '')), api=len(selected), explored=len(api), targets=TARGETS,
                       files=files, calls=calls, report='testpilot-output/report.json', finished=now(),
                       context=fingerprint(context))
         write_json(directory/'generation.json', record)
         return RoundResult(files=[self.exp/f for f in files], calls=calls)
+
+
+def other_rule(exp, generator):
+    """The saved rounds of this group whose targets were chosen by another rule."""
+    return [record for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json'))
+            if (read_json(record) or {}).get('targets') != TARGETS]
+
+
+def check_targets(exp, generator, groups=()):
+    """Stop instead of keeping a round of this group whose targets were chosen by another rule.
+
+    `groups` names every group of the experiment that has such a round, when the caller
+    knows them. One run generates one group again or all of them, so with several such
+    groups the rerun to name is the one for all: naming one group would stop at the next."""
+    records = other_rule(exp, generator)
+    if not records:
+        return
+    if len(groups) > 1:
+        raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule, and so did other groups '
+                           f'({", ".join(groups)}); --group takes one group, so rerun generate with --force and without '
+                           '--group, which generates every group of the experiment again')
+    raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule; rerun generate with '
+                       f'--group {generator["name"]} --force to generate that group again')
 
 
 def scrub(path, key):

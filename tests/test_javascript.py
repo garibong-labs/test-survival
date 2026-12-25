@@ -1615,6 +1615,230 @@ require('fs').writeFileSync(process.argv[2], map.toString());
     assert context.module_access(exp, config, focal) == {}
     assert context.package_access(exp, config, focal) == {'src.built': [dict(name='built', keys=['built'])],
                                                           'src.second': [dict(name='second', keys=['second'])]}
+    # The same holds for the functions testpilot2 explores in the bundle.
+    write_json(tmp_path/'api.json', [dict(accessPath='tiny-built.'+name, descriptor=dict(implementation=f'function {name}() {{ return {number}; }}'))
+                                     for number, name in enumerate(('built', 'second', 'loose'), 1)])
+    assert context.explored_access(exp, config, focal, tmp_path/'api.json') == {'tiny-built.built': 'src/built.js',
+                                                                                 'tiny-built.second': 'src/second.js'}
+
+
+@pytest.mark.javascript_integration
+def test_testpilot_targets_are_the_explored_functions_a_scope_file_defines(tmp_path, monkeypatch):
+    if not shutil.which('node'):
+        pytest.skip('Node.js is required')
+    from test_survival.io import write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    same = 'function scaled(x) { return x * by; }'
+    packages = {
+        'api': (dict(name='tiny-api', version='1.0.0', main='index.js'), {
+            'src/calc.js': 'function add(a, b) { return a + b; }\n'
+                           'class Counter {\n  constructor() { this.n = 0; }\n  step() { return ++this.n; }\n'
+                           '  static start() { return new Counter(); }\n}\nmodule.exports = { add, Counter };\n',
+            # No top-level function: the rule object holds the only one.
+            'src/rules/no-x.js': 'module.exports = { meta: {}, create(context) { return {}; } };\n',
+            'src/chosen.js': "module.exports = function chosen() { return 'default'; };\n",
+            'src/inner.js': f'const by = 2;\nexports.twice = function twice(x) {{ return 2 * x; }};\nexports.scaled = {same};\n',
+            'lib/outside.js': 'const by = 3;\nexports.outside = function outside() {};\n'
+                              f'exports.twice = function twice(x) {{ return 3 * x; }};\nexports.scaled = {same};\n',
+            'index.js': "const { EventEmitter } = require('events');\nconst calc = require('./src/calc');\n"
+                        "const inner = require('./src/inner');\nconst outside = require('./lib/outside');\n"
+                        'class Emitter extends EventEmitter {}\n'
+                        "module.exports = {\n  add: calc.add,\n  Counter: calc.Counter,\n  rules: { 'no-x': require('./src/rules/no-x') },\n"
+                        '  list: [inner.twice],\n  outside: outside.outside,\n  twice: outside.twice,\n  scaled: inner.scaled,\n  Emitter,\n'
+                        "  default: Object.assign(require('./src/chosen'), { twice: inner.twice, scaled: outside.scaled }),\n};\n"},
+            ['src/calc.js', 'src/rules/no-x.js', 'src/chosen.js', 'src/inner.js']),
+        # A test loads the package by its name and gets src/in.js; its folder, which testpilot2
+        # loads to explore the package and to run a candidate test, leads to lib/out.js.
+        'map': (dict(name='tiny-map', version='1.0.0', main='index.js', exports={'.': './src/in.js'}), {
+            'src/in.js': 'const by = 2;\nexports.f = function f(x) { return x * 2; };\nexports.g = function g(x) { return x + 1; };\n'
+                         'exports.h = function h(x) { return x * by; };\nexports.shared = function shared(x) { return x - 1; };\n',
+            'lib/out.js': 'const by = 3;\nexports.f = function f(x) { return x * 3; };\nexports.g = function g(x) { return x + 1; };\n'
+                          "exports.h = function h(x) { return x * by; };\nexports.shared = require('../src/in').shared;\n",
+            'index.js': "module.exports = require('./lib/out');\n"},
+            ['src/in.js'])}
+    for module, (package, files, scope) in packages.items():
+        root = tmp_path/'checkout'/module
+        for file, text in files.items():
+            (root/file).parent.mkdir(parents=True, exist_ok=True)
+            (root/file).write_text(text)
+        (root/'package.json').write_text(json.dumps(package))
+        write_json(tmp_path/module/'results/anchor.json', dict(sha='abc'))
+        write_json(tmp_path/module/'population/scope.json', dict(classes=[dict(file=file, functions=[]) for file in scope]))
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: tmp_path/'checkout'/self.module)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
+    monkeypatch.setattr(JavaScriptAdapter, 'runtime', lambda self: tmp_path/'no-runtime')  # no bundle here
+
+    def defined(module, listed):
+        # An API file as testpilot2 writes it: it loads the package by its folder and gives each
+        # function's access path and source text. `listed` names the function it listed for a path.
+        exp, root = tmp_path/module, tmp_path/'checkout'/module
+        config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm', 'module': module}))
+        subprocess.run(['node', '-e', """
+const pkg = require(process.argv[1]);
+const listed = JSON.parse(process.argv[2]);
+const api = Object.entries(listed).map(([accessPath, expression]) => ({
+  accessPath, packageName: accessPath.split('.')[0],
+  descriptor: { type: 'function', implementation: Function.prototype.toString.call(new Function('pkg', 'return ' + expression)(pkg)) } }));
+require('fs').writeFileSync(process.argv[3], JSON.stringify(api));
+""", str(root), json.dumps(listed), str(tmp_path/'api.json')], check=True)
+        return context.explored_access(exp, config, context.focal(exp, config), tmp_path/'api.json')
+
+    # A function, a class, its method and its static method, a function of a nested object
+    # under a key that is no identifier, and an element of an array: each belongs to the file
+    # that defines it. testpilot2 leaves a `default` at the root out of the path.
+    assert defined('api', {
+        'tiny-api': 'pkg.default', 'tiny-api.add': 'pkg.add', 'tiny-api.Counter': 'pkg.Counter',
+        'tiny-api.Counter.prototype.step': 'pkg.Counter.prototype.step', 'tiny-api.Counter.start': 'pkg.Counter.start',
+        "tiny-api.rules['no-x'].create": "pkg.rules['no-x'].create", 'tiny-api.list[0]': 'pkg.list[0]',
+        # Defined outside the scope: another folder, the entry point, Node itself.
+        'tiny-api.outside': 'pkg.outside', 'tiny-api.Emitter': 'pkg.Emitter', 'tiny-api.Emitter.prototype.on': 'pkg.Emitter.prototype.on',
+        # No such property, not a path testpilot2 writes, another package.
+        'tiny-api.gone': 'pkg.add', 'tiny-api.add!': 'pkg.add', 'other.add': 'pkg.add'}) == {
+        'tiny-api': 'src/chosen.js', 'tiny-api.add': 'src/calc.js', 'tiny-api.Counter': 'src/calc.js',
+        'tiny-api.Counter.prototype.step': 'src/calc.js', 'tiny-api.Counter.start': 'src/calc.js',
+        "tiny-api.rules['no-x'].create": 'src/rules/no-x.js', 'tiny-api.list[0]': 'src/inner.js'}
+    # `tiny-api.twice` names the package's own property and the one of its `default`: the
+    # function testpilot2 listed is the one with the listed source text.
+    assert defined('api', {'tiny-api.twice': 'pkg.default.twice'}) == {'tiny-api.twice': 'src/inner.js'}
+    assert defined('api', {'tiny-api.twice': 'pkg.twice'}) == {}
+    # `tiny-api.scaled` names two functions of the same text from two files, whichever was listed: no target.
+    assert defined('api', {'tiny-api.scaled': 'pkg.scaled'}) == {}
+    assert defined('api', {'tiny-api.scaled': 'pkg.default.scaled'}) == {}
+    # What testpilot2 listed for `tiny-map.f` is not what a test reaches by that path: no target.
+    # `g` and `h` have the same text in both files, but testpilot2 ran the one outside the scope
+    # (`h` gives 9 there and 6 in a test): no target either. `shared` is one function on both sides.
+    assert defined('map', {'tiny-map.f': 'pkg.f', 'tiny-map.g': 'pkg.g', 'tiny-map.h': 'pkg.h',
+                           'tiny-map.shared': 'pkg.shared'}) == {'tiny-map.shared': 'src/in.js'}
+    # A package that does not load from a test's folder has no answer.
+    (tmp_path/'checkout/map/package.json').write_text(json.dumps(dict(packages['map'][0], exports={'.': './src/gone.js'})))
+    assert defined('map', {'tiny-map.shared': 'pkg.shared'}) is None
+
+
+def test_testpilot_generates_for_the_functions_scope_files_define(tmp_path, monkeypatch):
+    from test_survival.io import read_json, write_json
+    from test_survival.js.adapter import JavaScriptAdapter, JavaScriptError
+    from test_survival.js.generators import testpilot
+    exp, root = tmp_path/'exp', tmp_path/'checkout'
+    (root/'src').mkdir(parents=True)
+    (root/'package.json').write_text(json.dumps(dict(name='tiny', version='1.0.0', main='src/m.js')))
+    (root/'src/m.js').write_text('class Box { open() { return 1; } }\nmodule.exports = { Box };\n')
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    write_json(exp/'population/scope.json', dict(classes=[dict(file='src/m.js', functions=[])]))
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, generators=[
+        {'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'}]))
+    explored = [dict(accessPath=path, descriptor=dict(type='function'), packageName='tiny')
+                for path in ('tiny.format', 'tiny.Box', 'tiny.Box.prototype.open')]
+    answers = [{'tiny.Box.prototype.open': 'src/m.js', 'tiny.Box': 'src/m.js'}]
+    given = []
+
+    def run_tool(self, tool, package, output, key, extra, log_name, timeout):
+        output.mkdir(parents=True, exist_ok=True)
+        if '--api' not in extra:
+            write_json(output/'api.json', explored)
+        else:
+            given.append(read_json(Path(extra[extra.index('--api')+1])))
+            write_json(output/'report.json', {})
+            write_json(output/'prompts.json', dict(prompts=[{}]))
+            (output/'tests').mkdir()
+            (output/'tests/test_0.js').write_text("it('opens', function () {});\n")
+        return dict(exit_code=0, log='log')
+
+    monkeypatch.setattr(testpilot, '_read', lambda model: 'key')
+    monkeypatch.setattr(testpilot.TestPilotJavaScript, 'tool', lambda self: (tmp_path/'tool', dict(commit='c0ffee', origin='')))
+    monkeypatch.setattr(testpilot.TestPilotJavaScript, 'run_tool', run_tool)
+    monkeypatch.setattr(testpilot, 'explored_access', lambda exp, config, context, api: answers[0])
+    generator = lambda: testpilot.TestPilotJavaScript(exp, config, config['generators'][0])
+    directory = exp/'generated/t/round1'
+    result = generator().generate(1)
+    # testpilot2 gets the explored functions a scope file defines, in the order it explored them.
+    assert [entry['accessPath'] for entry in given[0]] == ['tiny.Box', 'tiny.Box.prototype.open']
+    assert read_json(directory/'api-scope.json') == [dict(path='tiny.Box', file='src/m.js'),
+                                                      dict(path='tiny.Box.prototype.open', file='src/m.js')]
+    record = read_json(directory/'generation.json')
+    assert (record['api'], record['explored'], record['targets']) == (2, 3, testpilot.TARGETS)
+    assert [file.name for file in result.files] == ['test_0.js'] and len(result.calls) == 1
+    # The saved generation is reused, but not one whose targets were chosen by another rule.
+    assert generator().generate(1).files == result.files and len(given) == 1
+    write_json(directory/'generation.json', {key: value for key, value in record.items() if key != 'targets'})
+    with pytest.raises(RuntimeError, match='another rule.*--group t --force'):
+        generator().generate(1)
+    # Without the package loaded where tests run, no function is known to be in scope.
+    (directory/'generation.json').unlink()
+    answers[0] = None
+    with pytest.raises(JavaScriptError, match='did not load'):
+        generator().generate(1)
+    assert len(given) == 1
+
+
+def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monkeypatch):
+    from test_survival.config import stage_hash
+    from test_survival.generators.base import RoundResult
+    from test_survival.io import read_json, write_json
+    from test_survival.js.generators import testpilot
+    from test_survival.js.stages import generate
+    exp = tmp_path/'exp'
+    config = validate(javascript(generators=[
+        {'name': name, 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'} for name in ('alpha', 'beta')]))
+    (exp/'dev').mkdir(parents=True)
+    (exp/'dev/dev-denominator.csv').write_text('id\n')
+
+    def saved(name, **record):
+        # A group whose only round ended generation.
+        write_json(exp/'generated'/name/'round1/generation.json', dict(files=[], calls=[], **record))
+        write_json(exp/'generated'/name/'rounds.json', dict(config_hash=stage_hash(config, 'generate', name), stopped='exhausted',
+                                                            rounds=[dict(round=1, directory='round1')]))
+
+    made = []
+
+    class Fake:
+        def __init__(self, exp, config, group):
+            self.group = group
+
+        def generate(self, round_no):
+            made.append(self.group['name'])
+            write_json(exp/'generated'/self.group['name']/f'round{round_no}/generation.json', dict(files=[], calls=[], targets=testpilot.TARGETS))
+            return RoundResult(files=[], calls=[])
+
+    monkeypatch.setitem(generate.IMPLEMENTATIONS, 'testpilot', Fake)
+    monkeypatch.setattr(generate, 'verify_tools', lambda *a: None)
+    monkeypatch.setattr(generate, 'count_round', lambda exp, config, g, directory, kept, files: (kept, dict(files=0, files_with_tests=0)))
+    monkeypatch.setattr(generate, 'decision', lambda *a: 'exhausted')
+    monkeypatch.setattr(generate, 'freeze', lambda exp, config: 'populations fixed')
+    # alpha was generated under the name rule and ended; beta is not generated yet. Generating beta,
+    # with or without naming it, would fix both groups' populations side by side.
+    saved('alpha')
+    for arguments in ({}, dict(group='beta')):
+        with pytest.raises(RuntimeError, match=r'generated/alpha/round1/generation.json chose its targets by another rule.*--group alpha --force'):
+            generate.run(exp, config, **arguments)
+    assert made == []
+    # Generating alpha again replaces its round, and beta follows in a later run.
+    assert 'not yet: beta' in generate.run(exp, config, group='alpha', force=True)
+    assert 'populations fixed' in generate.run(exp, config)
+    assert made == ['alpha', 'beta']
+    assert all(read_json(exp/'generated'/name/'round1/generation.json')['targets'] == testpilot.TARGETS for name in ('alpha', 'beta'))
+    # Generating one group again does not keep a round of the other rule in the other group.
+    saved('beta')
+    with pytest.raises(RuntimeError, match='--group beta --force'):
+        generate.run(exp, config, group='alpha', force=True)
+    assert (exp/'generated/alpha/round1/generation.json').is_file() and made == ['alpha', 'beta']
+    # An experiment whose generate stage is complete keeps the rounds it has.
+    saved('alpha')
+    write_json(exp/'state/generate.json', dict(status='completed', config_hash=stage_hash(config, 'generate')))
+    assert generate.run(exp, config).startswith('alpha: already generated; beta: already generated')
+    assert made == ['alpha', 'beta']
+    # Both groups are of the other rule now. Generating either again would stop at the other,
+    # so the error names the rerun that works: all groups.
+    for name in ('alpha', 'beta'):
+        with pytest.raises(RuntimeError, match=r'so did other groups \(alpha, beta\).*--force and without --group') as stopped:
+            generate.run(exp, config, group=name, force=True)
+        assert '--group alpha' not in str(stopped.value) and '--group beta' not in str(stopped.value)
+    assert made == ['alpha', 'beta']
+    assert 'populations fixed' in generate.run(exp, config, force=True)
+    assert made == ['alpha', 'beta', 'alpha', 'beta']
+    assert all(read_json(exp/'generated'/name/'round1/generation.json')['targets'] == testpilot.TARGETS for name in ('alpha', 'beta'))
 
 
 def test_ktester_prompts_say_how_the_test_reaches_the_function():
