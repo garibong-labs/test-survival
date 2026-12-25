@@ -124,13 +124,23 @@ def prober(exp, config):
     return root, ask
 
 
+def held(found):
+    """The paths to use of (keys, own) pairs: those whose last key is a property of its holder itself, when there are any.
+
+    A method is a property of its class's `prototype` and one that every object
+    of the class inherits (`pkg.Class.prototype.add`, `pkg.zero.add`): a test is
+    told the first, not to call it on an object the package keeps.
+    """
+    return [keys for keys, own in found if own] or [keys for keys, _ in found]
+
+
 def shortest(found, name):
     """Lists of keys that lead to the function `name`, the one a test should use first."""
     return sorted(found, key=lambda keys: (len(keys), keys[-1:] != [name], len(member(keys)), keys))
 
 
 def access(exp, config, context):
-    """How a test reaches the scope functions: `modules` (module_access) and `package` (package_access).
+    """How a test reaches the scope functions: `modules` (module_access), `package` (package_access) and `paths` (package_paths).
 
     Kept beside the focal context and not in it, so the generations saved for
     that context stay valid, and checked again when the timeout or the install
@@ -163,23 +173,34 @@ def access(exp, config, context):
             functions.append(dict(name=function['name'], call=answer['variable']+member(found[0]) if found else None,
                                   own=answer['variable']+member(declared[0]) if declared else None))
         modules[module['key']] = dict(specifier=answer['specifier'], variable=answer['variable'], functions=functions)
-    package = {}
+    package, paths = {}, {}
     answer = ask(PACKAGE_ACCESS, context['package'], *(str(root/module['file']) for module in context['modules']))
     names = [{function['name'] for function in module['functions']} for module in context['modules']]
     try:
-        exposed = [(f['name'], f['keys'], f['files']) for f in answer['functions']
+        exposed = [(f['name'], f['keys'], f['files'], f['id'], f['line'], f['place'], f['own']) for f in answer['functions']
                    if isinstance(f['name'], str) and all(isinstance(k, str) for k in f['keys'])
-                   and all(isinstance(i, int) and 0 <= i < len(names) for i in f['files'])]
+                   and all(isinstance(i, int) and 0 <= i < len(names) for i in f['files'])
+                   and isinstance(f['id'], int) and isinstance(f['own'], bool)
+                   and all(f[k] is None or isinstance(f[k], int) for k in ('line', 'place'))]
     except (KeyError, TypeError):
         exposed = []
-    for name, keys, holders in exposed:
-        # The scope file that defines the function, when it declares that name too.
+    for name, keys, holders, ident, line, place, own in exposed:
         for index in holders:
+            key = context['modules'][index]['key']
             if name in names[index]:
-                package.setdefault(context['modules'][index]['key'], {}).setdefault(name, []).append(keys)
-    package = {key: [dict(name=name, keys=shortest(found, name)[0]) for name, found in functions.items()]
+                # The scope file that defines the function declares that name too.
+                package.setdefault(key, {}).setdefault(name, []).append((keys, own))
+            else:
+                # It declares no such name: the function has only its paths. The functions that
+                # begin at one place of the file are one function of the source, made several
+                # times (a closure for every object a factory returns).
+                paths.setdefault(key, {}).setdefault(place, dict(line=line, found=[]))['found'].append((keys, own))
+    package = {key: [dict(name=name, keys=shortest(held(found), name)[0]) for name, found in functions.items()]
                for key, functions in package.items()}
-    result = dict(identity=identity, modules=modules, package=package)
+    paths = {key: sorted((dict(keys=min(held(function['found']), key=lambda keys: (len(keys), len(member(keys)), keys)), line=function['line'])
+                          for function in functions.values()), key=lambda function: function['keys'])
+             for key, functions in paths.items()}
+    result = dict(identity=identity, modules=modules, package=package, paths=paths)
     write_json(path, result)
     return result
 
@@ -210,6 +231,21 @@ def package_access(exp, config, context):
     name.
     """
     return access(exp, config, context)['package']
+
+
+def package_paths(exp, config, context):
+    """The functions of each scope module that only a path through the package names, by module key.
+
+    A scope file can define a function without declaring a name for it that
+    the scope lists: a function expression assigned to a property
+    (`pkg.md.create = function () {}`), a method of a class or of an object
+    literal. The package still exposes it under a path of properties
+    (`pkg.md.create`, `pkg.Class.prototype.method`), the paths testpilot2
+    explores. Each such function is here once, with the keys of its shortest
+    path and the line of the scope file it begins on (None when a bundle's
+    source map names no line).
+    """
+    return access(exp, config, context)['paths']
 
 
 def explored_access(exp, config, context, api):
@@ -247,22 +283,60 @@ def reach(context, module, function, access=None, exposed=()):
     specifier, `specifier` the same as a JavaScript string literal and
     `member` what follows the loaded value in the call.
     """
-    package = context['package']
     call = next((f['own'] for f in (access or {}).get('functions', []) if f['name'] == function['name']), None)
     keys = next((f['keys'] for f in exposed if f['name'] == function['name']), None)
     if call is not None:
-        loads, name, holder, keys = access['specifier'], access['variable'], 'module', None
+        package, loads, name = context['package'], access['specifier'], access['variable']
         how = f"The test loads the focal module itself, the file `{module['file']}` of the npm package `{package}`, with"
-    elif keys is not None:
-        loads, name, holder = package, context['variable'], 'package'
-        call = name+member(keys)
-        how = f'The test loads the npm package `{package}` with'
-    else:
-        return None
-    usage = (f'{how} `const {name} = require({literal(loads)});` and calls the focal function as `{call}`. '
-             + library_rule(package))
-    return dict(holder=holder, loads=loads, specifier=literal(loads), variable=name, call=call, keys=keys,
+        usage = (f'{how} `const {name} = require({literal(loads)});` and calls the focal function as `{call}`. '
+                 + library_rule(package))
+        return dict(holder='module', loads=loads, specifier=literal(loads), variable=name, call=call, keys=None,
+                    member=call[len(name):], usage=usage)
+    return None if keys is None else through_package(context, keys)
+
+
+def through_package(context, keys, said=''):
+    """How a test loads the package and calls the function that `keys` lead to; `said` is told about the function besides."""
+    package, name = context['package'], context['variable']
+    call = name+member(keys)
+    method = ''
+    if 'prototype' in keys[:-1]:
+        holder = name+member(keys[:len(keys)-1-keys[::-1].index('prototype', 1)])
+        method = (f'It is a method of the objects that `{holder}` creates: a test calls it on such an object, '
+                  'not through `prototype`. ')
+    usage = (f'The test loads the npm package `{package}` with `const {name} = require({literal(package)});` and calls '
+             f'the focal function as `{call}`. ' + said + method + library_rule(package))
+    return dict(holder='package', loads=package, specifier=literal(package), variable=name, call=call, keys=keys,
                 member=call[len(name):], usage=usage)
+
+
+def path_name(keys, taken=()):
+    """The name a function goes by that has only a path: the path, which also names its files.
+
+    With a digest of the keys where the path alone would not do as a file name
+    or would not tell two functions apart: a key that is not made of letters,
+    digits, `_` and `-`, a path of more than 120 characters, or a name in
+    `taken` (the scope's own names and the paths before it).
+    """
+    name = '.'.join(keys)
+    if keys and name not in taken and len(name) <= 120 and all(re.fullmatch(r'[A-Za-z0-9_-]+', key) for key in keys):
+        return name
+    plain = re.sub(r'[^A-Za-z0-9_.-]', '_', name).strip('.')[:120] or 'package'
+    return f'{plain}-{hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:8]}'
+
+
+def reach_path(context, module, path):
+    """How a test of a function that has only a path (an entry of package_paths) loads and calls it.
+
+    The function has no name of its own in the module, so the prompt says
+    where it is: the line of the focal module it begins on, when that is known.
+    """
+    lines = module['source'].splitlines()
+    line = path.get('line')
+    begins = lines[line-1].strip() if isinstance(line, int) and 0 < line <= len(lines) else ''
+    said = (f"In the focal module it is the function that begins on the line `{begins}`. "
+            if begins and '`' not in begins and len(begins) <= 200 else '')
+    return through_package(context, path['keys'], said)
 
 
 def usage(context, module, access=None):

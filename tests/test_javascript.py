@@ -1410,7 +1410,7 @@ def test_a_function_is_reached_through_its_module_or_else_the_package():
     assert reach(FOCAL, STATS, borrowed, STATS_ACCESS, STATS_EXPOSED) is None
 
 
-def ktester_generator(tmp_path, monkeypatch, access, exposed):
+def ktester_generator(tmp_path, monkeypatch, access, exposed, paths=None):
     """A KTester group over STATS whose model calls are not made."""
     from test_survival.js.generators import ktester
     config = validate(javascript(generators=[{'name': 'ktester', 'method': 'ktester', 'impl': 'native'}]))
@@ -1419,6 +1419,7 @@ def ktester_generator(tmp_path, monkeypatch, access, exposed):
     monkeypatch.setattr(ktester, 'focal', lambda exp, config: focal)
     monkeypatch.setattr(ktester, 'module_access', lambda exp, config, context: access)
     monkeypatch.setattr(ktester, 'package_access', lambda exp, config, context: exposed)
+    monkeypatch.setattr(ktester, 'package_paths', lambda exp, config, context: paths or {})
     return ktester, ktester.KTesterJavaScript(tmp_path, config, config['generators'][0]), focal
 
 
@@ -1442,6 +1443,63 @@ def test_ktester_targets_every_function_a_test_can_reach(tmp_path, monkeypatch):
         generator.generate(1)
         # `mean` is listed twice in the scope and is one target.
         assert sorted(seen) == expected
+
+
+def test_a_function_without_a_name_is_reached_by_its_path():
+    from test_survival.js.generators.context import held, path_name, reach_path
+    module = dict(STATS, source='function Stats() {}\nStats.prototype.add = function (x) {\n};\nconst note = `add`; Stats.sum = function () {};\n')
+    rule = "Use only Node's built-in modules and the package `tiny-stats` in the test; do not import any other library."
+    loads = "The test loads the npm package `tiny-stats` with `const tiny_stats = require('tiny-stats');` and calls the focal function as "
+    # A method: the prompt says where the function begins and that a test calls it on an object.
+    how = reach_path(FOCAL, module, dict(keys=['Stats', 'prototype', 'add'], line=2))
+    assert (how['holder'], how['loads'], how['variable'], how['call'], how['keys'], how['member']) == (
+        'package', 'tiny-stats', 'tiny_stats', 'tiny_stats.Stats.prototype.add', ['Stats', 'prototype', 'add'], '.Stats.prototype.add')
+    assert how['usage'] == (
+        loads+"`tiny_stats.Stats.prototype.add`. In the focal module it is the function that begins on the line "
+        "`Stats.prototype.add = function (x) {`. It is a method of the objects that `tiny_stats.Stats` creates: a test calls it "
+        "on such an object, not through `prototype`. "+rule)
+    # No line is known (a bundle whose map names none), the line is not in the file, or it would break the quoting.
+    for line in (None, 0, 9, 4):
+        assert reach_path(FOCAL, module, dict(keys=['Stats', 'sum'], line=line))['usage'] == loads+'`tiny_stats.Stats.sum`. '+rule
+    # A property that is itself called `prototype` is no method.
+    assert 'method' not in reach_path(FOCAL, module, dict(keys=['prototype'], line=None))['usage']
+    # The path names the function and its files; a digest tells apart what the path alone would not.
+    assert path_name(['Stats', 'prototype', 'add']) == 'Stats.prototype.add' and path_name(['a-b', 'c_1']) == 'a-b.c_1'
+    assert re.fullmatch(r'mean-[0-9a-f]{8}', path_name(['mean'], {'mean'}))
+    assert re.fullmatch(r'by\.a_b-[0-9a-f]{8}', path_name(['by', 'a/b']))
+    assert path_name(['by', 'a/b']) != path_name(['by', 'a b']) and re.fullmatch(r'package-[0-9a-f]{8}', path_name([]))
+    assert re.fullmatch(r'a_b-[0-9a-f]{8}', path_name(['a$b'])) and re.fullmatch(r'x{120}-[0-9a-f]{8}', path_name(['x'*121]))
+    # A method is told by the path that holds it, not by an object that inherits it.
+    assert held([(['zero', 'add'], False), (['Stats', 'prototype', 'add'], True)]) == [['Stats', 'prototype', 'add']]
+    assert held([(['zero', 'add'], False)]) == [['zero', 'add']]
+
+
+def test_ktester_targets_a_function_only_a_package_path_names(tmp_path, monkeypatch):
+    pytest.importorskip('tree_sitter_javascript')
+    from test_survival.io import read_json
+    seen = []
+
+    def record(self, directory, context, made_from, module, function, how):
+        seen.append((function['name'], how['holder'], how['call']))
+        return dict(id=f'{module["key"]}.{function["name"]}', file=None, calls=[])
+
+    # The scope lists `mean` and `total`, which the package exposes by name. The file also defines a
+    # method, a function under a key that is no file name, and one under a key the scope's own `mean` has.
+    paths = {'src.stats': [dict(keys=['Stats', 'prototype', 'add'], line=None), dict(keys=['by', 'a/b'], line=None),
+                           dict(keys=['mean'], line=None)]}
+    ktester, generator, _ = ktester_generator(tmp_path, monkeypatch, {}, {'src.stats': STATS_EXPOSED}, paths)
+    monkeypatch.setattr(ktester.KTesterJavaScript, 'process', record)
+    generator.generate(1)
+    assert len(seen) == 5 and {holder for _, holder, _ in seen} == {'package'}
+    names = {call: sorted(name for name, _, reached in seen if reached == call) for _, _, call in seen}
+    assert names['tiny_stats.sum'] == ['total'] and names['tiny_stats.Stats.prototype.add'] == ['Stats.prototype.add']
+    assert re.fullmatch(r'by\.a_b-[0-9a-f]{8}', names['tiny_stats.by["a/b"]'][0])
+    # `tiny_stats.mean` is reached twice: the scope's `mean` and a function that has only that path.
+    assert names['tiny_stats.mean'][0] == 'mean' and re.fullmatch(r'mean-[0-9a-f]{8}', names['tiny_stats.mean'][1])
+    # Every record of the round says by which rule its targets were chosen.
+    records = read_json(tmp_path/'generated/ktester/round1/generation.json')
+    assert len(records) == 5 and all(r['targets'] == ktester.TARGETS for r in records)
+    assert ktester.other_rule(tmp_path, dict(name='ktester')) == []
 
 
 def test_ktester_checks_every_saved_generation_before_a_model_call(tmp_path, monkeypatch):
@@ -1575,6 +1633,94 @@ def test_ktester_targets_are_the_functions_a_name_really_leads_to(tmp_path, monk
     assert found == {'src/other.js': ('package', 'tiny_closed.twice'), 'src/same2.js': ('package', 'tiny_closed.scaled'),
                      'src/a/b.js': ('package', 'tiny_closed.nested["a.b"]'), 'src/root.js': ('package', 'tiny_closed'),
                      'src/odd.js': ('package', 'tiny_closed["one-half"]')}
+
+
+def test_the_package_paths_are_the_functions_only_a_path_names(tmp_path, monkeypatch):
+    if not shutil.which('node'):
+        pytest.skip('Node.js is required')
+    from test_survival.io import write_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.generators import context
+    exp = tmp_path/'exp'
+    write_json(exp/'results/anchor.json', dict(sha='abc'))
+    root = tmp_path/'checkout'
+    for folder in ('src', 'lib'):
+        (root/folder).mkdir(parents=True)
+    source = """'use strict';
+const shapes = module.exports = {};
+shapes.area = function (w, h) { return w * h; };
+shapes._hidden = function () { return 0; };
+shapes.make = function (side) {
+  const made = {};
+  made.grow = function (by) { return side + by; };
+  return made;
+};
+function Box(w) { this.w = w; }
+Box.prototype.width = function () { return this.w; };
+Box.unit = function () { return new Box(1); };
+shapes.Box = Box;
+class Circle {
+  constructor(r) { this.r = r; }
+  area() { return 3 * this.r * this.r; }
+  static of(r) { return new Circle(r); }
+}
+shapes.Circle = Circle;
+shapes.small = shapes.make(1);
+shapes.big = shapes.make(2);
+shapes.zero = new Box(0);
+shapes.list = [function () { return 'first'; }];
+Object.defineProperty(shapes, 'broken', { enumerable: true, get() { throw new Error('not for reading'); } });
+Object.defineProperty(shapes, 'later', { enumerable: true, get() { return Promise.reject(new Error('never')); } });
+shapes.self = shapes;
+"""
+    (root/'src/shapes.js').write_text(source)
+    (root/'lib/outside.js').write_text('exports.outside = function () { return 0; };\n')
+    (root/'index.js').write_text("module.exports = require('./src/shapes');\nmodule.exports.outside = require('./lib/outside').outside;\n"
+                                 "module.exports.join = require('path').join;\n")
+    (root/'package.json').write_text(json.dumps(dict(name='tiny-shapes', version='1.0.0', main='index.js')))
+    # The scope lists the one function the file declares by name at its top level.
+    write_json(exp/'population/scope.json', dict(classes=[dict(file='src/shapes.js', functions=['Box'])]))
+    monkeypatch.setattr(JavaScriptAdapter, 'root', lambda self, index: root)
+    monkeypatch.setattr(JavaScriptAdapter, 'node', lambda self, *a, **k: {})
+    monkeypatch.setattr(JavaScriptAdapter, 'runtime', lambda self: tmp_path/'no-runtime')  # no bundle here
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    focal = context.focal(exp, config)
+    module = focal['modules'][0]
+    line = {text.strip(): number for number, text in enumerate(source.splitlines(), 1)}
+    # The declared function keeps its name; a test loads the module file for it.
+    assert context.package_access(exp, config, focal) == {'src.shapes': [dict(name='Box', keys=['Box'])]}
+    assert context.reach(focal, module, module['functions'][0], context.module_access(exp, config, focal)['src.shapes'])['call'] == 'shapes.Box'
+    # Every other function of the file that a path leads to, once: a function expression on the package and
+    # in an array, a static member, a method of a constructor and of a class (under `prototype`, not under the
+    # object `zero` that inherits it), the class itself, and the closure `grow` that two objects have, under
+    # the shorter path. Not: `_hidden`, the functions of the file outside the scope and of Node, the getters.
+    assert context.package_paths(exp, config, focal) == {'src.shapes': [
+        dict(keys=['Box', 'prototype', 'width'], line=line['Box.prototype.width = function () { return this.w; };']),
+        dict(keys=['Box', 'unit'], line=line['Box.unit = function () { return new Box(1); };']),
+        dict(keys=['Circle'], line=line['constructor(r) { this.r = r; }']),   # a class begins where V8 says: its constructor
+        dict(keys=['Circle', 'of'], line=line['static of(r) { return new Circle(r); }']),
+        dict(keys=['Circle', 'prototype', 'area'], line=line['area() { return 3 * this.r * this.r; }']),
+        dict(keys=['area'], line=line['shapes.area = function (w, h) { return w * h; };']),
+        dict(keys=['big', 'grow'], line=line['made.grow = function (by) { return side + by; };']),
+        dict(keys=['list', '0'], line=line["shapes.list = [function () { return 'first'; }];"]),
+        dict(keys=['make'], line=line['shapes.make = function (side) {'])]}
+    # What the prompt says of each is run as a test would run it.
+    adapter = JavaScriptAdapter(exp, config)
+    folder = adapter.root(0)/'.survival-generated/ktester'
+    adapter.link_modules(folder, adapter.root(0), [])
+    returns = {'Box.prototype.width': '.call({w: 4}) === 4', 'Box.unit': '().w === 1', 'Circle': '.of(2).r === 2', 'Circle.of': '(1).area() === 3',
+               'Circle.prototype.area': '.call({r: 1}) === 3', 'area': '(2, 3) === 6', 'big.grow': '(1) === 3', 'list.0': "() === 'first'",
+               'make': '(5).grow(1) === 6'}
+    for path in context.package_paths(exp, config, focal)['src.shapes']:
+        how = context.reach_path(focal, module, path)
+        declaration = re.search(r'with `(const [^`]+)`', how['usage']).group(1)
+        called = re.search(r'calls the focal function as `([^`]+)`', how['usage']).group(1)
+        assert called == how['call'] and f"begins on the line `{source.splitlines()[path['line']-1].strip()}`" in how['usage']
+        assert ('It is a method of the objects that `tiny_shapes.'+path['keys'][0]+'` creates' in how['usage']) == ('prototype' in path['keys'])
+        (folder/'said.test.js').write_text("'use strict';\nconst assert = require('assert');\n"+declaration+'\n'
+                                           + f"assert.ok({called}{returns[context.path_name(path['keys'])]});\nprocess.exit(0);\n")
+        run = subprocess.run(['node', str(folder/'said.test.js')], cwd=adapter.root(0), capture_output=True, text=True)
+        assert run.returncode == 0, (path, run.stderr)
 
 
 @pytest.mark.javascript_integration
@@ -2077,7 +2223,7 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
     # Both groups are of the other rule now. Generating either again would stop at the other,
     # so the error names the rerun that works: all groups.
     for name in ('alpha', 'beta'):
-        with pytest.raises(RuntimeError, match=r'so did other groups \(alpha, beta\).*--force and without --group') as stopped:
+        with pytest.raises(RuntimeError, match=r'cannot be kept either \(alpha, beta\).*--force and without --group') as stopped:
             generate.run(exp, config, group=name, force=True)
         assert '--group alpha' not in str(stopped.value) and '--group beta' not in str(stopped.value)
     assert made == ['alpha', 'beta']
@@ -2095,6 +2241,91 @@ def test_generate_keeps_no_testpilot_round_of_another_target_rule(tmp_path, monk
         with pytest.raises(RuntimeError, match=r'generated/alpha/round1/generation.json chose its targets by another rule.*--group alpha --force'):
             generate.run(exp, config, **arguments)
     assert made == ['alpha', 'beta', 'alpha', 'beta']
+
+
+def test_generate_keeps_no_ktester_round_of_another_target_rule(tmp_path, monkeypatch):
+    from test_survival.config import stage_hash
+    from test_survival.generators.base import RoundResult
+    from test_survival.io import read_json, write_json
+    from test_survival.js.generators import ktester, testpilot
+    from test_survival.js.stages import generate
+    exp = tmp_path/'exp'
+    config = validate(javascript(generators=[
+        {'name': 'alpha', 'method': 'ktester', 'impl': 'native'}, {'name': 'beta', 'method': 'ktester', 'impl': 'native'},
+        {'name': 'gamma', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': '/tp'}]))
+    (exp/'dev').mkdir(parents=True)
+    (exp/'dev/dev-denominator.csv').write_text('id\n')
+    now = dict(ktester=[dict(id='src.stats.mean', file=None, calls=[], targets=ktester.TARGETS)],
+               testpilot=dict(files=[], calls=[], targets=testpilot.TARGETS))
+    # What a version before the rule was recorded saved: KTester's targets were the scope's names only.
+    before = [dict(id='src.stats.mean', file=None, calls=[])]
+
+    def saved(name, record, stopped='exhausted'):
+        write_json(exp/'generated'/name/'round1/generation.json', record)
+        write_json(exp/'generated'/name/'rounds.json', dict(config_hash=stage_hash(config, 'generate', name), stopped=stopped,
+                                                            rounds=[dict(round=1, directory='round1')]))
+
+    made = []
+
+    def fake(method):
+        class Fake:
+            def __init__(self, exp, config, group):
+                self.group = group
+
+            def generate(self, round_no):
+                made.append(self.group['name'])
+                write_json(exp/'generated'/self.group['name']/f'round{round_no}/generation.json', now[method])
+                return RoundResult(files=[], calls=[])
+        return Fake
+
+    for method in now:
+        monkeypatch.setitem(generate.IMPLEMENTATIONS, method, fake(method))
+    monkeypatch.setattr(generate, 'verify_tools', lambda *a: None)
+    monkeypatch.setattr(generate, 'count_round', lambda exp, config, g, directory, kept, files: (kept, dict(files=0, files_with_tests=0)))
+    monkeypatch.setattr(generate, 'decision', lambda *a: 'exhausted')
+    monkeypatch.setattr(generate, 'freeze', lambda exp, config: 'populations fixed')
+    # alpha ended under the rule before; the others are not generated yet. Generating them, with or
+    # without naming one, would fix alpha's population of the other rule beside theirs.
+    saved('alpha', before)
+    for arguments in ({}, dict(group='beta'), dict(group='gamma')):
+        with pytest.raises(RuntimeError, match=r'generated/alpha/round1/generation.json chose its targets by another rule.*--group alpha --force'):
+            generate.run(exp, config, **arguments)
+    assert made == []
+    # So would a second round beside a first one of the rule before, when that run was interrupted.
+    saved('alpha', before, stopped=None)
+    with pytest.raises(RuntimeError, match='--group alpha --force'):
+        generate.run(exp, config, group='alpha')
+    assert made == []
+    # Generating alpha again replaces its round; the others follow.
+    assert 'not yet: beta, gamma' in generate.run(exp, config, group='alpha', force=True)
+    assert 'populations fixed' in generate.run(exp, config)
+    assert made == ['alpha', 'beta', 'gamma']
+    assert read_json(exp/'generated/alpha/round1/generation.json') == now['ktester']
+    # A round without a target chose none by any rule and is kept.
+    saved('beta', [])
+    assert ktester.other_rule(exp, dict(name='beta')) == []
+    # A KTester group and a TestPilot group of other rules: one rerun for all groups.
+    saved('alpha', before)
+    saved('gamma', dict(files=[], calls=[]))
+    for name in ('alpha', 'gamma'):
+        with pytest.raises(RuntimeError, match=r'cannot be kept either \(alpha, gamma\).*--force and without --group'):
+            generate.run(exp, config, group=name, force=True)
+    assert made == ['alpha', 'beta', 'gamma']
+    assert 'populations fixed' in generate.run(exp, config, force=True)
+    assert made == ['alpha', 'beta', 'gamma', 'alpha', 'beta', 'gamma']
+    # The same for a KTester group of another rule and a TestPilot group whose round another number of
+    # processes made: either rerun alone would stop at the other group.
+    saved('alpha', before)
+    saved('gamma', dict(now['testpilot'], processes=3, time_limit=18000, api=6))
+    for name in ('alpha', 'gamma'):
+        with pytest.raises(RuntimeError, match=r'cannot be kept either \(alpha, gamma\).*--force and without --group') as stopped:
+            generate.run(exp, config, group=name, force=True)
+        assert '--group alpha' not in str(stopped.value) and '--group gamma' not in str(stopped.value)
+    # One such group alone is named.
+    saved('alpha', now['ktester'])
+    with pytest.raises(RuntimeError, match=r'made by 3 testpilot2 process\(es\).*--group gamma --force'):
+        generate.run(exp, config, group='alpha', force=True)
+    assert made == ['alpha', 'beta', 'gamma', 'alpha', 'beta', 'gamma']
 
 
 def test_generate_keeps_no_testpilot_round_this_configuration_would_not_make(tmp_path, monkeypatch):

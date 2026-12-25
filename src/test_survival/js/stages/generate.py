@@ -7,7 +7,7 @@ from ...io import read_csv, read_json, write_json
 from ...pipeline import log
 from ...rules.stop import decision
 from ...tool_source import verify as verify_tools
-from ..generators.ktester import KTesterJavaScript
+from ..generators.ktester import KTesterJavaScript, other_rule as ktester_other_rule
 from ..generators.ouedraogo import OuedraogoJavaScript
 from ..generators.testpilot import TestPilotJavaScript, check_runs, check_targets, other_rule
 from .population import count_round, freeze, generated_files
@@ -65,20 +65,34 @@ def run(exp, config, group=None, force=False):
     checked = []
 
     def retained():
-        # Once, before this run makes or fixes anything: the TestPilot rounds it keeps, of
-        # every group and not only the one asked for, chose their targets by the rule of
-        # this version, and were made as this configuration makes them (the number of
-        # processes, the time limit). A group this run generates again from nothing has no round to keep.
-        # The error names a rerun that works: for one group of another rule that group,
+        # Once, before this run makes or fixes anything: the TestPilot and KTester rounds it
+        # keeps, of every group and not only the one asked for, chose their targets by the
+        # rule of this version, and the TestPilot ones were made as this configuration makes
+        # them (the number of processes, the time limit). A group this run generates again
+        # from nothing has no round to keep.
+        # The error names a rerun that works: for one group with such a round that group,
         # for several all groups, since generating one again would stop at the next.
         if not checked:
             checked.append(True)
-            tools = [other for other in config['generators'] if other['method'] == 'testpilot']
-            old = [other['name'] for other in tools if other_rule(exp, other)]
-            for other in tools:
+            rules = dict(testpilot=other_rule, ktester=ktester_other_rule)
+            ruled = [other for other in config['generators'] if other['method'] in rules]
+
+            def unkept(other):
+                if rules[other['method']](exp, other):
+                    return True
+                try:
+                    if other['method'] == 'testpilot':
+                        check_runs(exp, config, other)
+                except RuntimeError:
+                    return True
+                return False
+
+            old = [other['name'] for other in ruled if unkept(other)]
+            for other in ruled:
                 if not (force and group in (None, other['name'])):
-                    check_targets(exp, other, old)
-                    check_runs(exp, config, other)
+                    check_targets(exp, other, old, rules[other['method']])
+                    if other['method'] == 'testpilot':
+                        check_runs(exp, config, other, old)
 
     # A generate stage that is complete keeps its rounds as they are, unless this run adds to them.
     if force or not stage_current:

@@ -277,19 +277,25 @@ def other_rule(exp, generator):
             if (read_json(record) or {}).get('targets') != TARGETS]
 
 
-def check_targets(exp, generator, groups=()):
+def every(groups):
+    """The rerun to name when several groups have rounds that cannot be kept."""
+    return (f'other groups have rounds that cannot be kept either ({", ".join(groups)}); --group takes one group, so rerun '
+            'generate with --force and without --group, which generates every group of the experiment again')
+
+
+def check_targets(exp, generator, groups=(), rule=other_rule):
     """Stop instead of keeping a round of this group whose targets were chosen by another rule.
 
     `groups` names every group of the experiment that has such a round, when the caller
     knows them. One run generates one group again or all of them, so with several such
-    groups the rerun to name is the one for all: naming one group would stop at the next."""
-    records = other_rule(exp, generator)
+    groups the rerun to name is the one for all: naming one group would stop at the next.
+    The groups can also be ones whose rounds check_runs refuses. `rule` finds the rounds of
+    another rule: this module's for a TestPilot group, KTester's for a KTester group."""
+    records = rule(exp, generator)
     if not records:
         return
     if len(groups) > 1:
-        raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule, and so did other groups '
-                           f'({", ".join(groups)}); --group takes one group, so rerun generate with --force and without '
-                           '--group, which generates every group of the experiment again')
+        raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule; {every(groups)}')
     raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule; rerun generate with '
                        f'--group {generator["name"]} --force to generate that group again')
 
@@ -299,8 +305,11 @@ def processes(generator, functions):
     return max(1, min(generator['params'].get('workers', 1), functions))
 
 
-def check_runs(exp, config, generator):
+def check_runs(exp, config, generator, groups=()):
     """Stop instead of keeping a saved round of this group that this configuration would not make.
+
+    `groups` names every group of the experiment with a round that cannot be kept, as for
+    check_targets: with several the rerun to name is the one for all groups.
 
     The number of processes and the time limit decide which functions a run reaches before the
     limit. A round made by another number of processes is not kept beside or in place of one of
@@ -309,7 +318,7 @@ def check_runs(exp, config, generator):
     said, and does not say what limit it had or whether it reached every function: it is kept
     only while the group's rounds are those of this very configuration."""
     name, limit = generator['name'], generator['params'].get('time_limit', 18000)
-    again = f'rerun generate with --group {name} --force to generate that group again'
+    again = f'rerun generate with --group {name} --force to generate that group again' if len(groups) <= 1 else every(groups)
     saved = (read_json(Path(exp)/'generated'/name/'rounds.json') or {}).get('config_hash')
     unchanged = saved in (stage_hash(config, 'generate', name), legacy_stage_hash(config, 'generate', name))
     for path in sorted((Path(exp)/'generated'/name).glob('round*/generation.json')):

@@ -36,13 +36,15 @@ from ...model.openrouter import OpenRouter
 from ...pipeline import log
 from ..adapter import GENERATED_DIR, JavaScriptAdapter
 from . import jsast
-from .context import check_saved, fingerprint, focal, literal, module_access, package_access, reach
+from .context import check_saved, fingerprint, focal, literal, module_access, package_access, package_paths, path_name, reach, reach_path
 from .extraction import code_block, json_block
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
 VIEWS = ('condition', 'io', 'exception')
 MAX_TOKENS = 16384
 PASS, LOAD, RUN = 'pass', 'load-error', 'run-error'
+# The rule that chose a round's targets. A round of another rule is not kept beside a round of this one.
+TARGETS = 'functions a test reaches by a name the scope lists or by a path through the package'
 
 
 def template(name, **values):
@@ -240,6 +242,14 @@ def render_context(context):
     return '\n@input{context information}\n'+''.join(f'{key}: \n{value}\n' for key, value in context.items())+'\n'
 
 
+def other_rule(exp, generator):
+    """The saved rounds of this group whose targets were chosen by another rule."""
+    def chosen_here(records):
+        return isinstance(records, list) and all(isinstance(r, dict) and r.get('targets') == TARGETS for r in records)
+    return [record for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json'))
+            if not chosen_here(read_json(record))]
+
+
 class KTesterJavaScript:
     def __init__(self, exp, config, generator):
         self.exp, self.config, self.group = exp, config, generator
@@ -258,12 +268,21 @@ class KTesterJavaScript:
         # A function is a target when a name leads a test to it: through its own
         # module file where a test can load that, otherwise through the package.
         # One file per module file and function name: a name listed twice is one target.
+        # A function the scope file defines under no name the scope lists is a target
+        # when a path of properties through the package leads to it, under that path.
+        paths = package_paths(self.exp, self.config, context)
         targets = {}
         for module in context['modules']:
             for function in module['functions']:
                 how = reach(context, module, function, modules.get(module['key']), exposed.get(module['key'], ()))
                 if how is not None:
                     targets.setdefault((module['key'], function['name']), (module, function, how))
+        for module in context['modules']:
+            taken = {function['name'] for function in module['functions']}
+            for path in paths.get(module['key'], ()):
+                name = path_name(path['keys'], taken)
+                taken.add(name)
+                targets[module['key'], name] = (module, dict(name=name, access=None, aliases=[]), reach_path(context, module, path))
         # A generation is reused only for the same source and the same way of reaching
         # the function. Every saved one is checked before the first model call.
         jobs = []
@@ -286,6 +305,8 @@ class KTesterJavaScript:
                                        'rerun generate with --force to generate again') from error
         with ThreadPoolExecutor(max_workers=self.params['workers']) as pool:
             records = list(pool.map(lambda job: job[0] or self.process(directory, context, *job[1:]), jobs))
+        # Every record of the round says by which rule the round chose its targets, a reused one too.
+        records = [dict(record, targets=TARGETS) for record in records]
         write_json(directory/'generation.json', records)
         return RoundResult(files=[self.exp/r['file'] for r in records if r['file']], calls=[c for r in records for c in r['calls']])
 

@@ -51,9 +51,10 @@ class Definitions {
     return target && target.value && target.value.objectId && depth < 8 ? this.location(target.value.objectId, depth + 1) : null;
   }
 
-  // {script, source}: the file the function was compiled from and, when that
-  // file has a source map, the source the map names for the function. null
-  // when V8 has no file for it (a native function).
+  // {script, source, at, sourceAt}: the file the function was compiled from and
+  // where it begins there ({line, column}, lines from 1) and, when that file has
+  // a source map, the source and the place the map names for the function (null
+  // when it names no line). null when V8 has no file for it (a native function).
   of(fn) {
     try {
       globalThis.__testSurvivalSubject = fn;
@@ -63,7 +64,9 @@ class Definitions {
       if (!url || !url.startsWith('file:')) return null;
       const script = real(fileURLToPath(url));
       if (script === null) return null;
-      return { script, source: this.source(script, at.lineNumber + 1, at.columnNumber) };
+      const mapped = this.mapped(script, at.lineNumber + 1, at.columnNumber);
+      return { script, source: mapped && mapped.file, at: { line: at.lineNumber + 1, column: at.columnNumber },
+               sourceAt: mapped && mapped.at };
     } catch (error) {
       return null;
     } finally {
@@ -79,14 +82,33 @@ class Definitions {
     return direct >= 0 || found.source === null ? direct : files.indexOf(found.source);
   }
 
-  source(script, line, column) {
+  // The scope file among `files` that defines the function: {index, line, compiled},
+  // or null when none does. `line` is the line of that file the function begins
+  // on (null when a source map names none). `compiled` is where the function
+  // begins in the file V8 compiled, which tells the functions of the source
+  // apart also where a source map is coarse: two functions with the same
+  // `compiled` are one function of the source, made twice.
+  where(fn, files) {
+    const found = this.of(fn);
+    if (found === null) return null;
+    const compiled = `${found.script}:${found.at.line}:${found.at.column}`;
+    const direct = files.indexOf(found.script);
+    if (direct >= 0) return { index: direct, line: found.at.line, compiled };
+    const index = found.source === null ? -1 : files.indexOf(found.source);
+    return index >= 0 ? { index, line: found.sourceAt && found.sourceAt.line, compiled } : null;
+  }
+
+  // {file, at}: the source the bundle's map names for a position and the place in it, or null.
+  mapped(script, line, column) {
     if (!this.maps.has(script)) this.maps.set(script, this.map(script));
     const map = this.maps.get(script);
     if (map === null) return null;
     const found = map.consumer.originalPositionFor({ line, column });
     if (!found || found.source == null) return null;
     // Resolved as coverage.js resolves a mapping's source.
-    return real(path.resolve(map.directory, map.root, found.source.replace(/^file:\/\//, '')));
+    const file = real(path.resolve(map.directory, map.root, found.source.replace(/^file:\/\//, '')));
+    const at = Number.isInteger(found.line) && Number.isInteger(found.column) ? { line: found.line, column: found.column } : null;
+    return file === null ? null : { file, at };
   }
 
   map(script) {
