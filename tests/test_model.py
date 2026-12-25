@@ -178,3 +178,46 @@ def test_move_recovery_requires_consistent_experiment_paths(tmp_path):
     with pytest.raises(RuntimeError, match='inconsistent archive path'):
         recover_archive(tmp_path)
     assert saved.is_file()
+
+
+def test_half_of_a_surrogate_pair_from_parsed_json_is_written_sent_and_saved(tmp_path, monkeypatch):
+    # JSON may hold half of a surrogate pair as an escape: a model writes "\ud800" as the input of a case for a
+    # function that encodes UTF-8, and a JSON parser hands it on as a character UTF-8 cannot hold.
+    from test_survival.io import atomic_text, read_json, well_formed, write_json
+    from test_survival.js.generators.ktester import TestCases
+    lone = json.loads('"a\\ud800b"')
+    with pytest.raises(UnicodeEncodeError):
+        lone.encode('utf-8')
+    assert well_formed(lone) == 'a\\ud800b' and well_formed('가 \U0001f600 plain') == '가 \U0001f600 plain'
+    # A JSON file keeps the value, plain or compressed, and other characters stay as they are.
+    value = {'input': [lone, '가', 'back\\slash', '\\'+lone]}
+    for name in ('value.json', 'value.json.gz'):
+        write_json(tmp_path/name, value)
+        assert read_json(tmp_path/name) == value
+    assert '가' in (tmp_path/'value.json').read_text(encoding='utf-8')
+    atomic_text(tmp_path/'prompt.md', 'call it with '+lone)
+    assert (tmp_path/'prompt.md').read_text(encoding='utf-8') == 'call it with a\\ud800b'
+    # The cases of a KTester target go into its next prompt as JSON text: the text says the same cases.
+    cases = TestCases()
+    cases.merge(json.loads('[{"group": "lone surrogate", "cases": [{"input": ["\\ud800"], "expected": "\\ufffd"}]}]'))
+    assert json.loads(well_formed(str(cases))) == cases.to_list()
+    # A prompt that holds one is sent, hashed and saved as the same text, and a saved call is found again;
+    # a reply that holds one comes back as text that can be written.
+    key = 'fake-credential-for-unit-test'
+    monkeypatch.setenv('SURVIVAL_TEST_KEY', key)
+    model = {'name': 'test/model', 'env_key': 'SURVIVAL_TEST_KEY', 'env_file': str(tmp_path/'missing')}
+    sent = []
+
+    def request(req, timeout):
+        sent.append(json.loads(req.data))
+        return Response({'id': 'request-1', 'model': 'test/model', 'usage': {},
+                         'choices': [{'message': {'content': 'reply '+lone}, 'finish_reason': 'stop'}]})
+    monkeypatch.setattr('urllib.request.urlopen', request)
+    client, params = OpenRouter(model), {'temperature': 0.5, 'max_tokens': 10}
+    prompt = 'cases:\n'+str(cases)
+    record, text = client.complete(prompt, params, tmp_path/'call')
+    assert record['status'] == 'ok' and text == 'reply a\\ud800b'
+    assert sent[0]['messages'][0]['content'] == well_formed(prompt)
+    assert read_json(tmp_path/'call/request.json')['messages'][0]['content'] == well_formed(prompt)
+    assert (tmp_path/'call/response.md').read_text(encoding='utf-8') == text
+    assert client.complete(prompt, params, tmp_path/'call') == (record, text) and len(sent) == 1
