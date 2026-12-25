@@ -329,21 +329,27 @@ class JavaScriptAdapter:
     def _tree_walk(self, index):
         """The files and folders of a checkout that a test run must leave alone.
 
-        Returns ({relative path: lstat}, [relative folder]). Left out are the
-        folders a run is given to write: dependencies (any `node_modules`), the
-        generated test files placed for a run, and the developer test folder
-        with its marker, which `place_dev_tests` replaces by the tests of t.
+        Returns ({relative path: lstat}, [relative folder], {dependency folder:
+        [what is installed in it]}). Left out are the generated test files placed
+        for a run and the developer test folder with its marker, which
+        `place_dev_tests` replaces by the tests of t. A dependency folder (any
+        `node_modules`, also the link to an install that checkouts share) is not
+        walked: what is installed in it is listed by name.
         """
         top, root = str(self.checkout_dir(index)), self.root(index)
         outside = {str(root/GENERATED_DIR), str(root/self.js['test_dir']), str(root/'.survival-dev-tests.json')}
-        files, folders = {}, []
+        files, folders, dependencies = {}, [], {}
         for here, directories, names in os.walk(top):
             descend = []
             for name in sorted(directories):
                 path = os.path.join(here, name)
-                if name == 'node_modules' or path in outside:
+                if path in outside:
                     continue
-                if os.path.islink(path):
+                if name == 'node_modules':
+                    dependencies[os.path.relpath(path, top)] = self._installed(path)
+                    if os.path.islink(path):
+                        names.append(name)
+                elif os.path.islink(path):
                     names.append(name)
                 else:
                     descend.append(name)
@@ -351,10 +357,29 @@ class JavaScriptAdapter:
             directories[:] = descend
             for name in names:
                 path = os.path.join(here, name)
-                if name == 'node_modules' or path in outside:
-                    continue
-                files[os.path.relpath(path, top)] = os.lstat(path)
-        return files, folders
+                if path not in outside:
+                    files[os.path.relpath(path, top)] = os.lstat(path)
+        return files, folders, dependencies
+
+    @staticmethod
+    def _installed(folder):
+        """What is installed in a dependency folder: `name`, `@scope/name` and `.bin/command`.
+
+        Other entries that begin with a dot (npm's own record, the caches tools
+        keep there) are not installed packages.
+        """
+        found = []
+        try:
+            for name in os.listdir(folder):
+                path = os.path.join(folder, name)
+                if (name.startswith('@') or name == '.bin') and os.path.isdir(path) and not os.path.islink(path):
+                    found.extend(f'{name}/{inner}' for inner in os.listdir(path))
+                elif not name.startswith('.'):
+                    found.append(name)
+        except FileNotFoundError:
+            # A link whose install is gone, or a folder another run is removing.
+            pass
+        return sorted(found)
 
     @staticmethod
     def _blob(path):
@@ -395,7 +420,7 @@ class JavaScriptAdapter:
         kept = self._tree_kept(index)
         if kept.exists():
             shutil.rmtree(kept)
-        files, folders = self._tree_walk(index)
+        files, folders, dependencies = self._tree_walk(index)
         entries = {}
         for relative, stat in files.items():
             path = top/relative
@@ -411,7 +436,8 @@ class JavaScriptAdapter:
             else:
                 # A socket or a pipe: known, never put back.
                 entries[relative] = dict(other=True)
-        record = dict(index=index, sha=sha, made=made, rule=CHECKOUT_RULE, created=now(), folders=folders, files=entries)
+        record = dict(index=index, sha=sha, made=made, rule=CHECKOUT_RULE, created=now(), folders=folders,
+                      dependencies=dependencies, files=entries)
         write_json(self._tree_record(index), record)
         self._trees[index] = record
         return record
@@ -434,8 +460,39 @@ class JavaScriptAdapter:
                 return []
             self._trees[index] = record
             top = self.checkout_dir(index)
-            files, folders = self._tree_walk(index)
+            files, folders, dependencies = self._tree_walk(index)
             changed, touched = [], False
+            # What a run installed is removed: a test that installs the package it could not load
+            # would have every later test find that package, at this commit and at every commit
+            # that shares the install. A package a run removed is not installed again; the path
+            # says so.
+            known = record.get('dependencies')
+            if known is None:
+                # A record from before dependency folders were listed.
+                known = record['dependencies'] = dependencies
+                touched = True
+            for folder, installed in dependencies.items():
+                link = record['files'].get(folder, {}).get('link')
+                if link is not None and not ((top/folder).is_symlink() and os.readlink(top/folder) == link):
+                    # The link to the install was replaced: it is put back below, and what stands in its place goes.
+                    continue
+                if folder not in known:
+                    if not (top/folder).is_symlink():
+                        shutil.rmtree(top/folder, ignore_errors=True)
+                        changed.append(folder+'/')
+                    continue
+                for name in sorted(set(installed)-set(known[folder])):
+                    path = top/folder/name
+                    if path.is_dir() and not path.is_symlink():
+                        # Checkouts that share the install may remove it at the same time.
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        path.unlink(missing_ok=True)
+                    changed.append(f'{folder}/{name}')
+                changed.extend(f'{folder}/{name} (removed, not put back)' for name in sorted(set(known[folder])-set(installed)))
+            # A dependency folder that is a link is one of the files below and is linked again.
+            changed.extend(f'{folder}/ (removed, not put back)' for folder in sorted(set(known)-set(dependencies))
+                           if folder not in record['files'])
             for relative in sorted(set(files)-set(record['files'])):
                 (top/relative).unlink(missing_ok=True)
                 changed.append(relative)

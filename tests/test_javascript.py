@@ -3113,7 +3113,7 @@ def test_a_checkout_is_put_back_as_its_build_left_it(tmp_path):
     (root/'bin/run').chmod(0o644)
     (root/'link').unlink()
     os.symlink('src/b.js', root/'link')
-    # Where a run may write: dependencies, placed generated files, the developer test folder.
+    # Where a run may write: inside an installed package, placed generated files, the developer test folder.
     (root/'node_modules/dep/written.js').write_text('w\n')
     (root/GENERATED_DIR/'g').mkdir(parents=True)
     (root/GENERATED_DIR/'g/x.test.js').write_text('g\n')
@@ -3134,6 +3134,28 @@ def test_a_checkout_is_put_back_as_its_build_left_it(tmp_path):
     (root/'src/a.js').unlink()
     assert JavaScriptAdapter(tmp_path/'exp', config).restore_tree(1) == ['src/a.js']
     assert (root/'src/a.js').read_text() == 'a\n'
+    # What a run installs is removed (a test that installs the package it could not load), in a folder of the
+    # checkout and in an install that checkouts share by a link; tools' own dot folders are left.
+    for made in ('added', '@scope/added', '.bin/added', '.cache/tool'):
+        (root/'node_modules'/made).mkdir(parents=True)
+    (root/'sub/node_modules/other').mkdir(parents=True)
+    assert adapter.restore_tree(1) == ['node_modules/.bin/added', 'node_modules/@scope/added', 'node_modules/added',
+                                       'sub/', 'sub/node_modules/']
+    assert sorted(p.name for p in (root/'node_modules').iterdir()) == ['.bin', '.cache', '@scope', 'dep']
+    shutil.rmtree(root/'node_modules/dep')
+    assert adapter.restore_tree(1) == ['node_modules/dep (removed, not put back)']
+    shutil.rmtree(root/'node_modules')
+    store = tmp_path/'store/node_modules'
+    (store/'dep').mkdir(parents=True)
+    os.symlink(store, root/'node_modules')
+    adapter.snapshot_tree(1)
+    (root/'node_modules/installed').mkdir()
+    (root/'node_modules/installed/index.js').write_text('i\n')
+    assert adapter.restore_tree(1) == ['node_modules/installed'] and sorted(p.name for p in store.iterdir()) == ['dep']
+    (root/'node_modules').unlink()
+    (root/'node_modules/own').mkdir(parents=True)
+    assert adapter.restore_tree(1) == ['node_modules']
+    assert os.readlink(root/'node_modules') == str(store) and adapter.restore_tree(1) == []
     # A checkout from before trees were recorded is recorded at its first run.
     adapter = JavaScriptAdapter(tmp_path/'exp', config)
     adapter.forget_tree(1)
