@@ -17,9 +17,31 @@ STATEMENTS = Path(__file__).parents[1]/'runtime/statements.js'
 IDENTIFIER = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*')
 
 
+# Names a strict CommonJS test cannot declare with `const`: the reserved words, `eval` and `arguments`,
+# and the five names a CommonJS file is a function of.
+UNDECLARABLE = frozenset("""break case catch class const continue debugger default delete do else enum export extends false finally for
+function if import in instanceof new null return super switch this throw true try typeof var void while with implements interface
+let package private protected public static yield await eval arguments exports require module __filename __dirname""".split())
+# Names a test already uses: Node's assert and Mocha's interface. module-access.js has the same list.
+USED = frozenset("""assert describe context it specify before after beforeEach afterEach xdescribe xcontext xit xspecify run""".split())
+
+
 def variable(package):
     name = re.sub(r'[^A-Za-z0-9_$]', '_', package.split('/')[-1])
     return name if not name[:1].isdigit() else '_'+name
+
+
+def binding(package):
+    """The name a test declares for the loaded package: `variable`, with `_` added until a strict CommonJS test can declare it.
+
+    `const module = require('@scope/module')` does not load, and a package
+    called `assert` or `it` would take the name of what every test uses.
+    module-access.js chooses a module file's name the same way.
+    """
+    name = variable(package)
+    while name in UNDECLARABLE or name in USED:
+        name += '_'
+    return name
 
 
 def access_paths(exposed, name):
@@ -94,9 +116,10 @@ def focal(exp, config):
                     sources=config['javascript']['sources'],
                     scope=[dict(file=row['file'], functions=row['functions']) for row in scope['classes']])
     saved = read_json(path)
-    # A context saved while two files could share a key is built again.
+    # A context saved while two files could share a key, or with a name for the package that a test cannot declare, is built again.
     if (saved is not None and saved.get('identity') == identity
-            and len({module['key'] for module in saved['modules']}) == len(saved['modules'])):
+            and len({module['key'] for module in saved['modules']}) == len(saved['modules'])
+            and saved.get('variable') == binding(saved['package'])):
         return saved
     adapter = JavaScriptAdapter(exp, config)
     root = adapter.root(0)
@@ -111,7 +134,7 @@ def focal(exp, config):
             functions.append(dict(name=name, access=paths[0] if paths else None, aliases=paths[1:]))
         modules.append(dict(key=keys[row['file']], file=row['file'], source=(root/row['file']).read_text(),
                             functions=functions))
-    result = dict(package=package, variable=variable(package), modules=modules, identity=identity)
+    result = dict(package=package, variable=binding(package), modules=modules, identity=identity)
     write_json(path, result)
     return result
 
@@ -160,12 +183,17 @@ def shortest(found, name):
     return sorted(found, key=lambda keys: (len(keys), keys[-1:] != [name], len(member(keys)), keys))
 
 
-def access(exp, config, context):
-    """How a test reaches the scope functions: `modules` (module_access), `package` (package_access) and `paths` (package_paths).
+class Unexplored(RuntimeError):
+    """The package's functions could not be listed: there is no answer to keep, and none was kept."""
+
+
+def access(exp, config, context, package=False):
+    """How a test reaches the scope functions: `modules` (module_access) and, with `package`, `package` (package_access) and `paths` (package_paths).
 
     Kept beside the focal context and not in it, so the generations saved for
     that context stay valid, and checked again when the timeout or the install
-    and build settings change.
+    and build settings change. The package's part is added when it is first
+    asked for and only when the package was explored to the end (see explore).
     """
     path = exp/'population/js-module-access.json'
     timeout = config['runner']['timeouts']['compile']
@@ -175,12 +203,24 @@ def access(exp, config, context):
                     package_helper=hashlib.sha256(PACKAGE_ACCESS.read_bytes()+DEFINING_FILE.read_bytes()).hexdigest(),
                     listed=hashlib.sha256(STATEMENTS.read_bytes()).hexdigest())
     saved = read_json(path)
-    if saved is not None and saved.get('identity') == identity:
+    if saved is not None and saved.get('identity') != identity:
+        saved = None
+    if saved is not None and (not package or 'package' in saved):
         return saved
     root, ask = prober(exp, config)
+    if saved is None:
+        saved = dict(identity=identity, **probe(context, root, ask))
+        write_json(path, saved)
+    if package:
+        saved = dict(saved, **explore(context, root, ask, saved['tested'], timeout))
+        write_json(path, saved)
+    return saved
 
+
+def probe(context, root, ask):
+    """`modules`: how a test loads each scope module itself (see module_access); `tested`: where the function begins that each name's target tests there."""
     modules = {}
-    # Where the function begins that a name's target tests through its module file: (module key, name) -> site.
+    # module key -> name -> site: where the function begins that the name's target tests through its module file.
     tested = {}
     for module in context['modules']:
         file = module['file']
@@ -197,21 +237,41 @@ def access(exp, config, context):
             mine = [f for f in answer['functions'] if f['own'] and listed(f, scoped) == function['name']]
             declared = shortest([f['keys'] for f in mine], function['name'])
             if declared:
-                tested[module['key'], function['name']] = next(f['site'] for f in mine if f['keys'] == declared[0])
+                tested.setdefault(module['key'], {})[function['name']] = next(f['site'] for f in mine if f['keys'] == declared[0])
             functions.append(dict(name=function['name'], call=answer['variable']+member(found[0]) if found else None,
                                   own=answer['variable']+member(declared[0]) if declared else None))
         modules[module['key']] = dict(specifier=answer['specifier'], variable=answer['variable'], functions=functions)
-    named, loose = {}, {}
+    return dict(modules=modules, tested=tested)
+
+
+def explore(context, root, ask, tested, timeout):
+    """`package` and `paths`: the scope functions the package exposes (see package_access, package_paths).
+
+    package-access.js answers when it is done: with the functions it found, or
+    that the package does not load from a test's folder, which leaves no
+    function to reach through it. No answer means that it was stopped or ended
+    on the way (a getter that takes longer than the compile timeout, a
+    package that ends the process). That is not a package without functions:
+    Unexplored is raised and nothing is kept, so the next run explores again.
+    """
     answer = ask(PACKAGE_ACCESS, context['package'], *(str(root/module['file']) for module in context['modules']))
     names = [{function['name'] for function in module['functions']} for module in context['modules']]
     try:
-        exposed = [f for f in answer['functions']
-                   if isinstance(f['name'], str) and all(isinstance(k, str) for k in f['keys'])
-                   and all(isinstance(i, int) and 0 <= i < len(names) for i in f['files'])
-                   and isinstance(f['id'], int) and isinstance(f['own'], bool) and sited(f)
-                   and all(f[k] is None or isinstance(f[k], int) for k in ('line', 'place'))]
+        exposed = answer['functions'] if answer['loaded'] else []
+        whole = isinstance(answer['loaded'], bool) and isinstance(exposed, list) and all(
+            isinstance(f['name'], str) and all(isinstance(k, str) for k in f['keys'])
+            and all(isinstance(i, int) and 0 <= i < len(names) for i in f['files'])
+            and isinstance(f['id'], int) and isinstance(f['own'], bool) and sited(f)
+            and all(f[k] is None or isinstance(f[k], int) for k in ('line', 'place')) for f in exposed)
     except (KeyError, TypeError):
-        exposed = []
+        whole = False
+    if not whole:
+        raise Unexplored(
+            f"The functions that the package {context['package']} exposes could not be listed: the helper that loads the package at t "
+            f'and follows its properties did not finish within runner.timeouts.compile ({timeout} s), ended on the way or gave no '
+            'usable answer. No target was chosen and nothing was saved. Rerun generate; if loading the package and reading its '
+            'properties takes longer than the timeout, raise runner.timeouts.compile first.')
+    named, loose = {}, {}
 
     def only_path(key, function):
         # The functions that are one function of the source (`place`) are one target: a closure
@@ -237,16 +297,15 @@ def access(exp, config, context):
             # file gives a test or else the one these keys lead to. A file can list the name for
             # another function too (`function f` beside `exports.f = function`); that one is a
             # function of the file like any other that has only its paths.
-            site = tested.get((key, name), next(function['site'] for function in found if function['keys'] == keys))
+            through_module = tested.get(key, {})
+            site = through_module[name] if name in through_module else next(function['site'] for function in found if function['keys'] == keys)
             for function in found:
                 if None not in (site, function['site']) and function['site'] != site:
                     only_path(key, function)
     paths = {key: sorted((dict(keys=min(held(function['found']), key=lambda keys: (len(keys), len(member(keys)), keys)), line=function['line'])
                           for function in functions.values()), key=lambda function: function['keys'])
              for key, functions in loose.items()}
-    result = dict(identity=identity, modules=modules, package=package, paths=paths)
-    write_json(path, result)
-    return result
+    return dict(package=package, paths=paths)
 
 
 def module_access(exp, config, context):
@@ -276,7 +335,7 @@ def package_access(exp, config, context):
     file). A function defined anywhere else belongs to no module, whatever its
     name.
     """
-    return access(exp, config, context)['package']
+    return access(exp, config, context, package=True)['package']
 
 
 def package_paths(exp, config, context):
@@ -293,7 +352,7 @@ def package_paths(exp, config, context):
     a name for, when the name's own target tests the other one. No function
     is here that a listed name's target tests.
     """
-    return access(exp, config, context)['paths']
+    return access(exp, config, context, package=True)['paths']
 
 
 def explored_access(exp, config, context, api):

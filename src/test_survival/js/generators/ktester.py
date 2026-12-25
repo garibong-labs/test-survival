@@ -25,6 +25,7 @@ module file where a test can load that file and otherwise through the package
 under no name, by a path of properties through the package (context.reach_path).
 """
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from importlib.resources import files
 import json
 import math
@@ -272,25 +273,46 @@ def stored(ident):
     return re.sub(r'[^A-Za-z0-9_.-]', '_', ident).casefold()
 
 
-def stems(targets):
-    """The name each target's files go by within its module, for (module key, function name, path keys or None) in order.
+# A file system takes 255 bytes for one name. A target's id is part of longer names
+# (`ktester-repair-<id>-<attempt>`, `<id>.json.<random>.tmp`), the name of its test file
+# of `<name>.test.js.<random>.tmp`, and its module's key is a folder.
+ID_BYTES = 180
+NAME_BYTES = 120
 
-    A function the scope lists goes by its name and one that has only a path
-    by the path (context.path_name), as long as the id that makes, the module
-    key and this name joined by `.`, is the id of no target before it in the
-    round. Both parts can hold dots (`src.a` with `b.calc`, `src.a.b` with
-    `calc`), so a target whose id is taken gets a digest in its name.
+
+def fitted(name, limit=ID_BYTES):
+    """`name` when it has at most `limit` bytes, else what of it fits with a digest of all of it, in letters a folder name keeps."""
+    if len(name.encode()) <= limit:
+        return name
+    plain = re.sub(r'[^A-Za-z0-9_.-]', '_', name)
+    return f'{plain[:limit-17]}-{hashlib.sha256(name.encode()).hexdigest()[:16]}'
+
+
+def identified(targets):
+    """(name, id) of each target, for (module key, function name, path keys or None) in the order of the round.
+
+    The name is what the target's test file goes by in its module's folder: a
+    function the scope lists by its name and one that has only a path by the
+    path (context.path_name). The id is the module key and this name joined by
+    `.` (see fitted for one that is too long to be part of a file name), and
+    it is the id of no target before it in the round: both parts can hold dots
+    (`src.a` with `b.calc`, `src.a.b` with `calc`), so a target whose id is
+    taken gets a digest in its name.
     """
-    taken, names = set(), []
+    taken, found = set(), []
     for key, name, keys in targets:
-        stem, length = name if keys is None else path_name(keys), 8
-        while stored(f'{key}.{stem}') in taken:
+        whole = [name] if keys is None else keys
+        stem = name if keys is None else path_name(keys)
+        if len(stem.encode()) > NAME_BYTES:
+            stem = digested(whole)
+        length = 8
+        while stored(fitted(f'{key}.{stem}')) in taken:
             if length > 64:
                 raise RuntimeError(f'No file name tells the function {name} of {key} from the targets before it')
-            stem, length = digested([name] if keys is None else keys, length), length+4
-        taken.add(stored(f'{key}.{stem}'))
-        names.append(stem)
-    return names
+            stem, length = digested(whole, length), length+4
+        taken.add(stored(fitted(f'{key}.{stem}')))
+        found.append((stem, fitted(f'{key}.{stem}')))
+    return found
 
 
 class KTesterJavaScript:
@@ -327,14 +349,13 @@ class KTesterJavaScript:
                 called = '.'.join(path['keys']) or context['package']
                 targets.append((module, dict(name=called, access=None, aliases=[]), reach_path(context, module, path), path['keys']))
         # Every target of the round has its id before the first model call: the id names
-        # its calls, its record, its test file and the folder that file is repaired in.
-        named = stems([(module['key'], function['name'], keys) for module, function, _, keys in targets])
+        # its calls, its record and the folder its test file is repaired in.
+        named = identified([(module['key'], function['name'], keys) for module, function, _, keys in targets])
         # A generation is reused only for the same source and the same way of reaching
         # the function. Every saved one is checked before the first model call.
         jobs = []
-        for (module, function, how, _), stem in zip(targets, named):
-            function = dict(function, stem=stem)
-            ident = f'{module["key"]}.{stem}'
+        for (module, function, how, _), (stem, ident) in zip(targets, named):
+            function = dict(function, stem=stem, ident=ident)
             made_from = fingerprint(context, dict(module, reach=dict(loads=how['loads'], variable=how['variable'], call=how['call'])))
             saved = read_json(directory/'records'/f'{ident}.json')
             if saved is not None:
@@ -344,7 +365,7 @@ class KTesterJavaScript:
         # So is the first call of every target that was started and has no record yet:
         # its prompt is known before any response, and the later calls follow from it.
         for saved, _, module, function, how in jobs:
-            started = directory/'runs'/f'{module["key"]}.{function["stem"]}'/'init'
+            started = directory/'runs'/function['ident']/'init'
             if saved is None and (started/'request.json').exists():
                 try:
                     self.client.verify(self.setup(module, function, how, context)[-1], self.request(), started)
@@ -375,7 +396,7 @@ class KTesterJavaScript:
         return root, values, dependencies, rendered_context, template('init', context=rendered_context, **values)
 
     def process(self, directory, context, made_from, module, function, how):
-        ident = f'{module["key"]}.{function["stem"]}'
+        ident = function['ident']
         runs = directory/'runs'/ident
         calls = []
         root, values, dependencies, rendered_context, first = self.setup(module, function, how, context)
@@ -401,7 +422,7 @@ class KTesterJavaScript:
             code, added = framework, []
         # The file is evaluated at the same relative location it is screened
         # and measured at, so relative requires resolve the same way.
-        file = directory/'sources'/module['key']/f'{function["stem"]}.test.js'
+        file = directory/'sources'/fitted(module['key'])/f'{function["stem"]}.test.js'
         location = file.relative_to(directory.parent).as_posix()
         measured = root/GENERATED_DIR/self.group['name']/location
         rule = dict(exists=lambda path: (root/path).is_file(), resolve=node_resolver(measured.parent),

@@ -13,7 +13,10 @@
 // functions that are one function of the source (made several times, or built
 // into several places), and which function of the file it is: `placed`,
 // `site` and `declared`, as defining-file.js gives them.
-// No answer file is written when the package does not load.
+// The answer says `loaded: false`, and nothing else, when the package does not
+// load. No answer file is written when the helper does not get to its end
+// (it is stopped at the caller's timeout, or the package ends the process):
+// the caller must not take that for a package without functions.
 //
 // The properties followed are the ones testpilot2 follows when it explores a
 // package (src/exploreAPI.ts), so the two see the same functions: the
@@ -32,7 +35,7 @@ const load = require('module').createRequire(path.join(folder, 'test.js'));
 const scope = files.map(real);
 const definitions = new Definitions(runtime);
 let loaded;
-try { loaded = load(name); } catch (error) { process.exit(0); }
+try { loaded = load(name); } catch (error) { write(out, JSON.stringify({ loaded: false })); process.exit(0); }
 const functions = [];
 const known = new Map();   // function -> {id, files, line, place, placed, site, declared}
 const places = new Map();  // a function of the source -> number
@@ -79,11 +82,13 @@ for (let next = 0; next < queue.length; next += 1) {
       // A getter can hand out a promise that rejects; nobody else would handle it.
       try { Promise.prototype.then.call(item, undefined, () => {}); } catch (error) { /* left to the runtime */ }
     }
+    // Only a function is reported and only an object or a function is followed: a number of a long array is neither.
+    if (item === null || (typeof item !== 'object' && typeof item !== 'function')) continue;
     let held = false;
     try { held = Object.prototype.hasOwnProperty.call(value, key); } catch (error) { /* a proxy that does not say */ }
     queue.push([item, [...keys, key], held]);
   }
 }
-write(out, JSON.stringify({ functions }));
+write(out, JSON.stringify({ loaded: true, functions }));
 // A loaded package can keep the process alive (a timer, an open handle).
 process.exit(0);
