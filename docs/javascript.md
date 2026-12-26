@@ -34,6 +34,16 @@ This writes the JavaScript template. The settings that only JavaScript uses are 
 
 `survival.execution` must be `batch`.
 
+`survival.test_timeout` (seconds, an integer of 1 or more; leave the key out for none) is the time limit of tests in `survive` when that should not be `runner.timeouts.test_class`. That limit is part of every stage, because the developer run of `scope` and the KTester repair loop run tests under it as well, so changing it prepares, scopes and generates again. `survival.test_timeout` is part of `survive`, `cover` and `report` only: an experiment whose tests are generated can be measured under another limit, and `survival run <exp-dir> --stage survive` measures every group again at every commit (`t` too) without a model call. Use it when tests that never end fill the limit at every commit of a long range.
+
+What it sets is what `runner.timeouts.test_class` sets for the other runs, and no more:
+
+- It is the timeout Mocha starts with, for every test and every hook that sets none. It is not a ceiling: a test, hook or suite that sets its own (`this.timeout(5000)`, or `this.timeout(0)` for none) keeps it and can take longer, as far as the next rule lets it. A hook that runs into the limit fails like any failing hook, so the tests behind a `before` hook are counted as failed without running. A node-tap test has no timeout of its own.
+- A run that writes nothing for the limit plus 30 seconds (no file started to load, no test or hook started) is stopped and handled as a run that timed out (see below). This holds whatever timeout a test set for itself, so it ends a test that never returns, and no single test or hook runs longer than the limit plus 30 seconds.
+- The limit of a whole run is not taken from it: `runner.timeouts.test_class` for every file of the run plus 60 seconds, and never more than four times `runner.timeouts.build` (a `survival.test_timeout` above `runner.timeouts.test_class` takes its place there). A shorter `survival.test_timeout` therefore does not cut a file short whose many tests each finish in time.
+
+The developer denominator and the repaired KTester files were made under `runner.timeouts.test_class`. With a shorter `survival.test_timeout`, a test of theirs that takes longer and sets no timeout of its own fails in `survive` from `t` on, and so do the tests behind a hook that takes longer.
+
 ## How a commit is built and tested
 
 1. The commit is written to `work/js/checkouts/<index>` with `git archive`.
@@ -55,7 +65,7 @@ node-tap files run one at a time from the start, each in a Node process of its o
 
 Whenever generate runs again for a group that had stopped because its tests matched the number of developer tests (`rounds.until_dev_matched`), that stop is decided again against the current number, which a repeated scope can change. The rounds already generated stay; when their tests no longer match, generation continues with the next round. A run for one group (`--stage generate --group`) generates for that group only: while another group's stop no longer holds, the populations are not fixed and generate stays unfinished, so the next run continues that group.
 
-A test that never returns (an endless loop, for example `factorial(Infinity)`) cannot be timed out inside the Node process, and would hold the group's run until the limit of the whole run. The harness therefore writes a record whenever a file starts to load and a test or hook starts, and a run that writes nothing for `runner.timeouts.test_class` plus 30 seconds is stopped and handled as a run that timed out: the files are run one at a time, and the tests of a file that does not finish alone are `timeout`.
+A test that never returns (an endless loop, for example `factorial(Infinity)`) cannot be timed out inside the Node process, and would hold the group's run until the limit of the whole run. The harness therefore writes a record whenever a file starts to load and a test or hook starts, and a run that writes nothing for `runner.timeouts.test_class` (in `survive`, `survival.test_timeout` when it is set) plus 30 seconds is stopped and handled as a run that timed out: the files are run one at a time, and the tests of a file that does not finish alone are `timeout`.
 
 Mocha files are loaded the way the Mocha command line loads them: CommonJS with `require`, ES modules (including top-level `await`) with `import`. A failing Mocha hook fails the tests it belongs to: a `beforeEach` or `afterEach` hook fails the test it ran for, a `before` hook fails every test of its suite that did not run, and an `after` hook fails every test of its suite. Tests that Mocha skips after a failing hook are not reported and count as not executed.
 

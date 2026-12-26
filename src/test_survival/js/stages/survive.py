@@ -53,7 +53,8 @@ def run(exp, config):
         for group in groups:
             if current(index, group):
                 continue
-            methods, run = run_group(adapter, index, group, frozen[group], 'survive', production=production, restored=left)
+            methods, run = run_group(adapter, index, group, frozen[group], 'survive', production=production, restored=left,
+                                     test_timeout=config['survival']['test_timeout'])
             left = []
             # Test files that changed the package: what they changed was put back before the next file ran.
             restored = {'restored': run['restored']} if run['restored'] else {}

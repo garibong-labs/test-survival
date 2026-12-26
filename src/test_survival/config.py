@@ -240,6 +240,7 @@ SCHEMA = {
                    'matching': enum('none', 'none', 'subsample-to-dev'), 'exclude': Field(dict, {})},
     'survival': {'selection': enum('all', 'all', 'affected'), 'execution': enum('legacy', 'legacy', 'batch'), 'definition': enum('per-commit-fixed-denominator', 'per-commit-fixed-denominator'),
                  'flaky_rerun': integer(1, 0), 'build_fail': enum('carry-over', 'carry-over'),
+                 'test_timeout': integer(None, 1, True),
                  'environment_errors': {'patterns': Field(list, []), 'max_reruns': integer(3, 0),
                                         'backoff_seconds': Field(float, 5, minimum=0)}},
     'coverage': {'universe': enum('scope', 'scope', 'production'), 'changed_line': Field(bool, True), 'at_anchor': Field(bool, True),
@@ -486,6 +487,16 @@ def validate(data):
     language = c['project']['language']
     if (language == 'java') != (c['project']['build'] == 'maven'):
         raise ConfigError('project.language/project.build: implemented: java/maven, and javascript with npm, pnpm, yarn or auto')
+    # A key written without a value is the key left out, as a configuration
+    # written out with its defaults has it: it is dropped from the written
+    # keys, so it is never part of the survive, cover and report hashes.
+    if 'test_timeout' in data.get('survival', {}) and data['survival']['test_timeout'] is None:
+        del data['survival']['test_timeout']
+        if not data['survival']:
+            data.pop('survival')
+    if language != 'javascript' and c['survival']['test_timeout'] is not None:
+        raise ConfigError('survival.test_timeout is implemented for JavaScript only; Java tests run within '
+                          'runner.timeouts.test_class. Delete the key')
     if language == 'javascript':
         _javascript(c, data)
     module = Path(c['project']['module'])
