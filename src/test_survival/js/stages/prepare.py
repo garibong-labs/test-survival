@@ -33,7 +33,8 @@ def freeze_dev_tests(exp, config, adapter, sha):
     A node_modules folder in it is not copied as the checkout has it, since an
     install may have filled it. What the commit of t itself keeps in such a
     folder (modules the tests load, which no install makes) is taken from the
-    repository.
+    repository. The record names the kept modules that will not be placed,
+    because test-survival links a dependency of t or the package under their name.
     """
     js = config['javascript']
     source = adapter.root(0)/js['test_dir']
@@ -44,6 +45,9 @@ def freeze_dev_tests(exp, config, adapter, sha):
         shutil.rmtree(target)
     shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
     modules = adapter.copy_kept_modules(sha, js['test_dir'], target)
+    # A kept module that test-survival links another under the name of is not placed (see link_modules).
+    name = adapter.package_name(adapter.root(0))
+    replaced = adapter.kept_names(target, [*adapter.linkable(name, [adapter.root(0)/'node_modules']), name]) if modules else []
     rewrites = {}
     digest = hashlib.sha256()
     for path in sorted(p for p in target.rglob('*') if p.is_file()):
@@ -59,7 +63,7 @@ def freeze_dev_tests(exp, config, adapter, sha):
     package = json.loads((adapter.root(0)/'package.json').read_text())
     files = dev_test_files(exp, config)
     record = dict(sha256=digest.hexdigest(), module_type=package.get('type', 'commonjs'), files=files,
-                  rewrites=rewrites, import_rewrite=dict(js['import_rewrite']), modules=modules, frozen=now())
+                  rewrites=rewrites, import_rewrite=dict(js['import_rewrite']), modules=modules, replaced=replaced, frozen=now())
     write_json(exp/'dev/js-tests-t.json', record)
     if not files:
         raise RuntimeError(f'No developer test files match javascript.test_pattern {js["test_pattern"]} at the anchor')
@@ -97,6 +101,9 @@ def run(exp, config):
     frozen = freeze_dev_tests(exp, config, adapter, anchor_sha)
     kept = f', with {len(frozen["modules"])} files of the node_modules their folder keeps' if frozen['modules'] else ''
     log(exp, f'prepare: froze {len(frozen["files"])} developer test files of t{kept}', config)
+    if frozen['replaced']:
+        log(exp, 'prepare: kept modules with the name of a dependency of t or of the package are not placed, the link is: '
+            + ', '.join(frozen['replaced']), config)
 
     def build(row):
         index, sha = int(row['index']), row['sha']

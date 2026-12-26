@@ -29,8 +29,6 @@ LOCKFILES = (('pnpm-lock.yaml', 'pnpm'), ('yarn.lock', 'yarn'), ('package-lock.j
 INSTALL_INPUTS = ('package.json', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json',
                   '.npmrc', '.yarnrc', '.yarnrc.yml', 'pnpm-workspace.yaml', '.pnpmfile.cjs')
 GENERATED_DIR = '.survival-generated'
-# What makes a folder a module that Node loads by the folder's name.
-PACKAGE_ENTRIES = frozenset(('package.json', 'index.js', 'index.json', 'index.node'))
 # A test run is stopped when no test has started for the test_class limit plus
 # this many seconds.
 STALL_GRACE = 30
@@ -746,37 +744,31 @@ class JavaScriptAdapter:
                     (path/entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
         return path
 
-    def complete(self, kept, other):
-        """Give a module the test folder keeps what it lacks of the module test-survival links under that name.
+    @staticmethod
+    def gone(path):
+        """Remove what is at a path, a link as the link."""
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
 
-        Node looks in the test folder first and goes on to the next folder
-        for what it does not find there, so a kept `name/extra.js` leaves
-        `require('name')` to the dependency. One folder has to answer for both
-        here, since the dependencies of t are linked into the test folder: the
-        entries of the dependency that the kept folder lacks are linked into
-        it, folder by folder. A kept folder with a `package.json` or an index
-        file answers for itself and gets neither of the dependency.
-        """
-        if not (kept.is_dir() and other.is_dir()):
-            return
-        self.opened(kept)
-        names = {entry.name for entry in kept.iterdir()}
-        own = bool(names & PACKAGE_ENTRIES)
-        for entry in sorted(other.iterdir()):
-            if entry.name in names:
-                if entry.is_dir() and (kept/entry.name).is_dir():
-                    self.complete(kept/entry.name, entry)
-            elif not (own and entry.name in PACKAGE_ENTRIES):
-                (kept/entry.name).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
+    @staticmethod
+    def kept_names(folder, names):
+        """Which of these module names a test folder has in its own node_modules, at the top of it."""
+        return sorted(name for name in names if os.path.lexists(folder/'node_modules'/name))
 
     def link_modules(self, folder, root, sources, keep=False):
         """A test folder's own node_modules: the package itself and frozen test dependencies.
 
         With `keep`, the node_modules the folder has already stays: the modules
         a repository keeps in its test folder, frozen with the developer tests.
-        One that is a link becomes a folder of links (see `opened`), and a
-        kept module with the name of a dependency, or of the package, is
-        completed with it instead of being linked over (see `complete`).
+        One that is a link becomes a folder of links (see `opened`). A kept
+        module with the name of a dependency, or of the package, gives way to
+        the link, which is all there was under that name before modules were
+        kept. Node would take a file of the kept one and go on to the
+        dependency for a `require` it cannot answer (an `import` stops at the
+        kept one); here both would have to be one folder, and a merge of the
+        two loads files of one through the manifest of the other.
 
         Returns the names of the dependencies it linked.
         """
@@ -789,20 +781,17 @@ class JavaScriptAdapter:
             shutil.rmtree(modules)
         modules.mkdir(parents=True, exist_ok=True)
         name = self.package_name(root)
-        linked = []
-        for full, entry in {**self.linkable(name, sources), name: root}.items():
+        linked = self.linkable(name, sources)
+        for full, entry in {**linked, name: root}.items():
             place = modules/full
-            if place.parent != modules:
-                if os.path.lexists(place.parent):
+            if place.parent != modules:  # a scope folder: a kept one stays, as a folder
+                if place.parent.is_dir():
                     self.opened(place.parent)
                 else:
+                    self.gone(place.parent)
                     place.parent.mkdir()
-            if os.path.lexists(place):
-                self.complete(place, entry)
-            else:
-                place.symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
-                if full != name:
-                    linked.append(full)
+            self.gone(place)
+            place.symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
         return sorted(linked)
 
     def copy_kept_modules(self, sha, folder, target):
@@ -846,13 +835,6 @@ class JavaScriptAdapter:
                 place.chmod(0o755 if mode == b'100755' else 0o644)
         return sorted(relative.as_posix() for relative, _, _ in kept)
 
-    @staticmethod
-    def whole(path):
-        """Whether a kept module is there with the links test-survival put into it (absolute ones) all leading somewhere."""
-        if not path.is_dir():
-            return os.path.lexists(path)
-        return all(entry.exists() or not os.path.isabs(os.readlink(entry)) for entry in path.iterdir() if entry.is_symlink())
-
     def anchor_modules(self):
         """The dependencies of t, which the developer tests of t are linked to at every commit.
 
@@ -890,13 +872,9 @@ class JavaScriptAdapter:
         placed = read_json(marker, {})
         # Placed tests are used again only with every dependency of t linked and there: a
         # folder placed while t had none, or whose links lead nowhere now, is placed again.
-        # A dependency whose name the tests keep a module of is not linked but completes that
-        # module (see link_modules): there the links it was given have to lead somewhere.
-        names = sorted(self.linkable(self.package_name(root), [source]))
-        modules = target/'node_modules'
-        if (placed.get('sha256') == digest and target.is_dir() and placed.get('dependencies', placed.get('links')) == names
-                and all((modules/name).exists() for name in placed['links'])
-                and all(self.whole(modules/name) for name in set(names)-set(placed['links']))):
+        if (placed.get('sha256') == digest and target.is_dir()
+                and placed.get('links') == sorted(self.linkable(self.package_name(root), [source]))
+                and all((target/'node_modules'/name).exists() for name in placed['links'])):
             return target
         if target.is_symlink():
             target.unlink()
@@ -907,7 +885,7 @@ class JavaScriptAdapter:
             kind = read_json(self.exp/'dev/js-tests-t.json').get('module_type', 'commonjs')
             write_json(target/'package.json', dict(type=kind))
         links = self.link_modules(target, root, [source], keep=True)
-        write_json(marker, dict(sha256=digest, links=links, dependencies=names))
+        write_json(marker, dict(sha256=digest, links=links))
         return target
 
     def place_generated(self, index, group, files):

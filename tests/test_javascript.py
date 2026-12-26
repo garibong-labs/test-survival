@@ -3686,22 +3686,18 @@ def test_developer_tests_keep_the_modules_their_folder_has_in_the_repository(tmp
         # Loaded by name from a test file. Its own require is the import_rewrite key, and is not a test's.
         'test/node_modules/two/index.js': 'const two = require("../index.js");\nmodule.exports = () => two;\n',
         'test/node_modules/index.js': 'module.exports = 2;\n',
-        # The name of a dependency of t: in the project a test finds the one in its folder first.
-        'test/node_modules/anchor-helper/index.js': 'module.exports = () => "the test folder\'s";\n',
+        # In a scope folder, beside which a dependency of t of the same scope is linked.
+        'test/node_modules/@helpers/kept/index.js': 'module.exports = () => "kept";\n',
         # Below the test folder, found from a file beside it.
         'test/fixtures/node_modules/inner/index.js': 'module.exports = () => 3;\n',
         'test/fixtures/load.js': 'module.exports = require("inner");\n',
     }
 
     def first(repo):
-        (repo/'helper').mkdir()
-        (repo/'helper/package.json').write_text(json.dumps({'name': 'anchor-helper', 'version': '1.0.0', 'main': 'index.js'}))
-        (repo/'helper/index.js').write_text('module.exports = () => "the dependency";\n')
         (repo/'other').mkdir()
-        (repo/'other/package.json').write_text(json.dumps({'name': 'other-helper', 'version': '1.0.0', 'main': 'index.js'}))
+        (repo/'other/package.json').write_text(json.dumps({'name': '@helpers/other', 'version': '1.0.0', 'main': 'index.js'}))
         (repo/'other/index.js').write_text('module.exports = () => "other";\n')
-        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {
-            'anchor-helper': 'file:./helper', 'other-helper': 'file:./other'}}))
+        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {'@helpers/other': 'file:./other'}}))
         for path, text in kept.items():
             (repo/path).parent.mkdir(parents=True, exist_ok=True)
             (repo/path).write_text(text)
@@ -3713,8 +3709,8 @@ describe("mean", function () {
   it("averages", function () { assert.strictEqual(stats.mean([1, 3]), two()); });
   it("rejects empty input", function () { assert.throws(() => stats.mean([])); });
   it("loads the modules of its folder", function () {
-    assert.deepStrictEqual([require("anchor-helper")(), require("other-helper")(), require("./fixtures/load.js")()],
-      ["the test folder's", "other", 3]);
+    assert.deepStrictEqual([require("@helpers/kept")(), require("@helpers/other")(), require("./fixtures/load.js")()],
+      ["kept", "other", 3]);
   });
 });
 '''
@@ -3722,20 +3718,18 @@ describe("mean", function () {
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
     modules = sorted(path[len('test/'):] for path in kept if 'node_modules' in path)
     record = read_json(exp/'dev/js-tests-t.json')
-    assert record['modules'] == modules and record['files'] == ['mean.test.js']
+    assert (record['modules'], record['replaced'], record['files']) == (modules, [], ['mean.test.js'])
     assert record['rewrites'] == {'mean.test.js': 1}
     assert (exp/'dev/js-tests-t/node_modules/two/index.js').read_text() == kept['test/node_modules/two/index.js']
     # All three pass at t; at the last commit only the test of the changed function fails.
     assert alive_rows(exp) == [('3', '1'), ('2', '1')]
     assert [m['state'] for m in read_json(exp/'results/raw/2-dev.json')['methods']] == ['pass', 'fail', 'pass']
-    # The folder's own module is a folder, not a link to the dependency of that name; the other dependency is linked.
+    # The kept modules are folders; the dependency of t and the package are linked beside them.
     placed = exp/'work/js/checkouts/2/test/node_modules'
     marker = exp/'work/js/checkouts/2/.survival-dev-tests.json'
-    assert (placed/'anchor-helper').is_dir() and not (placed/'anchor-helper').is_symlink()
-    assert (placed/'other-helper').is_symlink() and (placed/'tiny-stats').is_symlink()
-    assert (read_json(marker)['links'], read_json(marker)['dependencies']) == (['other-helper'], ['anchor-helper', 'other-helper'])
-    # It has an index file, so it answers for its name itself: neither that nor the package.json of the dependency is linked in.
-    assert sorted(p.name for p in (placed/'anchor-helper').iterdir()) == ['index.js']
+    assert (placed/'@helpers/kept').is_dir() and not (placed/'@helpers/kept').is_symlink() and not (placed/'two').is_symlink()
+    assert (placed/'@helpers/other').is_symlink() and (placed/'tiny-stats').is_symlink()
+    assert read_json(marker)['links'] == ['@helpers/other']
     # Tests placed so are used again as they are.
     adapter = JavaScriptAdapter(exp, cfg.load(exp))
     before = marker.stat().st_mtime_ns
@@ -3750,54 +3744,92 @@ describe("mean", function () {
     assert freeze_dev_tests(exp, cfg.load(exp), adapter, sha)['modules'] == modules
     frozen = exp/'dev/js-tests-t'
     assert sorted(p.relative_to(frozen).as_posix() for p in frozen.rglob('*') if p.is_file() and 'node_modules' in p.parts) == modules
-    assert not (frozen/'node_modules/installed').exists() and not (frozen/'node_modules/other-helper').exists()
+    assert not (frozen/'node_modules/installed').exists() and not (frozen/'node_modules/@helpers/other').exists()
 
 
 @pytest.mark.javascript_integration
-def test_a_kept_module_leaves_what_it_lacks_to_the_dependency_of_t_of_its_name(tmp_path, monkeypatch):
+def test_a_kept_module_gives_way_to_the_dependency_of_t_of_its_name(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.io import read_json
+    package = json.dumps({'name': 'NAME', 'version': '1.0.0', 'main': 'lib/main.js'})
+
+    def first(repo):
+        # Two dependencies that only t has, and files the test folder keeps under their names. Node would take
+        # the kept file where there is one and the dependency otherwise; here the dependency of t is all there
+        # is under the name, as it was before modules were kept, and at every commit.
+        for path, text in {'widget/package.json': package.replace('NAME', 'widget'), 'widget/lib/main.js': 'module.exports = 42;\n',
+                           'gadget/package.json': package.replace('NAME', 'gadget'), 'gadget/lib/main.js': 'module.exports = 43;\n',
+                           # A file beside the dependency's, and one in the place of its entry.
+                           'test/node_modules/widget/extra.js': 'module.exports = "extra";\n',
+                           'test/node_modules/widget/lib/main.js': 'module.exports = 7;\n',
+                           # A manifest that names no entry: Node goes on to the dependency for the name.
+                           'test/node_modules/gadget/package.json': '{}\n'}.items():
+            (repo/path).parent.mkdir(parents=True, exist_ok=True)
+            (repo/path).write_text(text)
+        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {'widget': 'file:./widget', 'gadget': 'file:./gadget'}}))
+
+    def last(repo):
+        # The dependencies go; the source only gets a comment.
+        shutil.rmtree(repo/'widget')
+        shutil.rmtree(repo/'gadget')
+        (repo/'package.json').write_text(json.dumps(PACKAGE))
+        (repo/'src/stats.js').write_text('// the same functions\n'+SOURCE_V1)
+
+    dev = '''const assert = require("assert");
+describe("names the test folder keeps and t depends on", function () {
+  it("are the dependencies of t", function () {
+    assert.deepStrictEqual([require("widget"), require("widget/lib/main"), require("gadget")], [42, 42, 43]);
+    assert.ok(/\\/widget\\/lib\\/main\\.js$/.test(require.resolve("widget")) && !require.resolve("widget").includes("/test/"));
+  });
+  it("have no kept file", function () { assert.strictEqual(require("widget/extra"), "extra"); });
+});
+'''
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'names.test.js': dev}, first=first, last=last)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    record = read_json(exp/'dev/js-tests-t.json')
+    assert record['replaced'] == ['gadget', 'widget'] and 'node_modules/widget/extra.js' in record['modules']
+    assert 'not placed, the link is: gadget, widget' in (exp/'state/log.txt').read_text()
+    # The same verdicts at t and at the last commit, which no longer has the dependencies.
+    for index in (0, 2):
+        assert [m['state'] for m in read_json(exp/f'results/raw/{index}-dev.json')['methods']] == ['pass', 'fail']
+        placed = exp/f'work/js/checkouts/{index}/test/node_modules'
+        assert (placed/'widget').is_symlink() and (placed/'gadget').is_symlink()
+        assert read_json(exp/f'work/js/checkouts/{index}/.survival-dev-tests.json')['links'] == ['gadget', 'widget']
+    assert alive_rows(exp) == [('1', '1'), ('1', '1')]
+    # Nothing was removed from the frozen tests or from the dependency of t.
+    assert (exp/'dev/js-tests-t/node_modules/widget/extra.js').is_file()
+    assert sorted(p.name for p in (exp/'work/js/checkouts/0/node_modules/widget/').iterdir()) == ['lib', 'package.json']
+
+
+@pytest.mark.javascript_integration
+def test_a_kept_module_with_the_name_of_the_package_gives_way_to_the_checkout(tmp_path, monkeypatch):
     if not shutil.which('node') or not shutil.which('npm'):
         pytest.skip('Node.js and npm are required')
     from test_survival.io import read_json
 
     def first(repo):
-        # A dependency that only t has. The test folder keeps one more file under its name, and no more:
-        # Node finds that file there and goes on to the dependency for the name itself.
-        for path, text in {'widget/package.json': json.dumps({'name': 'widget', 'version': '1.0.0', 'main': 'lib/main.js'}),
-                           'widget/lib/main.js': 'module.exports = 42;\n', 'widget/lib/more.js': 'module.exports = "more";\n',
-                           'test/node_modules/widget/extra.js': 'module.exports = "extra";\n',
-                           'test/node_modules/widget/lib/own.js': 'module.exports = "own";\n'}.items():
-            (repo/path).parent.mkdir(parents=True, exist_ok=True)
-            (repo/path).write_text(text)
-        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {'widget': 'file:./widget'}}))
+        # The entry of the package is the source file, and the test folder keeps a file of t at the same place
+        # under the package's name. A test must load the commit's file by that name, never the kept one.
+        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'main': 'src/stats.js'}))
+        (repo/'test/node_modules/tiny-stats/src').mkdir(parents=True)
+        (repo/'test/node_modules/tiny-stats/src/stats.js').write_text(SOURCE_V1)
 
-    def last(repo):
-        # The dependency goes, with the files the test folder kept beside it in the repository's own copy.
-        shutil.rmtree(repo/'widget')
-        (repo/'package.json').write_text(json.dumps(PACKAGE))
-        (repo/'src/stats.js').write_text('// the same functions\n'+SOURCE_V1)
-
-    dev = '''const assert = require("assert");
-describe("widget", function () {
-  it("is the dependency by its name", function () { assert.strictEqual(require("widget"), 42); });
-  it("has the file the test folder keeps", function () { assert.strictEqual(require("widget/extra"), "extra"); });
-  it("has both in a folder they share", function () {
-    assert.deepStrictEqual([require("widget/lib/own"), require("widget/lib/more")], ["own", "more"]);
-  });
-});
-'''
-    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'widget.test.js': dev}, first=first, last=last)
+    dev = DEV_TEST.replace('it("averages"', 'it("is the checkout\'s", function () {\n'
+                           '    assert.ok(!require.resolve("../index.js").includes("/test/"), require.resolve("../index.js"));\n  });\n  it("averages"')
+    assert 'is the checkout' in dev
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'mean.test.js': dev}, first=first)
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
-    # At the last commit, which no longer has the dependency, the tests of t still load the widget of t.
-    assert alive_rows(exp) == [('3', '1'), ('3', '1')]
-    assert [m['state'] for m in read_json(exp/'results/raw/2-dev.json')['methods']] == ['pass', 'pass', 'pass']
-    placed = exp/'work/js/checkouts/2/test/node_modules/widget'
-    assert not placed.is_symlink() and not (placed/'extra.js').is_symlink() and (placed/'package.json').is_symlink()
-    assert not (placed/'lib').is_symlink() and (placed/'lib/main.js').is_symlink() and not (placed/'lib/own.js').is_symlink()
-    marker = read_json(exp/'work/js/checkouts/2/.survival-dev-tests.json')
-    assert (marker['links'], marker['dependencies']) == ([], ['widget'])
-    # Nothing was written into the frozen tests or into the dependency of t.
-    assert sorted(p.name for p in (exp/'dev/js-tests-t/node_modules/widget').iterdir()) == ['extra.js', 'lib']
-    assert sorted(p.name for p in (exp/'work/js/checkouts/0/node_modules/widget/').iterdir()) == ['lib', 'package.json']
+    assert read_json(exp/'dev/js-tests-t.json')['replaced'] == ['tiny-stats']
+    # The change of mean is seen: the test of empty input fails at the last commit and covers the changed line.
+    assert alive_rows(exp) == [('3', '1'), ('2', '1')]
+    assert [m['state'] for m in read_json(exp/'results/raw/2-dev.json')['methods']] == ['pass', 'pass', 'fail']
+    changed = (exp/'results/changed-lines.csv').read_text().splitlines()
+    row = dict(zip(changed[0].split(','), changed[-1].split(',')))
+    assert (row['all_executable'], row['all_dev_covered'], row['all_dev_covered_passing']) == ('1', '1', '0')
+    for index in (0, 2):
+        link = exp/f'work/js/checkouts/{index}/test/node_modules/tiny-stats'
+        assert link.is_symlink() and link.resolve() == (exp/f'work/js/checkouts/{index}').resolve()
 
 
 @pytest.mark.javascript_integration
