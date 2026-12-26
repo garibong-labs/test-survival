@@ -13,6 +13,7 @@ import subprocess
 import time
 
 import pytest
+import yaml
 
 from test_survival.config import ConfigError, validate
 from test_survival.js.common import classify, rewrite_imports, skip_reason, stem
@@ -3867,8 +3868,19 @@ def test_survive_test_timeout_is_part_of_survive_and_later_only(tmp_path):
     for value in (0, -1, '30', 1.5, True):
         with pytest.raises(ConfigError, match='survival.test_timeout'):
             hashes(test_timeout=value)
-    with pytest.raises(ConfigError, match='survival.test_timeout is implemented for JavaScript only'):
-        validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(tmp_path)}, 'survival': {'test_timeout': 30}})
+    # A key written without a value is not the key left out: it would be hashed. Refused as YAML gives it.
+    for text in ('test_timeout:', 'test_timeout: null', 'test_timeout: ~'):
+        written = yaml.safe_load('{execution: batch, '+text+' }')
+        assert written == {'execution': 'batch', 'test_timeout': None}
+        with pytest.raises(ConfigError, match='survival.test_timeout: expected an integer >= 1; delete the key'):
+            validate(javascript(project=project, generators=generators, survival=written))
+    # Java cannot use it, so there the key itself is refused, also blank, and nothing of it reaches a hash.
+    java = {'name': 'j', 'anchor': 't', 'project': {'repo': str(tmp_path)}}
+    for value in (30, None):
+        for execution in ('legacy', 'batch'):
+            with pytest.raises(ConfigError, match='survival.test_timeout is implemented for JavaScript only'):
+                validate({**java, 'survival': {'execution': execution, 'test_timeout': value}})
+    assert validate(java)['survival']['test_timeout'] is None
 
 
 def test_a_test_timeout_limits_one_test_and_not_the_whole_run(tmp_path, monkeypatch):
@@ -3900,6 +3912,51 @@ def test_a_test_timeout_limits_one_test_and_not_the_whole_run(tmp_path, monkeypa
     assert shorter == dict(test_ms=30000, run=120*2+60, quiet=30+STALL_GRACE)
     assert first == second == dict(test_ms=30000, run=120+60, quiet=30+STALL_GRACE)
     assert longer == dict(test_ms=200000, run=200*2+60, quiet=200+STALL_GRACE)
+    # The whole run is never given more than four times the build limit, as before.
+    calls.clear()
+    adapter.run_tests(1, 'many', 'mocha', base, [base/f'{n}.test.js' for n in range(40)], [], coverage=False, restore=False, test_timeout=30)
+    assert calls == [dict(test_ms=30000, run=600*4, quiet=30+STALL_GRACE)]
+
+
+OWN_LIMITS = """describe('limits', function () {
+  const later = (done) => setTimeout(done, 1350);
+  it('default', function (done) { later(done); });
+  it('own limit', function (done) { this.timeout(5000); later(done); });
+  it('no limit', function (done) { this.timeout(0); later(done); });
+});
+describe('slow hook', function () {
+  before(function (done) { setTimeout(done, 1350); });
+  it('instant', function () {});
+});
+describe('slow hook with its own limit', function () {
+  before(function (done) { this.timeout(5000); setTimeout(done, 1350); });
+  it('instant', function () {});
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_a_test_timeout_is_the_default_of_tests_and_hooks_that_set_none(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    (base/'own.test.js').write_text(OWN_LIMITS)
+    titles = ['limits > default', 'limits > own limit', 'limits > no limit', 'slow hook > instant', 'slow hook with its own limit > instant']
+    rows = [dict(id=f'own.test.js::{title}', file='own.test.js') for title in titles]
+
+    def states(**limit):
+        run = adapter.run_tests(1, 'own', 'mocha', base, [base/'own.test.js'], [], coverage=False, restore=False, **limit)
+        assert not run['timeouts'] and not run['crashes']
+        return [(m['state'], 'Timeout of 1000ms exceeded' in m.get('message', '')) for m in classify(rows, run)]
+
+    assert states() == [('pass', False)]*5
+    # As with runner.timeouts.test_class, the limit is the one Mocha gives a test or a hook that sets none:
+    # a test with a limit of its own keeps it, and a hook that runs into the default fails the tests behind it.
+    assert states(test_timeout=1) == [('fail', True), ('pass', False), ('pass', False), ('fail', True), ('pass', False)]
 
 
 SLOW_GENERATED = """const assert = require('assert');

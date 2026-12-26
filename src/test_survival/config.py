@@ -487,10 +487,17 @@ def validate(data):
     language = c['project']['language']
     if (language == 'java') != (c['project']['build'] == 'maven'):
         raise ConfigError('project.language/project.build: implemented: java/maven, and javascript with npm, pnpm, yarn or auto')
+    # The written key, whatever its value: a blank one would be part of the
+    # survive, cover and report hashes like a number.
+    if 'test_timeout' in data.get('survival', {}):
+        if language != 'javascript':
+            raise ConfigError('survival.test_timeout is implemented for JavaScript only; Java tests run within '
+                              'runner.timeouts.test_class. Delete the key')
+        if c['survival']['test_timeout'] is None:
+            raise ConfigError('survival.test_timeout: expected an integer >= 1; delete the key to run survive within '
+                              'runner.timeouts.test_class')
     if language == 'javascript':
         _javascript(c, data)
-    elif c['survival']['test_timeout'] is not None:
-        raise ConfigError('survival.test_timeout is implemented for JavaScript only; Java tests run within runner.timeouts.test_class')
     module = Path(c['project']['module'])
     if module.is_absolute() or '..' in module.parts:
         raise ConfigError('project.module: expected a relative path without ..')

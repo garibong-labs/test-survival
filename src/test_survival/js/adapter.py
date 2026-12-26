@@ -29,8 +29,8 @@ LOCKFILES = (('pnpm-lock.yaml', 'pnpm'), ('yarn.lock', 'yarn'), ('package-lock.j
 INSTALL_INPUTS = ('package.json', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json',
                   '.npmrc', '.yarnrc', '.yarnrc.yml', 'pnpm-workspace.yaml', '.pnpmfile.cjs')
 GENERATED_DIR = '.survival-generated'
-# A test run is stopped when no test has started for the limit of one test
-# plus this many seconds.
+# A test run is stopped when no test has started for the test limit plus this
+# many seconds.
 STALL_GRACE = 30
 
 
@@ -840,8 +840,10 @@ class JavaScriptAdapter:
 
         ui is the Mocha interface the files are written for (bdd, tdd, exports).
 
-        test_timeout is the seconds one test may take when that is not
-        runner.timeouts.test_class (survive with survival.test_timeout).
+        test_timeout takes the place of runner.timeouts.test_class as the
+        timeout Mocha gives a test or hook that sets none and as the time after
+        which a run that starts nothing is stopped (survive with
+        survival.test_timeout). The limit of the whole run is not taken from it.
 
         The run starts from the checkout as its build left it and leaves it so
         (restore_tree): what a file wrote into the package is put back after
@@ -929,9 +931,8 @@ class JavaScriptAdapter:
         write_json(folder/'spec.json', spec)
         Path(spec['out']).unlink(missing_ok=True)
         # The limit of the whole run guards the process, not a test: a shorter
-        # limit for one test does not shorten it, so that limit changes the
-        # verdict only of a test that itself takes longer and of a run that
-        # stops moving.
+        # limit for tests does not shorten it, so a file of many tests that
+        # each finish in time is not cut short.
         timeout = max(limit, usual)*max(len(files), 1)+60
         timeout = min(timeout, self.config['runner']['timeouts']['build']*4)
         # The harness writes a record whenever a file starts to load and a test

@@ -232,8 +232,8 @@ def run_group(adapter, index, group, rows, label, *, coverage=True, production=N
     it: a run that was stopped can have left a file of the package removed, and
     the production files are listed from the checkout. `restored` is what the
     caller put back itself before it listed them; with what is put back here it
-    opens the run's `restored`. `test_timeout` is the seconds one test may
-    take when that is not runner.timeouts.test_class.
+    opens the run's `restored`. `test_timeout` is the test limit
+    of the run when that is not runner.timeouts.test_class (adapter.run_tests).
     """
     exp, config = adapter.exp, adapter.config
     files = group_files(exp, config, group, rows)
