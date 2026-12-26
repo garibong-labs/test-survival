@@ -8,15 +8,16 @@ by a group when a test of the group that ran there executed it, and covered
 
 A line that ran outside every test (while the test files and the package
 loaded, in a hook) is no test's line. It is covered by the group when a test
-ran in the process it ran in, and covered "passing" when a test of that process
-passed: `outside` of a survive row lists such lines with the test files of
-their processes.
+ran to its end in the process it ran in, and covered "passing" when a test of
+that process passed: `outside` of a survive row lists such lines with the test
+files of their processes (rules/coverage.py outside_lines).
 """
 from ...config import group_names
 from ...io import read_csv, read_json, result_exists, write_csv, write_json
 from ...pipeline import log
 from ...report import per_test
 from ...rules.commits import coverage_indices
+from ...rules.coverage import outside_lines
 from ...rules.survival import NOT_RUN
 from ...stages.cover import aggregate, changed_lines
 from ...stages.survive import skipped_commits
@@ -30,23 +31,16 @@ def line_maps(exp, config, adapter, index, files, groups, frozen):
     for group in groups:
         raw = read_json(exp/f'results/raw/{index}-{group}.json')
         covered, passing = set(), set()
-        file_of = {row['id']: row['file'] for row in frozen[group]}
-        ran, passed = set(), set()  # test files with a test that ran, that passed
         for method in raw['methods']:
             if method['state'] in NOT_RUN:
                 continue
             lines = {tuple(line) for line in method.get('lines', [])} & known
             covered |= lines
-            ran.add(file_of[method['id']])
             if method['state'] == 'pass':
                 passing |= lines
-                passed.add(file_of[method['id']])
-        for process in raw.get('outside', []):
-            lines = {tuple(line) for line in process['lines']} & known
-            if not ran.isdisjoint(process['files']):
-                covered |= lines
-            if not passed.isdisjoint(process['files']):
-                passing |= lines
+        outside, outside_passing = outside_lines(raw, frozen[group])
+        covered |= outside & known
+        passing |= outside_passing & known
         write_json(exp/f'results/raw-coverage/{index}-{group}.json',
                    dict(index=index, group=group, status='evaluated', execution='batch', files=sorted(universe['files']),
                         parse_errors=universe['errors'], universe=[list(c) for c in coordinates]), compress=True)

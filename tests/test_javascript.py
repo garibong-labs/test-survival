@@ -3779,22 +3779,26 @@ def test_cover_counts_outside_lines_for_the_tests_of_their_process(tmp_path, mon
         def universe(self, index, files):
             return dict(files={'src/m.js': dict(lines=[1, 2, 3, 4, 5])}, errors={})
 
-    ids = ['pass.js::p', 'fail.js::f', 'broken.js::b', 'late.js::t']
+    ids = ['pass.js::p', 'fail.js::f', 'broken.js::b', 'late.js::t', 'hook.js::h', 'empty.js::e ${n}']
     frozen = {'g': [dict(id=i, file=i.split('::')[0]) for i in ids]}
     write_json(exp/'results/raw/0-g.json', dict(methods=[
-        dict(id='pass.js::p', state='pass', lines=[['src/m.js', 1]]),
-        dict(id='fail.js::f', state='fail', lines=[]),
+        dict(id='pass.js::p', state='pass', lines=[['src/m.js', 1]], ran=True),
+        dict(id='fail.js::f', state='fail', lines=[], ran=True),
         dict(id='broken.js::b', state='compile-fail'),
-        dict(id='late.js::t', state='timeout')],
+        dict(id='late.js::t', state='timeout'),
+        # Counted as failed without running: a "before" hook failed, a loop declared no test.
+        dict(id='hook.js::h', state='fail', lines=[]),
+        dict(id='empty.js::e ${n}', state='fail', lines=[], instances=0)],
         outside=[dict(files=['pass.js'], lines=[['src/m.js', 2], ['other.js', 9]]),
                  dict(files=['fail.js'], lines=[['src/m.js', 3]]),
-                 # The file did not load: none of its tests ran, so what its process executed is not the group's.
-                 dict(files=['broken.js'], lines=[['src/m.js', 4]])]), compress=True)
+                 # No test of these files ran to its end, so what their processes executed is not the group's.
+                 dict(files=['broken.js'], lines=[['src/m.js', 4]]),
+                 dict(files=['hook.js', 'empty.js'], lines=[['src/m.js', 5]])]), compress=True)
     cover.line_maps(exp, config, Adapter(), 0, ['src/m.js'], ['g'], frozen)
     rows = {int(r['line']): (r['covered'], r['covered_passing']) for r in read_csv(exp/'results/coverage/0-g-lines.csv')}
     assert rows == {1: ('yes', 'yes'), 2: ('yes', 'yes'), 3: ('yes', 'no'), 4: ('no', 'no'), 5: ('no', 'no')}
     # A row saved before these lines were recorded has none.
-    write_json(exp/'results/raw/0-g.json', dict(methods=[dict(id='pass.js::p', state='pass', lines=[['src/m.js', 1]])]), compress=True)
+    write_json(exp/'results/raw/0-g.json', dict(methods=[dict(id='pass.js::p', state='pass', lines=[['src/m.js', 1]], ran=True)]), compress=True)
     cover.line_maps(exp, config, Adapter(), 0, ['src/m.js'], ['g'], dict(g=frozen['g'][:1]))
     assert [r['covered'] for r in read_csv(exp/'results/coverage/0-g-lines.csv')] == ['yes', 'no', 'no', 'no', 'no']
 
@@ -3839,3 +3843,87 @@ def test_an_experiment_measured_before_outside_lines_were_kept_is_measured_again
     again = measured()
     assert set(again) == set(rows) and all(again[name] != rows[name] for name in rows)
     assert responses == {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')}
+
+
+# A test's own run is never outside a test, also when the test does not reach its end.
+OUTSIDE_UNFINISHED = """const m = require('../src/m.js');
+describe('retried', function () {
+  this.retries(1);
+  let attempt = 0;
+  afterEach(() => { m.teardown(); });
+  it('passes', () => {});
+  it('fails twice', () => { if (attempt++ === 0) m.f(); throw new Error('no'); });
+});
+describe('setup', () => {
+  describe('throws', () => {
+    beforeEach(() => { m.unused(); throw new Error('setup'); });
+    it('never runs', () => {});
+  });
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_a_test_that_does_not_reach_its_end_leaves_nothing_outside(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.js.stages.population import units
+    never = "const m = require('../src/m.js');\ndescribe('B', () => {\n  before(() => { throw new Error('setup'); });\n  it('never', () => {});\n});\n"
+    empty = "const m = require('../src/m.js');\ndescribe('C', () => {\n  for (const n of []) { it(`never ${n}`, () => {}); }\n});\n"
+    crash = "const m = require('../src/m.js');\nit('fails', () => { throw new Error('no'); });\nit('exits', () => { m.f(); process.exit(0); });\n"
+    texts = {'a.test.js': OUTSIDE_UNFINISHED, 'b.test.js': never, 'c.test.js': empty}
+    adapter, base = outside_package(tmp_path, {**texts, 'd.test.js': crash})
+    files = [base/'t'/name for name in texts]
+    run = adapter.run_tests(1, 'alone', 'mocha', base, files, ['src/m.js'], coverage=True, alone=True)
+    assert {i: (u['state'], u['ran'], u['lines']) for i, u in run['units'].items()} == {
+        't/a.test.js::retried > passes': ('pass', True, []),
+        # Mocha reports the last attempt, which did not call f.
+        't/a.test.js::retried > fails twice': ('fail', True, []),
+        't/a.test.js::setup > throws > never runs': ('fail', False, []),
+        't/b.test.js::B > never': ('fail', False, [])}
+    loaded = [['src/m.js', n] for n in (1, 2, 3, 6, 9, 12)]
+    # What the first attempt (4) and the failing "before each" hook (13) ran is left out; the
+    # "after each" hook after each attempt (10) is outside a test.
+    assert sorted(run['outside'].values(), key=lambda e: e['files']) == [
+        dict(files=['t/a.test.js'], lines=sorted(loaded+[['src/m.js', 10]])),
+        dict(files=['t/b.test.js', 't/c.test.js'], lines=loaded)]
+    expected = [row for name, text in texts.items() for row in units('t/'+name, text)]
+    methods = {m['id']: m for m in classify(expected, run)}
+    # Counted as failed, and did not run: a failing hook, a loop that declared no test.
+    assert {i: (m['state'], m.get('ran')) for i, m in methods.items()} == {
+        't/a.test.js::retried > passes': ('pass', True), 't/a.test.js::retried > fails twice': ('fail', True),
+        't/a.test.js::setup > throws > never runs': ('fail', None), 't/b.test.js::B > never': ('fail', None),
+        't/c.test.js::C > never ${n}': ('fail', None)}
+    from test_survival.rules.coverage import outside_lines
+    covered, passing = outside_lines(dict(methods=list(methods.values()), outside=list(run['outside'].values())), expected)
+    # Only the process of a.test.js ran a test to its end; the files that loaded the module and ran none add nothing.
+    assert sorted(covered) == sorted(passing) == [('src/m.js', n) for n in (1, 2, 3, 6, 9, 10, 12)]
+
+    # A crash is another case: the process ended while a test ran. The tests that ended before it are known.
+    run = adapter.run_tests(1, 'crash', 'mocha', base, [base/'t/d.test.js'], ['src/m.js'], coverage=True, alone=True)
+    methods = classify(units('t/d.test.js', crash), run)
+    assert [(m['state'], m.get('ran')) for m in methods] == [('fail', True), ('error', None)] and list(run['crashes']) == ['t/d.test.js']
+    assert list(run['outside'].values()) == [dict(files=['t/d.test.js'], lines=loaded)]
+
+
+@pytest.mark.javascript_integration
+def test_a_changed_line_that_only_runs_while_the_package_loads_reaches_the_report(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+
+    def last(repo):
+        (repo/'src/stats.js').write_text(SOURCE_V1.replace('module.exports = { mean, sum };', 'module.exports = { sum, mean };'))
+
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, last=last)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    with (exp/'results/changed-lines.csv').open() as stream:
+        row = list(csv.DictReader(stream))[-1]
+    # Both groups load the package, so both cover the changed line, with passing tests.
+    assert [row[key] for key in ('all_executable', 'all_dev_covered', 'all_dev_covered_passing', 'all_ouedraogo_covered',
+                                 'all_ouedraogo_covered_passing')] == ['1', '1', '1', '1', '1']
+    # No test owns it: the per-test files hold the tests' own lines.
+    with (exp/'results/per-test-changed-lines-commits.csv').open() as stream:
+        commits = list(csv.DictReader(stream))
+    assert [(r['group'], r['executable'], r['union_covered'], r['touching']) for r in commits] == [
+        ('dev', '1', '0', '0'), ('ouedraogo', '1', '0', '0')]
+    assert '0 / 1' in (exp/'results/table6-per-test-changed-line-coverage.md').read_text()

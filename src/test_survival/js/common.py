@@ -90,6 +90,11 @@ def classify(expected, run):
     loop) passes when all of them pass, otherwise it takes the first other
     state; its lines are theirs together and `instances` counts them.
 
+    `ran` marks a unit bound to a test that ran to its end (the harness says so
+    for each test; a test that a failing hook kept from running is reported as
+    failed and did not run). Coverage reads it: the lines that ran outside
+    every test count for the tests that ran in their process.
+
     A unit no test is bound to did not run. Its file failed to load
     (compile-fail), its process timed out or crashed (that state), or it is
     missing from a file that loaded (a hook failed or the run stopped early):
@@ -102,6 +107,8 @@ def classify(expected, run):
         return len(titles) == len(row['titles']) and all(
             (re.fullmatch(p, t) if p is not None else t == literal)
             for p, literal, t in zip(row['patterns'], row['titles'], titles))
+    def ran(units):
+        return {'ran': True} if any(u.get('ran', True) for u in units) else {}
     bound = {row['id']: [] for row in expected}
     taken = set()
     declared = {}
@@ -132,7 +139,8 @@ def classify(expected, run):
         units = bound[row['id']]
         if len(units) == 1 and not row.get('patterns'):
             unit = units[0]
-            methods.append(dict(id=row['id'], state=unit['state'], message=unit.get('message', ''), lines=unit.get('lines') or []))
+            methods.append(dict(id=row['id'], state=unit['state'], message=unit.get('message', ''), lines=unit.get('lines') or [],
+                                **ran([unit])))
         elif units:
             failing = next((u for u in units if u['state'] != 'pass'), None)
             lines, seen = [], set()
@@ -141,7 +149,8 @@ def classify(expected, run):
                     if tuple(line) not in seen:
                         seen.add(tuple(line)); lines.append(line)
             methods.append(dict(id=row['id'], state=failing['state'] if failing else 'pass', instances=len(units),
-                                message=f"{failing['id']}: {failing.get('message', '')}" if failing else '', lines=lines))
+                                message=f"{failing['id']}: {failing.get('message', '')}" if failing else '', lines=lines,
+                                **ran(units)))
         elif row['file'] in run['load_errors']:
             methods.append(dict(id=row['id'], state='compile-fail', message=run['load_errors'][row['file']]))
         elif row['file'] in run['timeouts']:
