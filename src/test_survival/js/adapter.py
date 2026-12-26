@@ -12,7 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import signal
 import stat as stat_module
@@ -727,28 +727,168 @@ class JavaScriptAdapter:
         found.pop(name, None)
         return found
 
-    def link_modules(self, folder, root, sources):
+    @staticmethod
+    def opened(path):
+        """Turn a folder that is a link into a folder of links to what it leads to.
+
+        Entries can then be added beside them without writing where the link
+        leads. A module found through such a folder is the same file as
+        through the link.
+        """
+        if path.is_symlink():
+            target = Path(os.path.realpath(path))
+            path.unlink()
+            path.mkdir()
+            if target.is_dir():
+                for entry in sorted(target.iterdir()):
+                    (path/entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+        return path
+
+    @staticmethod
+    def gone(path):
+        """Remove what is at a path, a link as the link."""
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+
+    @staticmethod
+    def in_the_way(place, listed):
+        """What a node_modules folder has where a link is to stand.
+
+        An entry of that name, and a file Node loads for the name before it
+        looks at a folder: the name with one extension (`widget.js` for
+        `widget`; which extensions are tried depends on the loaders a test
+        registers). `listed` keeps the entries of the folders looked at, as
+        they were before any link was put there.
+        """
+        parent = place.parent
+        if parent not in listed:
+            listed[parent] = sorted(os.listdir(parent)) if parent.is_dir() else []
+        prefix = place.name+'.'
+        return [parent/name for name in listed[parent]
+                if name == place.name or (name.startswith(prefix) and '.' not in name[len(prefix):] and (parent/name).is_file())]
+
+    @staticmethod
+    def module_folders(folder):
+        """The node_modules folders a test folder has for its own files, its top one first.
+
+        Not those inside a node_modules folder: no test file is resolved from there.
+        """
+        found = []
+        for here, directories, _ in os.walk(folder):
+            if 'node_modules' in directories:
+                found.append(Path(here)/'node_modules')
+                directories.remove('node_modules')
+        return sorted(found, key=lambda path: (len(path.parts), path))
+
+    def kept_names(self, folder, names):
+        """What a test folder keeps in the way of links of these names, as paths below it.
+
+        In its top node_modules, where the links stand, and in one further
+        down, which Node looks in first for the test files beside it.
+        """
+        listed = {}
+        return sorted(path.relative_to(folder).as_posix() for modules in self.module_folders(folder)
+                      for name in names for path in self.in_the_way(modules/name, listed))
+
+    def clear_names(self, folder, names):
+        """Remove what a test folder keeps further down in the way of links of these names (see `kept_names`).
+
+        A folder that is a link is opened first, so nothing is removed where it leads.
+        """
+        for modules in self.module_folders(folder):
+            if modules == folder/'node_modules':
+                continue  # where the links stand: link_modules cleared their places
+            listed = {}
+            for name in names:
+                kept = self.in_the_way(modules/name, listed)
+                if kept:
+                    self.opened(modules)
+                    if (modules/name).parent != modules:
+                        self.opened((modules/name).parent)
+                    for path in kept:
+                        self.gone(path)
+
+    def link_modules(self, folder, root, sources, keep=False):
         """A test folder's own node_modules: the package itself and frozen test dependencies.
+
+        With `keep`, the node_modules the folder has already stays: the modules
+        a repository keeps in its test folder, frozen with the developer tests.
+        One that is a link becomes a folder of links (see `opened`). A kept
+        module with the name of a dependency, or of the package, gives way to
+        the link (see `in_the_way`), which is all there was under that name
+        before modules were kept. Node would take a file of the kept one and go on to the
+        dependency for a `require` it cannot answer (an `import` stops at the
+        kept one); here both would have to be one folder, and a merge of the
+        two loads files of one through the manifest of the other.
 
         Returns the names of the dependencies it linked.
         """
         modules = folder/'node_modules'
-        if modules.is_symlink():
+        if keep and os.path.lexists(modules):
+            self.opened(modules)
+        elif modules.is_symlink():
             modules.unlink()
         elif modules.exists():
             shutil.rmtree(modules)
-        modules.mkdir(parents=True)
+        modules.mkdir(parents=True, exist_ok=True)
         name = self.package_name(root)
         linked = self.linkable(name, sources)
-        for full, entry in linked.items():
-            (modules/full).parent.mkdir(exist_ok=True)
-            (modules/full).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
-        target = modules/name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        target.symlink_to(root.resolve(), target_is_directory=True)
+        listed = {}
+        for full, entry in {**linked, name: root}.items():
+            place = modules/full
+            if place.parent != modules:  # a scope folder: a kept one stays, as a folder
+                if place.parent.is_dir():
+                    self.opened(place.parent)
+                else:
+                    self.gone(place.parent)
+                    place.parent.mkdir()
+            for kept in self.in_the_way(place, listed):
+                self.gone(kept)
+            place.symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
         return sorted(linked)
+
+    def copy_kept_modules(self, sha, folder, target):
+        """Copy what a commit keeps in node_modules folders below a folder of the package.
+
+        The files and links the commit tracks there (modules a test folder
+        brings along for its tests to load, which no install makes) are written
+        below `target` from the tree of the commit, not from the checkout: an
+        install may have added to such a folder, a checkout whose test folder
+        was replaced by the developer tests of t no longer has them, and an
+        archive of the commit leaves out what is marked `export-ignore`.
+        Returns their paths below the folder.
+        """
+        base = PurePosixPath(self.package_path(folder))
+        listing = subprocess.run(['git', '-C', str(self.repo), 'ls-tree', '-r', '-z', sha, '--', str(base)], capture_output=True)
+        kept = []
+        if listing.returncode == 0:
+            for entry in listing.stdout.split(b'\0'):
+                head, _, path = entry.partition(b'\t')
+                fields = head.split()
+                if len(fields) == 3 and fields[0] in (b'100644', b'100755', b'120000'):
+                    relative = PurePosixPath(os.fsdecode(path)).relative_to(base)
+                    if 'node_modules' in relative.parts:
+                        kept.append((relative, fields[0], fields[2]))
+        if not kept:
+            return []
+        blobs = subprocess.run(['git', '-C', str(self.repo), 'cat-file', '--batch'], input=b''.join(blob+b'\n' for _, _, blob in kept),
+                               capture_output=True, check=True).stdout
+        at = 0
+        for relative, mode, blob in kept:
+            end = blobs.index(b'\n', at)
+            size = int(blobs[at:end].split()[2])
+            data = blobs[end+1:end+1+size]
+            at = end+1+size+1
+            place = target/relative
+            place.parent.mkdir(parents=True, exist_ok=True)
+            if mode == b'120000':
+                os.symlink(os.fsdecode(data), place)
+            else:
+                place.write_bytes(data)
+                place.chmod(0o755 if mode == b'100755' else 0o644)
+        return sorted(relative.as_posix() for relative, _, _ in kept)
 
     def anchor_modules(self):
         """The dependencies of t, which the developer tests of t are linked to at every commit.
@@ -799,7 +939,8 @@ class JavaScriptAdapter:
         if not (target/'package.json').exists():
             kind = read_json(self.exp/'dev/js-tests-t.json').get('module_type', 'commonjs')
             write_json(target/'package.json', dict(type=kind))
-        links = self.link_modules(target, root, [source])
+        links = self.link_modules(target, root, [source], keep=True)
+        self.clear_names(target, [*links, self.package_name(root)])
         write_json(marker, dict(sha256=digest, links=links))
         return target
 
