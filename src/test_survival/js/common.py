@@ -95,6 +95,12 @@ def classify(expected, run):
     failed and did not run). Coverage reads it: the lines that ran outside
     every test count for the tests that ran in their process.
 
+    A test of `ended` ran to its end, and the process exited early before its
+    pass was confirmed: the harness gives no verdict and no lines for it. It is
+    bound like a reported test and gives its unit `ran` and nothing else: the
+    unit's state is the one of a unit no test is bound to (the crash), so
+    whether a test ran does not depend on the verdict it would have had.
+
     A unit no test is bound to did not run. Its file failed to load
     (compile-fail), its process timed out or crashed (that state), or it is
     missing from a file that loaded (a hook failed or the run stopped early):
@@ -109,34 +115,39 @@ def classify(expected, run):
             for p, literal, t in zip(row['patterns'], row['titles'], titles))
     def ran(units):
         return {'ran': True} if any(u.get('ran', True) for u in units) else {}
+    reported = dict(run['units'])
+    for unit_id, unit in run.get('ended', {}).items():
+        reported.setdefault(unit_id, dict(unit, withheld=True))
     bound = {row['id']: [] for row in expected}
     taken = set()
     declared = {}
     for row in expected:
         if row.get('line'):
             declared.setdefault((row['file'], row['line'], row.get('column')), []).append(row)
-    for unit_id, unit in run['units'].items():
+    for unit_id, unit in reported.items():
         rows = [r for r in declared.get((unit.get('file'), unit.get('line'), unit.get('column')), []) if fits(r, unit)]
         if rows:
             bound[next((r for r in rows if r['id'] == unit_id), rows[0])['id']].append(unit)
             taken.add(unit_id)
     def free(row, unit_id):
-        unit = run['units'][unit_id]
+        unit = reported[unit_id]
         return unit_id not in taken and (not row.get('line') or unit.get('line') is None)
     ids = {row['id'] for row in expected}
     for row in expected:
         if bound[row['id']]:
             continue
-        if row['id'] in run['units'] and free(row, row['id']):
-            bound[row['id']].append(run['units'][row['id']])
+        if row['id'] in reported and free(row, row['id']):
+            bound[row['id']].append(reported[row['id']])
             taken.add(row['id'])
     for row in expected:
         if not bound[row['id']] and row.get('patterns'):
-            bound[row['id']] = [u for i, u in run['units'].items()
+            bound[row['id']] = [u for i, u in reported.items()
                                 if i not in ids and free(row, i) and u.get('file') == row['file'] and fits(row, u)]
     methods = []
     for row in expected:
-        units = bound[row['id']]
+        # Only tests with a verdict judge the unit; a withheld one adds `ran` below.
+        withheld = [u for u in bound[row['id']] if u.get('withheld')]
+        units = [u for u in bound[row['id']] if not u.get('withheld')]
         if len(units) == 1 and not row.get('patterns'):
             unit = units[0]
             methods.append(dict(id=row['id'], state=unit['state'], message=unit.get('message', ''), lines=unit.get('lines') or [],
@@ -161,6 +172,8 @@ def classify(expected, run):
             methods.append(dict(id=row['id'], state='fail', message='not executed: a hook failed or the run stopped early', lines=[]))
         if row.get('patterns') and not units:
             methods[-1]['instances'] = 0
+        if withheld:
+            methods[-1]['ran'] = True
     return methods
 
 

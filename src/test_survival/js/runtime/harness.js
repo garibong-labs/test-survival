@@ -10,6 +10,8 @@
 // The output file receives one JSON object per line: {"event": "load-error"},
 // {"event": "unit"} for every finished test, {"event": "outside"} with the
 // production lines that ran outside every test, and {"event": "done"} at the end.
+// After a premature exit a test that had passed gets {"event": "ended"} in place
+// of its verdict: it ran to its end, and that is all that is said about it.
 // {"event": "start", "file": ...} is written at once whenever a file starts to
 // load and a test or hook starts to run. Verdicts are written only when the run
 // ends, so these records are how the adapter sees that the run still moves, and
@@ -86,10 +88,13 @@ function declaration(file) {
 
 function flush() {
   for (const unit of buffered.splice(0)) {
-    if (premature && unit.state === 'pass') continue;
-    emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '), titles: unit.titles,
-           line: unit.at ? unit.at.line : null, column: unit.at ? unit.at.column : null,
-           state: unit.state, message: unit.message, lines: unit.lines, ran: unit.ran === true });
+    const named = { id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '), titles: unit.titles,
+                    line: unit.at ? unit.at.line : null, column: unit.at ? unit.at.column : null };
+    // The pass is not confirmed, so no verdict and no lines are written for it.
+    // That the test ran to its end is known whatever its verdict would have been:
+    // the lines that ran outside every test count for the tests that ran.
+    if (premature && unit.state === 'pass') emit({ event: 'ended', ...named });
+    else emit({ event: 'unit', ...named, state: unit.state, message: unit.message, lines: unit.lines, ran: unit.ran === true });
   }
   writeOutside();
 }

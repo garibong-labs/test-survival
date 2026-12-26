@@ -854,15 +854,19 @@ class JavaScriptAdapter:
         and load the same package keeps those lines once. A process that was
         stopped wrote none.
 
+        `ended` holds the tests that ran to their end and whose verdict the
+        harness withheld because the process then exited early: {id: row}, with
+        no state and no lines.
+
         Returns {'units': {id: row}, 'load_errors': {file: message},
         'timeouts': [file], 'crashes': {file: excerpt}, 'restored': [...],
-        'outside': {...}}.
+        'outside': {...}, 'ended': {id: row}}.
         """
         runs = self.work/'runs'/label
         if runs.exists():
             shutil.rmtree(runs)
         runs.mkdir(parents=True)
-        result = dict(units={}, load_errors={}, timeouts=[], crashes={}, restored=[], outside={})
+        result = dict(units={}, load_errors={}, timeouts=[], crashes={}, restored=[], outside={}, ended={})
         if not files:
             return result
 
@@ -902,6 +906,8 @@ class JavaScriptAdapter:
         for row in run['units']:
             result['units'].setdefault(row['id'], row)
         result['load_errors'].update(run['load_errors'])
+        for row in run['ended']:
+            result['ended'].setdefault(row['id'], row)
         if run['outside'] is not None:
             key = hashlib.sha256(json.dumps(run['outside']).encode()).hexdigest()
             result['outside'].setdefault(key, dict(files=[], lines=run['outside']))['files'].extend(run['files'])
@@ -936,6 +942,7 @@ class JavaScriptAdapter:
                     load_errors={e['file']: e['message'] for e in events if e.get('event') == 'load-error'},
                     files=[Path(f).relative_to(base).as_posix() for f in files],
                     outside=next((e['lines'] for e in events if e.get('event') == 'outside'), None),
+                    ended=[e for e in events if e.get('event') == 'ended'],
                     done=any(e.get('event') == 'done' for e in events), exit=run['exit_code'],
                     excerpt=tail(folder/'output.log', 2000))
 

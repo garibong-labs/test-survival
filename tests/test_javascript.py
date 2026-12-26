@@ -770,7 +770,7 @@ def test_tap_files_run_alone_and_mocha_files_together(tmp_path, monkeypatch):
         calls.append((folder.name, [f.name for f in files], ui))
         unit = f'{files[0].name}::runs'
         return dict(units=[dict(id=unit, file=files[0].name, state='pass')], load_errors={}, done=True, exit=0, excerpt='',
-                    files=[f.name for f in files], outside=None)
+                    files=[f.name for f in files], outside=None, ended=[])
 
     monkeypatch.setattr(adapter, '_harness', harness)
     run = adapter.run_tests(1, 'tap', 'tap', base, files, [], coverage=False)
@@ -3870,9 +3870,12 @@ def test_a_test_that_does_not_reach_its_end_leaves_nothing_outside(tmp_path):
     from test_survival.js.stages.population import units
     never = "const m = require('../src/m.js');\ndescribe('B', () => {\n  before(() => { throw new Error('setup'); });\n  it('never', () => {});\n});\n"
     empty = "const m = require('../src/m.js');\ndescribe('C', () => {\n  for (const n of []) { it(`never ${n}`, () => {}); }\n});\n"
-    crash = "const m = require('../src/m.js');\nit('fails', () => { throw new Error('no'); });\nit('exits', () => { m.f(); process.exit(0); });\n"
+    # A process that exits early, after a test that failed (d), after one that passed (e), before any test ended (f).
+    crash = "const m = require('../src/m.js');\nit('ended', () => { m.setup();%s });\nit('exits', () => { m.f(); process.exit(1); });\n"
+    crashes = {'d.test.js': crash % " throw new Error('no');", 'e.test.js': crash % '',
+               'f.test.js': "const m = require('../src/m.js');\nit('exits', () => { m.f(); process.exit(1); });\nit('never', () => {});\n"}
     texts = {'a.test.js': OUTSIDE_UNFINISHED, 'b.test.js': never, 'c.test.js': empty}
-    adapter, base = outside_package(tmp_path, {**texts, 'd.test.js': crash})
+    adapter, base = outside_package(tmp_path, {**texts, **crashes})
     files = [base/'t'/name for name in texts]
     run = adapter.run_tests(1, 'alone', 'mocha', base, files, ['src/m.js'], coverage=True, alone=True)
     assert {i: (u['state'], u['ran'], u['lines']) for i, u in run['units'].items()} == {
@@ -3899,11 +3902,32 @@ def test_a_test_that_does_not_reach_its_end_leaves_nothing_outside(tmp_path):
     # Only the process of a.test.js ran a test to its end; the files that loaded the module and ran none add nothing.
     assert sorted(covered) == sorted(passing) == [('src/m.js', n) for n in (1, 2, 3, 6, 9, 10, 12)]
 
-    # A crash is another case: the process ended while a test ran. The tests that ended before it are known.
-    run = adapter.run_tests(1, 'crash', 'mocha', base, [base/'t/d.test.js'], ['src/m.js'], coverage=True, alone=True)
-    methods = classify(units('t/d.test.js', crash), run)
-    assert [(m['state'], m.get('ran')) for m in methods] == [('fail', True), ('error', None)] and list(run['crashes']) == ['t/d.test.js']
-    assert list(run['outside'].values()) == [dict(files=['t/d.test.js'], lines=loaded)]
+    # A crash is another case: the process ended while a test ran. A test that ended before it ran to its end
+    # whatever its verdict: the failed one is reported, the passed one gets no verdict (teardown that never ran
+    # could undo the pass) and no lines, and both are known to have run.
+    run = adapter.run_tests(1, 'crash', 'mocha', base, [base/'t'/name for name in crashes], ['src/m.js'], coverage=True, alone=True)
+    assert sorted(run['crashes']) == ['t/d.test.js', 't/e.test.js', 't/f.test.js'] and not run['timeouts']
+    assert {i: u['state'] for i, u in run['units'].items()} == {'t/d.test.js::ended': 'fail'}
+    assert {i: sorted(u) for i, u in run['ended'].items()} == {'t/e.test.js::ended': ['column', 'event', 'file', 'id', 'line', 'title', 'titles']}
+    expected = [row for name, text in crashes.items() for row in units('t/'+name, text)]
+    methods = {m['id']: m for m in classify(expected, run)}
+    assert {i: (m['state'], m.get('ran'), m.get('lines')) for i, m in methods.items()} == {
+        't/d.test.js::ended': ('fail', True, [['src/m.js', 7]]), 't/d.test.js::exits': ('error', None, None),
+        't/e.test.js::ended': ('error', True, None), 't/e.test.js::exits': ('error', None, None),
+        't/f.test.js::exits': ('error', None, None), 't/f.test.js::never': ('error', None, None)}
+    # What the test that was cut short ran (4) is not outside a test.
+    assert list(run['outside'].values()) == [dict(files=['t/d.test.js', 't/e.test.js', 't/f.test.js'], lines=loaded)]
+
+    def counted(*files):
+        rows = [row for row in expected if row['file'] in files]
+        raw = dict(methods=[methods[row['id']] for row in rows], outside=list(run['outside'].values()))
+        covered, passing = outside_lines(raw, rows)
+        return len(covered), len(passing)
+
+    # The lines of the process count the same after the pass as after the failure, and never as covered by passing
+    # tests; a process that exited before any test ended adds nothing.
+    assert counted('t/d.test.js') == counted('t/e.test.js') == (len(loaded), 0)
+    assert counted('t/f.test.js') == (0, 0)
 
 
 @pytest.mark.javascript_integration
