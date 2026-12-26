@@ -17,7 +17,6 @@ import shutil
 import signal
 import stat as stat_module
 import subprocess
-import tarfile
 import threading
 import time
 
@@ -30,6 +29,8 @@ LOCKFILES = (('pnpm-lock.yaml', 'pnpm'), ('yarn.lock', 'yarn'), ('package-lock.j
 INSTALL_INPUTS = ('package.json', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json',
                   '.npmrc', '.yarnrc', '.yarnrc.yml', 'pnpm-workspace.yaml', '.pnpmfile.cjs')
 GENERATED_DIR = '.survival-generated'
+# What makes a folder a module that Node loads by the folder's name.
+PACKAGE_ENTRIES = frozenset(('package.json', 'index.js', 'index.json', 'index.node'))
 # A test run is stopped when no test has started for the test_class limit plus
 # this many seconds.
 STALL_GRACE = 30
@@ -729,77 +730,128 @@ class JavaScriptAdapter:
         return found
 
     @staticmethod
-    def holds(folder, full):
-        """Whether a test folder has a module of this name in a node_modules folder of its own.
+    def opened(path):
+        """Turn a folder that is a link into a folder of links to what it leads to.
 
-        A node_modules that is itself a link is not the folder's own: it is replaced.
+        Entries can then be added beside them without writing where the link
+        leads. A module found through such a folder is the same file as
+        through the link.
         """
-        modules = folder/'node_modules'
-        return not modules.is_symlink() and os.path.lexists(modules/full)
+        if path.is_symlink():
+            target = Path(os.path.realpath(path))
+            path.unlink()
+            path.mkdir()
+            if target.is_dir():
+                for entry in sorted(target.iterdir()):
+                    (path/entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+        return path
+
+    def complete(self, kept, other):
+        """Give a module the test folder keeps what it lacks of the module test-survival links under that name.
+
+        Node looks in the test folder first and goes on to the next folder
+        for what it does not find there, so a kept `name/extra.js` leaves
+        `require('name')` to the dependency. One folder has to answer for both
+        here, since the dependencies of t are linked into the test folder: the
+        entries of the dependency that the kept folder lacks are linked into
+        it, folder by folder. A kept folder with a `package.json` or an index
+        file answers for itself and gets neither of the dependency.
+        """
+        if not (kept.is_dir() and other.is_dir()):
+            return
+        self.opened(kept)
+        names = {entry.name for entry in kept.iterdir()}
+        own = bool(names & PACKAGE_ENTRIES)
+        for entry in sorted(other.iterdir()):
+            if entry.name in names:
+                if entry.is_dir() and (kept/entry.name).is_dir():
+                    self.complete(kept/entry.name, entry)
+            elif not (own and entry.name in PACKAGE_ENTRIES):
+                (kept/entry.name).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
 
     def link_modules(self, folder, root, sources, keep=False):
         """A test folder's own node_modules: the package itself and frozen test dependencies.
 
-        With `keep`, the node_modules the folder has already stays (the modules
-        a repository keeps in its test folder, frozen with the developer tests),
-        and a name it holds is not linked over, the package's own name
-        included: the tests find it as they do in the project, where the test
-        folder is looked in before the package's dependencies.
+        With `keep`, the node_modules the folder has already stays: the modules
+        a repository keeps in its test folder, frozen with the developer tests.
+        One that is a link becomes a folder of links (see `opened`), and a
+        kept module with the name of a dependency, or of the package, is
+        completed with it instead of being linked over (see `complete`).
 
         Returns the names of the dependencies it linked.
         """
         modules = folder/'node_modules'
-        if modules.is_symlink():
+        if keep and os.path.lexists(modules):
+            self.opened(modules)
+        elif modules.is_symlink():
             modules.unlink()
-        elif modules.exists() and not keep:
+        elif modules.exists():
             shutil.rmtree(modules)
         modules.mkdir(parents=True, exist_ok=True)
         name = self.package_name(root)
-        linked = {full: entry for full, entry in self.linkable(name, sources).items() if not self.holds(folder, full)}
-        for full, entry in linked.items():
-            (modules/full).parent.mkdir(exist_ok=True)
-            (modules/full).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
-        if not self.holds(folder, name):
-            target = modules/name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.symlink_to(root.resolve(), target_is_directory=True)
+        linked = []
+        for full, entry in {**self.linkable(name, sources), name: root}.items():
+            place = modules/full
+            if place.parent != modules:
+                if os.path.lexists(place.parent):
+                    self.opened(place.parent)
+                else:
+                    place.parent.mkdir()
+            if os.path.lexists(place):
+                self.complete(place, entry)
+            else:
+                place.symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
+                if full != name:
+                    linked.append(full)
         return sorted(linked)
 
     def copy_kept_modules(self, sha, folder, target):
         """Copy what a commit keeps in node_modules folders below a folder of the package.
 
-        The files and links of the commit there (modules a test folder brings
-        along for its tests to load, which no install makes) are written below
-        `target` from the repository, not from the checkout: an install may
-        have added to such a folder, and a checkout whose test folder was
-        replaced by the developer tests of t no longer has them. Returns their
-        paths below the folder.
+        The files and links the commit tracks there (modules a test folder
+        brings along for its tests to load, which no install makes) are written
+        below `target` from the tree of the commit, not from the checkout: an
+        install may have added to such a folder, a checkout whose test folder
+        was replaced by the developer tests of t no longer has them, and an
+        archive of the commit leaves out what is marked `export-ignore`.
+        Returns their paths below the folder.
         """
         base = PurePosixPath(self.package_path(folder))
-        if subprocess.run(['git', '-C', str(self.repo), 'cat-file', '-e', f'{sha}:{base}'], capture_output=True).returncode != 0:
-            return []  # nothing of the folder is the commit's (a build made it)
-        archive = subprocess.Popen(['git', '-C', str(self.repo), 'archive', '--format=tar', sha, '--', str(base)], stdout=subprocess.PIPE)
+        listing = subprocess.run(['git', '-C', str(self.repo), 'ls-tree', '-r', '-z', sha, '--', str(base)], capture_output=True)
         kept = []
-        with tarfile.open(fileobj=archive.stdout, mode='r|') as tar:
-            for member in tar:
-                if not (member.isfile() or member.issym()):
-                    continue  # the folders, those above the folder among them
-                relative = PurePosixPath(member.name).relative_to(base)
-                if 'node_modules' not in relative.parts:
-                    continue
-                place = target/relative
-                place.parent.mkdir(parents=True, exist_ok=True)
-                if member.issym():
-                    os.symlink(member.linkname, place)
-                else:
-                    with tar.extractfile(member) as data, open(place, 'wb') as out:
-                        shutil.copyfileobj(data, out)
-                    os.chmod(place, member.mode & 0o777)
-                kept.append(relative.as_posix())
-        archive.stdout.close()
-        if archive.wait() != 0:
-            raise JavaScriptError(f'git archive failed for {sha}')
-        return sorted(kept)
+        if listing.returncode == 0:
+            for entry in listing.stdout.split(b'\0'):
+                head, _, path = entry.partition(b'\t')
+                fields = head.split()
+                if len(fields) == 3 and fields[0] in (b'100644', b'100755', b'120000'):
+                    relative = PurePosixPath(os.fsdecode(path)).relative_to(base)
+                    if 'node_modules' in relative.parts:
+                        kept.append((relative, fields[0], fields[2]))
+        if not kept:
+            return []
+        blobs = subprocess.run(['git', '-C', str(self.repo), 'cat-file', '--batch'], input=b''.join(blob+b'\n' for _, _, blob in kept),
+                               capture_output=True, check=True).stdout
+        at = 0
+        for relative, mode, blob in kept:
+            end = blobs.index(b'\n', at)
+            size = int(blobs[at:end].split()[2])
+            data = blobs[end+1:end+1+size]
+            at = end+1+size+1
+            place = target/relative
+            place.parent.mkdir(parents=True, exist_ok=True)
+            if mode == b'120000':
+                os.symlink(os.fsdecode(data), place)
+            else:
+                place.write_bytes(data)
+                place.chmod(0o755 if mode == b'100755' else 0o644)
+        return sorted(relative.as_posix() for relative, _, _ in kept)
+
+    @staticmethod
+    def whole(path):
+        """Whether a kept module is there with the links test-survival put into it (absolute ones) all leading somewhere."""
+        if not path.is_dir():
+            return os.path.lexists(path)
+        return all(entry.exists() or not os.path.isabs(os.readlink(entry)) for entry in path.iterdir() if entry.is_symlink())
 
     def anchor_modules(self):
         """The dependencies of t, which the developer tests of t are linked to at every commit.
@@ -838,10 +890,13 @@ class JavaScriptAdapter:
         placed = read_json(marker, {})
         # Placed tests are used again only with every dependency of t linked and there: a
         # folder placed while t had none, or whose links lead nowhere now, is placed again.
-        # A dependency whose name the frozen tests hold themselves is not linked (see link_modules).
-        links = sorted(name for name in self.linkable(self.package_name(root), [source]) if not self.holds(frozen, name))
-        if (placed.get('sha256') == digest and target.is_dir() and placed.get('links') == links
-                and all((target/'node_modules'/name).exists() for name in placed['links'])):
+        # A dependency whose name the tests keep a module of is not linked but completes that
+        # module (see link_modules): there the links it was given have to lead somewhere.
+        names = sorted(self.linkable(self.package_name(root), [source]))
+        modules = target/'node_modules'
+        if (placed.get('sha256') == digest and target.is_dir() and placed.get('dependencies', placed.get('links')) == names
+                and all((modules/name).exists() for name in placed['links'])
+                and all(self.whole(modules/name) for name in set(names)-set(placed['links']))):
             return target
         if target.is_symlink():
             target.unlink()
@@ -852,7 +907,7 @@ class JavaScriptAdapter:
             kind = read_json(self.exp/'dev/js-tests-t.json').get('module_type', 'commonjs')
             write_json(target/'package.json', dict(type=kind))
         links = self.link_modules(target, root, [source], keep=True)
-        write_json(marker, dict(sha256=digest, links=links))
+        write_json(marker, dict(sha256=digest, links=links, dependencies=names))
         return target
 
     def place_generated(self, index, group, files):
