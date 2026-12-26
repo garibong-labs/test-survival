@@ -5,6 +5,11 @@ ran at an evaluated index with at least one executable changed line: passing
 or failing, executed there or carried by affected selection. Compile failures
 and absent methods did not run and form no pair.
 
+A JavaScript group's changed-line coverage also holds the lines that ran
+outside every test (rules/coverage.py outside_lines). They are no method's
+lines, so they are in no pair and not in `union_covered`; the union is checked
+against the group's coverage with them added.
+
 A method whose record holds no lines at all (a JavaScript test of a file that
 timed out or crashed: the process ended before its lines were written) forms
 no pair either. Its lines are unknown, not empty, so a break there is counted
@@ -23,7 +28,7 @@ import tempfile
 from ..config import group_names
 from ..denominators import frozen_population
 from ..io import read_csv, read_json, resolve_path, write_csv
-from ..rules.coverage import coordinates
+from ..rules.coverage import coordinates, outside_lines
 from ..rules.survival import NOT_RUN
 
 PAIRS=['index','sha','group','id','state','executable','covered']
@@ -121,7 +126,8 @@ def build(exp, config):
                         total[1]+=1
                         if (g,t['id'],index) in wanted:
                             touched.add((g,t['id'],index))
-                if len(union) != int(row[f'{part}_{g}_covered']):
+                beside={(f,n) for f,n in outside_lines(raw,frozen[g])[0] if n in executable.get(f,())}
+                if len(union|beside) != int(row[f'{part}_{g}_covered']):
                     raise RuntimeError(f'Per-test union differs from changed-lines.csv at index {index} for {g}')
                 touching=[n for n in covered if n]
                 commits.append(dict(index=index,sha=row['sha'],group=g,executable=count,union_covered=len(union),executed=len(covered),

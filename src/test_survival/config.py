@@ -441,6 +441,15 @@ GENERATED_RULE = 'process-per-file'
 # record. Part of the identity of survive and the stages after it wherever
 # generated tests are measured, and of every saved measurement.
 CHECKOUT_RULE = 'restored-to-the-build-on-record'
+# JavaScript coverage keeps the production lines that run outside every test
+# (while the test files and the package load, in "before all", "after all" and
+# "after each" hooks) and counts them for the group whose tests ran in that
+# process. Before, they were dropped, so a top-level statement of a module was
+# a group's line only when one of its tests loaded the module again inside its
+# body, and groups were compared on unequal terms. Part of the identity of
+# survive (which records these lines) and the stages after it for every
+# JavaScript experiment, and of every saved measurement.
+OUTSIDE_RULE = 'lines-outside-tests-kept'
 LAST_SCREEN_COMMIT = '90066f8'
 
 
@@ -813,6 +822,8 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
             data = {**data, 'mocha_rule': MOCHA_RULE}
         if index >= 5 and c.get('generators'):
             data = {**data, 'generated_rule': GENERATED_RULE, 'checkout_rule': CHECKOUT_RULE}
+        if index >= 5:
+            data = {**data, 'outside_rule': OUTSIDE_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
     return data

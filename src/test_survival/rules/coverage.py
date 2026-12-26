@@ -30,6 +30,34 @@ def coordinates(exp, index, groups):
     raise ValueError(f'Missing production line universe at measured index {index}')
 
 
+def outside_lines(raw, rows):
+    """(covered, passing): the lines of a survive row that ran outside every test.
+
+    A JavaScript row lists under `outside` the production lines that ran while
+    the test files and the package loaded and in hooks, with the test files of
+    the process they ran in. Such lines are no test's lines. They count for the
+    group when a test of one of those files ran to its end at the commit (`ran`
+    of its method), and as covered by passing tests when one of them passed.
+    A file that failed to load, or none of whose tests ran (a failing "before"
+    hook, a loop that declared no test), adds nothing. rows are the group's
+    frozen units, which name the file of each id. A Java row has no such lines.
+    """
+    covered, passing = set(), set()
+    if not raw.get('outside'):
+        return covered, passing
+    file_of = {row['id']: row['file'] for row in rows}
+    members = [m for m in raw['methods'] if m.get('ran') and m['state'] not in NOT_RUN]
+    ran = {file_of[m['id']] for m in members}
+    passed = {file_of[m['id']] for m in members if m['state'] == 'pass'}
+    for process in raw['outside']:
+        lines = {(file, int(line)) for file, line in process['lines']}
+        if not ran.isdisjoint(process['files']):
+            covered |= lines
+        if not passed.isdisjoint(process['files']):
+            passing |= lines
+    return covered, passing
+
+
 def projected_lines(row, universe):
     """Keep origin coordinates that still exist in the current executable universe."""
     lines = row.get('lines')

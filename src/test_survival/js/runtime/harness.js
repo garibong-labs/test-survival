@@ -8,7 +8,10 @@
 // ui is the Mocha interface the files are written for: "bdd" (the default),
 // "tdd" or "exports". The adapter gives a tap run one file at a time.
 // The output file receives one JSON object per line: {"event": "load-error"},
-// {"event": "unit"} for every finished test, and {"event": "done"} at the end.
+// {"event": "unit"} for every finished test, {"event": "outside"} with the
+// production lines that ran outside every test, and {"event": "done"} at the end.
+// After a premature exit a test that had passed gets {"event": "ended"} in place
+// of its verdict: it ran to its end, and that is all that is said about it.
 // {"event": "start", "file": ...} is written at once whenever a file starts to
 // load and a test or hook starts to run. Verdicts are written only when the run
 // ends, so these records are how the adapter sees that the run still moves, and
@@ -55,8 +58,10 @@ function unitId(file, titles) {
 // so only failures are written then; the file's other tests count as crashed.
 const buffered = [];
 
+// ran: the test ran to its end. A test that a failing hook kept from running, or
+// whose "before each" hook failed, is reported as failed and did not run.
 function record(file, titles, state, failure, at) {
-  buffered.push({ file, titles, at, state, message: state === 'pass' ? '' : failure || '', lines: coverage.take() });
+  buffered.push({ file, titles, at, state, message: state === 'pass' ? '' : failure || '', lines: coverage.take(), ran: true });
 }
 
 // Where a test was declared in its test file: the line and column (1-based,
@@ -83,11 +88,46 @@ function declaration(file) {
 
 function flush() {
   for (const unit of buffered.splice(0)) {
-    if (premature && unit.state === 'pass') continue;
-    emit({ event: 'unit', id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '), titles: unit.titles,
-           line: unit.at ? unit.at.line : null, column: unit.at ? unit.at.column : null,
-           state: unit.state, message: unit.message, lines: unit.lines });
+    const named = { id: unitId(unit.file, unit.titles), file: unit.file, title: unit.titles.join(' > '), titles: unit.titles,
+                    line: unit.at ? unit.at.line : null, column: unit.at ? unit.at.column : null };
+    // The pass is not confirmed, so no verdict and no lines are written for it.
+    // That the test ran to its end is known whatever its verdict would have been:
+    // the lines that ran outside every test count for the tests that ran.
+    if (premature && unit.state === 'pass') emit({ event: 'ended', ...named });
+    else emit({ event: 'unit', ...named, state: unit.state, message: unit.message, lines: unit.lines, ran: unit.ran === true });
   }
+  writeOutside();
+}
+
+// The production lines of the run that no test owns: what ran while the test
+// files loaded (the top of a test file loads the package, so the top-level
+// statements of its modules run there, once for the whole process), in "before
+// all" and "after all" hooks, in "after each" hooks, and between the subtests of
+// a tap test. A test's lines hold what ran from its start to its end ("before
+// each" hooks included), so without this record a line that only ever runs
+// outside a test would count for a group only when one of its tests happens to
+// load a module again inside its body. Written once, when the run ends.
+//
+// What a test ran is never outside a test, also when the test did not reach its
+// end: `running` is the Mocha test that started and has not ended, and what ran
+// since it started is dropped when its attempt is given up (a retry, a failing
+// "before each" hook, a skip while it runs) or the run ends first. After a
+// premature exit what ran since the last test started or ended is left out as
+// well: it may be the rest of a test that was cut short.
+let outsideWritten = false;
+let running = null;
+function writeOutside() {
+  if (outsideWritten || !spec.coverage) return;
+  outsideWritten = true;
+  if (!premature && !running) coverage.aside();
+  emit({ event: 'outside', lines: coverage.outside() });
+}
+
+// The test that started did not reach its end: drop what ran since it started.
+function giveUp() {
+  if (!running) return;
+  coverage.reset();
+  running = null;
 }
 
 // A test that calls process.exit ends the run early. Such a run is not
@@ -178,7 +218,7 @@ async function runMocha() {
     if (unit) {
       if (unit.state === 'pass') { unit.state = 'fail'; unit.message = text; }
     } else {
-      units.set(test, { file: fileOf(test), titles: test.titlePath(), at: test.__survivalAt, state: 'fail', message: text, lines: [] });
+      units.set(test, { file: fileOf(test), titles: test.titlePath(), at: test.__survivalAt, state: 'fail', message: text, lines: [], ran: false });
     }
   };
   const settle = () => {
@@ -203,18 +243,28 @@ async function runMocha() {
   });
   const abort = runner.abort;
   runner.abort = function () { givenUp = true; return abort.apply(this, arguments); };
-  runner.on('test', (test) => { start(fileOf(test)); coverage.reset(); });
+  // What ran since the last test ended ran outside a test (see writeOutside).
+  runner.on('test', (test) => { start(fileOf(test)); giveUp(); coverage.aside(); running = test; });
+  // A failed attempt of a test that is tried again ends without "test end": the
+  // "after each" hooks that follow are outside a test, the attempt is not.
+  runner.on('retry', giveUp);
   runner.on('hook', (hook) => {
     const owner = hook.file || (hook.ctx && hook.ctx.currentTest && hook.ctx.currentTest.file) || (hook.parent && hook.parent.file);
     start(owner ? relative(owner) : null);
   });
   runner.on('test end', (test) => {
+    if (test.isPending()) {
+      // A test skipped while it ran is not reported: what it executed is dropped.
+      // A test declared as skipped never started, and nothing is taken for it.
+      if (running === test) giveUp();
+      return;
+    }
+    running = null;
     const lines = coverage.take();
-    if (test.isPending()) return;
     const unit = units.get(test);
-    if (unit) { unit.lines = lines; return; }
+    if (unit) { unit.lines = lines; unit.ran = true; return; }
     const state = test.state === 'passed' ? 'pass' : 'fail';
-    units.set(test, { file: fileOf(test), titles: test.titlePath(), at: test.__survivalAt, lines, state,
+    units.set(test, { file: fileOf(test), titles: test.titlePath(), at: test.__survivalAt, lines, state, ran: true,
                       message: state === 'pass' ? '' : (test.err ? message(test.err) : '') });
   });
   runner.on('fail', (test, error) => {
@@ -223,6 +273,8 @@ async function runMocha() {
     const kind = HOOK.exec(test.title || '');
     if (!kind) return;
     const label = `"${kind[1]} ${kind[2]}" hook failed: ${text}`;
+    // The test a failing "before each" hook was for never gets "test end".
+    if (kind[1] === 'before' && kind[2] === 'each') giveUp();
     if (kind[2] === 'each') {
       const current = test.ctx && test.ctx.currentTest;
       if (current) fail(current, label);
@@ -257,7 +309,7 @@ function runTap() {
           }
         });
       });
-      parent.on('subtestStart', (child) => { start(child && child.__survival ? child.__survival.file : null); coverage.reset(); });
+      parent.on('subtestStart', (child) => { start(child && child.__survival ? child.__survival.file : null); coverage.aside(); });
       parent.on('subtestEnd', (child) => {
         const own = child.__survival;
         if (!own || own.children) return;

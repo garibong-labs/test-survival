@@ -4,7 +4,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from ..config import CHECKOUT_RULE, GENERATED_RULE, group_names
+from ..config import CHECKOUT_RULE, GENERATED_RULE, OUTSIDE_RULE, group_names
 from ..io import read_json
 from .adapter import JavaScriptAdapter
 
@@ -90,6 +90,17 @@ def classify(expected, run):
     loop) passes when all of them pass, otherwise it takes the first other
     state; its lines are theirs together and `instances` counts them.
 
+    `ran` marks a unit bound to a test that ran to its end (the harness says so
+    for each test; a test that a failing hook kept from running is reported as
+    failed and did not run). Coverage reads it: the lines that ran outside
+    every test count for the tests that ran in their process.
+
+    A test of `ended` ran to its end, and the process exited early before its
+    pass was confirmed: the harness gives no verdict and no lines for it. It is
+    bound like a reported test and gives its unit `ran` and nothing else: the
+    unit's state is the one of a unit no test is bound to (the crash), so
+    whether a test ran does not depend on the verdict it would have had.
+
     A unit no test is bound to did not run. Its file failed to load
     (compile-fail), its process timed out or crashed (that state), or it is
     missing from a file that loaded (a hook failed or the run stopped early):
@@ -102,37 +113,45 @@ def classify(expected, run):
         return len(titles) == len(row['titles']) and all(
             (re.fullmatch(p, t) if p is not None else t == literal)
             for p, literal, t in zip(row['patterns'], row['titles'], titles))
+    def ran(units):
+        return {'ran': True} if any(u.get('ran', True) for u in units) else {}
+    reported = dict(run['units'])
+    for unit_id, unit in run.get('ended', {}).items():
+        reported.setdefault(unit_id, dict(unit, withheld=True))
     bound = {row['id']: [] for row in expected}
     taken = set()
     declared = {}
     for row in expected:
         if row.get('line'):
             declared.setdefault((row['file'], row['line'], row.get('column')), []).append(row)
-    for unit_id, unit in run['units'].items():
+    for unit_id, unit in reported.items():
         rows = [r for r in declared.get((unit.get('file'), unit.get('line'), unit.get('column')), []) if fits(r, unit)]
         if rows:
             bound[next((r for r in rows if r['id'] == unit_id), rows[0])['id']].append(unit)
             taken.add(unit_id)
     def free(row, unit_id):
-        unit = run['units'][unit_id]
+        unit = reported[unit_id]
         return unit_id not in taken and (not row.get('line') or unit.get('line') is None)
     ids = {row['id'] for row in expected}
     for row in expected:
         if bound[row['id']]:
             continue
-        if row['id'] in run['units'] and free(row, row['id']):
-            bound[row['id']].append(run['units'][row['id']])
+        if row['id'] in reported and free(row, row['id']):
+            bound[row['id']].append(reported[row['id']])
             taken.add(row['id'])
     for row in expected:
         if not bound[row['id']] and row.get('patterns'):
-            bound[row['id']] = [u for i, u in run['units'].items()
+            bound[row['id']] = [u for i, u in reported.items()
                                 if i not in ids and free(row, i) and u.get('file') == row['file'] and fits(row, u)]
     methods = []
     for row in expected:
-        units = bound[row['id']]
+        # Only tests with a verdict judge the unit; a withheld one adds `ran` below.
+        withheld = [u for u in bound[row['id']] if u.get('withheld')]
+        units = [u for u in bound[row['id']] if not u.get('withheld')]
         if len(units) == 1 and not row.get('patterns'):
             unit = units[0]
-            methods.append(dict(id=row['id'], state=unit['state'], message=unit.get('message', ''), lines=unit.get('lines') or []))
+            methods.append(dict(id=row['id'], state=unit['state'], message=unit.get('message', ''), lines=unit.get('lines') or [],
+                                **ran([unit])))
         elif units:
             failing = next((u for u in units if u['state'] != 'pass'), None)
             lines, seen = [], set()
@@ -141,7 +160,8 @@ def classify(expected, run):
                     if tuple(line) not in seen:
                         seen.add(tuple(line)); lines.append(line)
             methods.append(dict(id=row['id'], state=failing['state'] if failing else 'pass', instances=len(units),
-                                message=f"{failing['id']}: {failing.get('message', '')}" if failing else '', lines=lines))
+                                message=f"{failing['id']}: {failing.get('message', '')}" if failing else '', lines=lines,
+                                **ran(units)))
         elif row['file'] in run['load_errors']:
             methods.append(dict(id=row['id'], state='compile-fail', message=run['load_errors'][row['file']]))
         elif row['file'] in run['timeouts']:
@@ -152,6 +172,8 @@ def classify(expected, run):
             methods.append(dict(id=row['id'], state='fail', message='not executed: a hook failed or the run stopped early', lines=[]))
         if row.get('patterns') and not units:
             methods[-1]['instances'] = 0
+        if withheld:
+            methods[-1]['ran'] = True
     return methods
 
 
@@ -169,8 +191,9 @@ def measurement_key(adapter, sha, group, rows):
     The commit, the package folder and build setting, the frozen unit ids, the content of the group's test files (for
     developer groups the whole frozen tree and the anchor), the
     runner, the harness and its pinned packages, the JavaScript settings, the
-    per-test timeout, the rule that a run leaves the checkout as the build left it and, for a generated group, the rule
-    that its files run alone. A saved row with another key is measured again.
+    per-test timeout, the rule that a run leaves the checkout as the build left it, the rule that the lines that run
+    outside every test are kept and, for a generated group, the rule that its files run alone. A saved row with another
+    key is measured again.
     """
     from .adapter import RUNTIME, RUNTIME_FILES
     exp, config = adapter.exp, adapter.config
@@ -184,6 +207,7 @@ def measurement_key(adapter, sha, group, rows):
     part(dict(sha=sha, group=group, ids=[r['id'] for r in rows],
               runner=config['javascript']['dev_runner'] if developer else 'mocha',
               **({} if developer else {'generated_rule': GENERATED_RULE}), checkout_rule=CHECKOUT_RULE,
+              outside_rule=OUTSIDE_RULE,
               project=dict(module=config['project']['module'], build=config['project']['build']),
               javascript=config['javascript'], timeouts=config['runner']['timeouts'],
               universe=config['coverage'].get('universe')))
