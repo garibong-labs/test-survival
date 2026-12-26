@@ -27,8 +27,14 @@ def resolve_range(exp, config, git):
     return anchor_sha, end, shas
 
 
-def freeze_dev_tests(exp, config, adapter):
-    """Copy t's test folder once, with the configured import rewrites applied."""
+def freeze_dev_tests(exp, config, adapter, sha):
+    """Copy t's test folder once, with the configured import rewrites applied.
+
+    A node_modules folder in it is not copied as the checkout has it, since an
+    install may have filled it. What the commit of t itself keeps in such a
+    folder (modules the tests load, which no install makes) is taken from the
+    repository.
+    """
     js = config['javascript']
     source = adapter.root(0)/js['test_dir']
     target = exp/'dev/js-tests-t'
@@ -37,11 +43,14 @@ def freeze_dev_tests(exp, config, adapter):
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
+    modules = adapter.copy_kept_modules(sha, js['test_dir'], target)
     rewrites = {}
     digest = hashlib.sha256()
     for path in sorted(p for p in target.rglob('*') if p.is_file()):
         relative = path.relative_to(target).as_posix()
-        if path.suffix in ('.js', '.mjs', '.cjs', '.ts', '.mts', '.cts') and js['import_rewrite']:
+        # Not in a module the folder keeps: a specifier there is not one of a test.
+        if (path.suffix in ('.js', '.mjs', '.cjs', '.ts', '.mts', '.cts') and js['import_rewrite']
+                and 'node_modules' not in path.relative_to(target).parts):
             text, count = rewrite_imports(path.read_text(), js['import_rewrite'])
             if count:
                 path.write_text(text)
@@ -50,7 +59,7 @@ def freeze_dev_tests(exp, config, adapter):
     package = json.loads((adapter.root(0)/'package.json').read_text())
     files = dev_test_files(exp, config)
     record = dict(sha256=digest.hexdigest(), module_type=package.get('type', 'commonjs'), files=files,
-                  rewrites=rewrites, import_rewrite=dict(js['import_rewrite']), frozen=now())
+                  rewrites=rewrites, import_rewrite=dict(js['import_rewrite']), modules=modules, frozen=now())
     write_json(exp/'dev/js-tests-t.json', record)
     if not files:
         raise RuntimeError(f'No developer test files match javascript.test_pattern {js["test_pattern"]} at the anchor')
@@ -85,8 +94,9 @@ def run(exp, config):
     log(exp, f'prepare: anchor build {anchor_build["build"]}', config)
     if anchor_build['build'] != 'ok':
         raise RuntimeError('Anchor build failed; see results/builds/0.json')
-    frozen = freeze_dev_tests(exp, config, adapter)
-    log(exp, f'prepare: froze {len(frozen["files"])} developer test files of t', config)
+    frozen = freeze_dev_tests(exp, config, adapter, anchor_sha)
+    kept = f', with {len(frozen["modules"])} files of the node_modules their folder keeps' if frozen['modules'] else ''
+    log(exp, f'prepare: froze {len(frozen["files"])} developer test files of t{kept}', config)
 
     def build(row):
         index, sha = int(row['index']), row['sha']

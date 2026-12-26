@@ -3672,3 +3672,104 @@ def test_developer_tests_run_at_a_commit_that_no_longer_has_the_folder_above_the
     raw = read_json(exp/'results/raw/2-dev.json')
     assert [m['state'] for m in raw['methods']] == ['pass', 'pass'] and 'restored' not in raw
     assert (exp/'work/js/checkouts/2/tests/unit/mean.test.js').is_file()
+
+
+@pytest.mark.javascript_integration
+def test_developer_tests_keep_the_modules_their_folder_has_in_the_repository(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.io import read_json
+    from test_survival.js.adapter import JavaScriptAdapter
+    from test_survival.js.stages.prepare import freeze_dev_tests
+    kept = {
+        # Loaded by name from a test file. Its own require is the import_rewrite key, and is not a test's.
+        'test/node_modules/two/index.js': 'const two = require("../index.js");\nmodule.exports = () => two;\n',
+        'test/node_modules/index.js': 'module.exports = 2;\n',
+        # The name of a dependency of t: in the project a test finds the one in its folder first.
+        'test/node_modules/anchor-helper/index.js': 'module.exports = () => "the test folder\'s";\n',
+        # Below the test folder, found from a file beside it.
+        'test/fixtures/node_modules/inner/index.js': 'module.exports = () => 3;\n',
+        'test/fixtures/load.js': 'module.exports = require("inner");\n',
+    }
+
+    def first(repo):
+        (repo/'helper').mkdir()
+        (repo/'helper/package.json').write_text(json.dumps({'name': 'anchor-helper', 'version': '1.0.0', 'main': 'index.js'}))
+        (repo/'helper/index.js').write_text('module.exports = () => "the dependency";\n')
+        (repo/'other').mkdir()
+        (repo/'other/package.json').write_text(json.dumps({'name': 'other-helper', 'version': '1.0.0', 'main': 'index.js'}))
+        (repo/'other/index.js').write_text('module.exports = () => "other";\n')
+        (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {
+            'anchor-helper': 'file:./helper', 'other-helper': 'file:./other'}}))
+        for path, text in kept.items():
+            (repo/path).parent.mkdir(parents=True, exist_ok=True)
+            (repo/path).write_text(text)
+
+    dev = '''const assert = require("assert");
+const stats = require("../index.js");
+const two = require("two");
+describe("mean", function () {
+  it("averages", function () { assert.strictEqual(stats.mean([1, 3]), two()); });
+  it("rejects empty input", function () { assert.throws(() => stats.mean([])); });
+  it("loads the modules of its folder", function () {
+    assert.deepStrictEqual([require("anchor-helper")(), require("other-helper")(), require("./fixtures/load.js")()],
+      ["the test folder's", "other", 3]);
+  });
+});
+'''
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'mean.test.js': dev}, first=first)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    modules = sorted(path[len('test/'):] for path in kept if 'node_modules' in path)
+    record = read_json(exp/'dev/js-tests-t.json')
+    assert record['modules'] == modules and record['files'] == ['mean.test.js']
+    assert record['rewrites'] == {'mean.test.js': 1}
+    assert (exp/'dev/js-tests-t/node_modules/two/index.js').read_text() == kept['test/node_modules/two/index.js']
+    # All three pass at t; at the last commit only the test of the changed function fails.
+    assert alive_rows(exp) == [('3', '1'), ('2', '1')]
+    assert [m['state'] for m in read_json(exp/'results/raw/2-dev.json')['methods']] == ['pass', 'fail', 'pass']
+    # The folder's own module is a folder, not a link to the dependency of that name; the other dependency is linked.
+    placed = exp/'work/js/checkouts/2/test/node_modules'
+    marker = exp/'work/js/checkouts/2/.survival-dev-tests.json'
+    assert (placed/'anchor-helper').is_dir() and not (placed/'anchor-helper').is_symlink()
+    assert (placed/'other-helper').is_symlink() and (placed/'tiny-stats').is_symlink()
+    assert read_json(marker)['links'] == ['other-helper']
+    # Tests placed so are used again as they are.
+    adapter = JavaScriptAdapter(exp, cfg.load(exp))
+    before = marker.stat().st_mtime_ns
+    adapter.place_dev_tests(2)
+    assert marker.stat().st_mtime_ns == before
+    # What is in such a folder of the checkout without being the commit's (an install made it) is not frozen,
+    # and what the commit keeps there is frozen again from a checkout whose test folder holds the placed tests.
+    installed = exp/'work/js/checkouts/0/test/node_modules/installed'
+    installed.mkdir()
+    (installed/'index.js').write_text('module.exports = 1;\n')
+    sha = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'v1'], text=True).strip()
+    assert freeze_dev_tests(exp, cfg.load(exp), adapter, sha)['modules'] == modules
+    frozen = exp/'dev/js-tests-t'
+    assert sorted(p.relative_to(frozen).as_posix() for p in frozen.rglob('*') if p.is_file() and 'node_modules' in p.parts) == modules
+    assert not (frozen/'node_modules/installed').exists() and not (frozen/'node_modules/other-helper').exists()
+
+
+def test_kept_modules_of_a_package_below_the_repository_root(tmp_path):
+    from test_survival.js.adapter import JavaScriptAdapter
+    repo = tmp_path/'repo'
+    files = {'pkg/test/a.test.js': '', 'pkg/test/node_modules/own/index.js': 'module.exports = 1;\n',
+             'pkg/test/deep/node_modules/@scope/inner/run.js': '#!/usr/bin/env node\n', 'test/node_modules/outside/index.js': ''}
+    for path, text in files.items():
+        (repo/path).parent.mkdir(parents=True, exist_ok=True)
+        (repo/path).write_text(text)
+    (repo/'pkg/test/deep/node_modules/@scope/inner/run.js').chmod(0o755)
+    (repo/'pkg/test/node_modules/own/link.js').symlink_to('index.js')
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], check=True)
+    adapter = JavaScriptAdapter(tmp_path/'exp', {'project': {'repo': str(repo), 'module': 'pkg'}, 'javascript': {}})
+    target = tmp_path/'frozen'
+    assert adapter.copy_kept_modules('HEAD', 'test', target) == [
+        'deep/node_modules/@scope/inner/run.js', 'node_modules/own/index.js', 'node_modules/own/link.js']
+    assert (target/'node_modules/own/index.js').read_text() == 'module.exports = 1;\n'
+    assert os.readlink(target/'node_modules/own/link.js') == 'index.js'
+    assert os.access(target/'deep/node_modules/@scope/inner/run.js', os.X_OK) and not (target/'a.test.js').exists()
+    # A folder the commit does not have (a build makes it) keeps nothing.
+    assert adapter.copy_kept_modules('HEAD', 'built', tmp_path/'none') == [] and not (tmp_path/'none').exists()

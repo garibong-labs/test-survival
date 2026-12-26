@@ -12,11 +12,12 @@ import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import signal
 import stat as stat_module
 import subprocess
+import tarfile
 import threading
 import time
 
@@ -727,28 +728,78 @@ class JavaScriptAdapter:
         found.pop(name, None)
         return found
 
-    def link_modules(self, folder, root, sources):
+    @staticmethod
+    def holds(folder, full):
+        """Whether a test folder has a module of this name in a node_modules folder of its own.
+
+        A node_modules that is itself a link is not the folder's own: it is replaced.
+        """
+        modules = folder/'node_modules'
+        return not modules.is_symlink() and os.path.lexists(modules/full)
+
+    def link_modules(self, folder, root, sources, keep=False):
         """A test folder's own node_modules: the package itself and frozen test dependencies.
+
+        With `keep`, the node_modules the folder has already stays (the modules
+        a repository keeps in its test folder, frozen with the developer tests),
+        and a name it holds is not linked over, the package's own name
+        included: the tests find it as they do in the project, where the test
+        folder is looked in before the package's dependencies.
 
         Returns the names of the dependencies it linked.
         """
         modules = folder/'node_modules'
         if modules.is_symlink():
             modules.unlink()
-        elif modules.exists():
+        elif modules.exists() and not keep:
             shutil.rmtree(modules)
-        modules.mkdir(parents=True)
+        modules.mkdir(parents=True, exist_ok=True)
         name = self.package_name(root)
-        linked = self.linkable(name, sources)
+        linked = {full: entry for full, entry in self.linkable(name, sources).items() if not self.holds(folder, full)}
         for full, entry in linked.items():
             (modules/full).parent.mkdir(exist_ok=True)
             (modules/full).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
-        target = modules/name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        target.symlink_to(root.resolve(), target_is_directory=True)
+        if not self.holds(folder, name):
+            target = modules/name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(root.resolve(), target_is_directory=True)
         return sorted(linked)
+
+    def copy_kept_modules(self, sha, folder, target):
+        """Copy what a commit keeps in node_modules folders below a folder of the package.
+
+        The files and links of the commit there (modules a test folder brings
+        along for its tests to load, which no install makes) are written below
+        `target` from the repository, not from the checkout: an install may
+        have added to such a folder, and a checkout whose test folder was
+        replaced by the developer tests of t no longer has them. Returns their
+        paths below the folder.
+        """
+        base = PurePosixPath(self.package_path(folder))
+        if subprocess.run(['git', '-C', str(self.repo), 'cat-file', '-e', f'{sha}:{base}'], capture_output=True).returncode != 0:
+            return []  # nothing of the folder is the commit's (a build made it)
+        archive = subprocess.Popen(['git', '-C', str(self.repo), 'archive', '--format=tar', sha, '--', str(base)], stdout=subprocess.PIPE)
+        kept = []
+        with tarfile.open(fileobj=archive.stdout, mode='r|') as tar:
+            for member in tar:
+                if not (member.isfile() or member.issym()):
+                    continue  # the folders, those above the folder among them
+                relative = PurePosixPath(member.name).relative_to(base)
+                if 'node_modules' not in relative.parts:
+                    continue
+                place = target/relative
+                place.parent.mkdir(parents=True, exist_ok=True)
+                if member.issym():
+                    os.symlink(member.linkname, place)
+                else:
+                    with tar.extractfile(member) as data, open(place, 'wb') as out:
+                        shutil.copyfileobj(data, out)
+                    os.chmod(place, member.mode & 0o777)
+                kept.append(relative.as_posix())
+        archive.stdout.close()
+        if archive.wait() != 0:
+            raise JavaScriptError(f'git archive failed for {sha}')
+        return sorted(kept)
 
     def anchor_modules(self):
         """The dependencies of t, which the developer tests of t are linked to at every commit.
@@ -787,8 +838,9 @@ class JavaScriptAdapter:
         placed = read_json(marker, {})
         # Placed tests are used again only with every dependency of t linked and there: a
         # folder placed while t had none, or whose links lead nowhere now, is placed again.
-        if (placed.get('sha256') == digest and target.is_dir()
-                and placed.get('links') == sorted(self.linkable(self.package_name(root), [source]))
+        # A dependency whose name the frozen tests hold themselves is not linked (see link_modules).
+        links = sorted(name for name in self.linkable(self.package_name(root), [source]) if not self.holds(frozen, name))
+        if (placed.get('sha256') == digest and target.is_dir() and placed.get('links') == links
                 and all((target/'node_modules'/name).exists() for name in placed['links'])):
             return target
         if target.is_symlink():
@@ -799,7 +851,7 @@ class JavaScriptAdapter:
         if not (target/'package.json').exists():
             kind = read_json(self.exp/'dev/js-tests-t.json').get('module_type', 'commonjs')
             write_json(target/'package.json', dict(type=kind))
-        links = self.link_modules(target, root, [source])
+        links = self.link_modules(target, root, [source], keep=True)
         write_json(marker, dict(sha256=digest, links=links))
         return target
 
