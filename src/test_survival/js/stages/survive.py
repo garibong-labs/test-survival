@@ -57,9 +57,11 @@ def run(exp, config):
             left = []
             # Test files that changed the package: what they changed was put back before the next file ran.
             restored = {'restored': run['restored']} if run['restored'] else {}
+            # The lines that ran outside every test, with the test files of the processes they ran in (cover reads them).
             write_json(exp/f'results/raw/{index}-{group}.json', dict(index=index, sha=row['sha'], group=group, phase='A',
                                                                     execution='batch', status='evaluated', key=key(index, group),
-                                                                    methods=methods, **restored), compress=True)
+                                                                    methods=methods, outside=list(run['outside'].values()),
+                                                                    **restored), compress=True)
             for entry in run['restored']:
                 log(exp, f'survive: {index} {group}: {entry["file"] or "an earlier run"} changed {len(entry["paths"])} '
                          f'paths of the checkout ({", ".join(entry["paths"][:3])}); put back', config)

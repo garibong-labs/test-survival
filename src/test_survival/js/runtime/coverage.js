@@ -7,6 +7,10 @@
 // that line falls in an executed V8 range: for a source file loaded directly,
 // the probes are its statement starts; for a bundle with a source map, they are
 // the generated positions of every mapping into a production source file.
+//
+// What runs outside every test (while the test files and the package load, in
+// "before" and "after" hooks, between two tests) belongs to no test. It is not
+// dropped: `aside` keeps it for the run, and `outside` returns it.
 const fs = require('fs');
 const inspector = require('inspector');
 const path = require('path');
@@ -18,6 +22,7 @@ class LineCoverage {
     this.root = fs.realpathSync(root);
     this.production = new Set(production);
     this.probes = new Map();   // script url -> sorted [{offset, file, line}] or null
+    this.kept = new Set();     // lines that ran outside every test
     this.session = new inspector.Session();
     this.session.connect();
     this.post('Profiler.enable');
@@ -37,11 +42,25 @@ class LineCoverage {
     return relative.startsWith('..') || path.isAbsolute(relative) ? null : relative.split(path.sep).join('/');
   }
 
-  // Discard what ran before this point.
+  // Discard what ran since the last call.
   reset() { this.post('Profiler.takePreciseCoverage'); }
 
-  // Lines covered since the last reset, as sorted [[file, line]].
-  take() {
+  // Lines covered since the last call, as sorted [[file, line]].
+  take() { return this.sorted(this.covered()); }
+
+  // Keep what ran since the last call as run outside every test.
+  aside() { for (const key of this.covered()) this.kept.add(key); }
+
+  // Lines kept by aside, as sorted [[file, line]].
+  outside() { return this.sorted(this.kept); }
+
+  sorted(keys) {
+    return [...keys].map((key) => { const [file, line] = key.split('\u0000'); return [file, Number(line)]; })
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+  }
+
+  // Keys (file, NUL, line) of the lines covered since the last call.
+  covered() {
     const { result } = this.post('Profiler.takePreciseCoverage');
     const covered = new Set();
     for (const script of result) {
@@ -61,8 +80,7 @@ class LineCoverage {
         if (stack.length && stack[stack.length - 1].count > 0) covered.add(probe.file + '\u0000' + probe.line);
       }
     }
-    return [...covered].map((key) => { const [file, line] = key.split('\u0000'); return [file, Number(line)]; })
-      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+    return covered;
   }
 
   scriptProbes(url) {
@@ -127,6 +145,8 @@ class LineCoverage {
 class NoCoverage {
   reset() {}
   take() { return null; }
+  aside() {}
+  outside() { return null; }
 }
 
 module.exports = { LineCoverage, NoCoverage };
