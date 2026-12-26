@@ -45,7 +45,7 @@ def freeze_dev_tests(exp, config, adapter, sha):
         shutil.rmtree(target)
     shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns('node_modules'))
     modules = adapter.copy_kept_modules(sha, js['test_dir'], target)
-    # A kept module that test-survival links another under the name of is not placed (see link_modules).
+    # A kept module that test-survival links another under the name of is not placed (see link_modules, clear_names).
     name = adapter.package_name(adapter.root(0))
     replaced = adapter.kept_names(target, [*adapter.linkable(name, [adapter.root(0)/'node_modules']), name]) if modules else []
     rewrites = {}
@@ -102,7 +102,7 @@ def run(exp, config):
     kept = f', with {len(frozen["modules"])} files of the node_modules their folder keeps' if frozen['modules'] else ''
     log(exp, f'prepare: froze {len(frozen["files"])} developer test files of t{kept}', config)
     if frozen['replaced']:
-        log(exp, 'prepare: kept modules with the name of a dependency of t or of the package are not placed, the link is: '
+        log(exp, 'prepare: what the test folder keeps under the name of a dependency of t or of the package is not placed: '
             + ', '.join(frozen['replaced']), config)
 
     def build(row):

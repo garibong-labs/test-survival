@@ -753,9 +753,62 @@ class JavaScriptAdapter:
             shutil.rmtree(path)
 
     @staticmethod
-    def kept_names(folder, names):
-        """Which of these module names a test folder has in its own node_modules, at the top of it."""
-        return sorted(name for name in names if os.path.lexists(folder/'node_modules'/name))
+    def in_the_way(place, listed):
+        """What a node_modules folder has where a link is to stand.
+
+        An entry of that name, and a file Node loads for the name before it
+        looks at a folder: the name with one extension (`widget.js` for
+        `widget`; which extensions are tried depends on the loaders a test
+        registers). `listed` keeps the entries of the folders looked at, as
+        they were before any link was put there.
+        """
+        parent = place.parent
+        if parent not in listed:
+            listed[parent] = sorted(os.listdir(parent)) if parent.is_dir() else []
+        prefix = place.name+'.'
+        return [parent/name for name in listed[parent]
+                if name == place.name or (name.startswith(prefix) and '.' not in name[len(prefix):] and (parent/name).is_file())]
+
+    @staticmethod
+    def module_folders(folder):
+        """The node_modules folders a test folder has for its own files, its top one first.
+
+        Not those inside a node_modules folder: no test file is resolved from there.
+        """
+        found = []
+        for here, directories, _ in os.walk(folder):
+            if 'node_modules' in directories:
+                found.append(Path(here)/'node_modules')
+                directories.remove('node_modules')
+        return sorted(found, key=lambda path: (len(path.parts), path))
+
+    def kept_names(self, folder, names):
+        """What a test folder keeps in the way of links of these names, as paths below it.
+
+        In its top node_modules, where the links stand, and in one further
+        down, which Node looks in first for the test files beside it.
+        """
+        listed = {}
+        return sorted(path.relative_to(folder).as_posix() for modules in self.module_folders(folder)
+                      for name in names for path in self.in_the_way(modules/name, listed))
+
+    def clear_names(self, folder, names):
+        """Remove what a test folder keeps further down in the way of links of these names (see `kept_names`).
+
+        A folder that is a link is opened first, so nothing is removed where it leads.
+        """
+        for modules in self.module_folders(folder):
+            if modules == folder/'node_modules':
+                continue  # where the links stand: link_modules cleared their places
+            listed = {}
+            for name in names:
+                kept = self.in_the_way(modules/name, listed)
+                if kept:
+                    self.opened(modules)
+                    if (modules/name).parent != modules:
+                        self.opened((modules/name).parent)
+                    for path in kept:
+                        self.gone(path)
 
     def link_modules(self, folder, root, sources, keep=False):
         """A test folder's own node_modules: the package itself and frozen test dependencies.
@@ -764,8 +817,8 @@ class JavaScriptAdapter:
         a repository keeps in its test folder, frozen with the developer tests.
         One that is a link becomes a folder of links (see `opened`). A kept
         module with the name of a dependency, or of the package, gives way to
-        the link, which is all there was under that name before modules were
-        kept. Node would take a file of the kept one and go on to the
+        the link (see `in_the_way`), which is all there was under that name
+        before modules were kept. Node would take a file of the kept one and go on to the
         dependency for a `require` it cannot answer (an `import` stops at the
         kept one); here both would have to be one folder, and a merge of the
         two loads files of one through the manifest of the other.
@@ -782,6 +835,7 @@ class JavaScriptAdapter:
         modules.mkdir(parents=True, exist_ok=True)
         name = self.package_name(root)
         linked = self.linkable(name, sources)
+        listed = {}
         for full, entry in {**linked, name: root}.items():
             place = modules/full
             if place.parent != modules:  # a scope folder: a kept one stays, as a folder
@@ -790,7 +844,8 @@ class JavaScriptAdapter:
                 else:
                     self.gone(place.parent)
                     place.parent.mkdir()
-            self.gone(place)
+            for kept in self.in_the_way(place, listed):
+                self.gone(kept)
             place.symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
         return sorted(linked)
 
@@ -885,6 +940,7 @@ class JavaScriptAdapter:
             kind = read_json(self.exp/'dev/js-tests-t.json').get('module_type', 'commonjs')
             write_json(target/'package.json', dict(type=kind))
         links = self.link_modules(target, root, [source], keep=True)
+        self.clear_names(target, [*links, self.package_name(root)])
         write_json(marker, dict(sha256=digest, links=links))
         return target
 

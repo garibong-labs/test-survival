@@ -3772,7 +3772,11 @@ def test_a_kept_module_gives_way_to_the_dependency_of_t_of_its_name(tmp_path, mo
                            'test/node_modules/widget/extra.js': 'module.exports = "extra";\n',
                            'test/node_modules/widget/lib/main.js': 'module.exports = 7;\n',
                            # A manifest that names no entry: Node goes on to the dependency for the name.
-                           'test/node_modules/gadget/package.json': '{}\n'}.items():
+                           'test/node_modules/gadget/package.json': '{}\n',
+                           # Further down, where Node looks first for the test file beside it.
+                           'test/deep/node_modules/widget.js': 'module.exports = 8;\n',
+                           'test/deep/node_modules/other/index.js': 'module.exports = "other";\n',
+                           'test/deep/load.js': 'module.exports = [require("widget"), require("other")];\n'}.items():
             (repo/path).parent.mkdir(parents=True, exist_ok=True)
             (repo/path).write_text(text)
         (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {'widget': 'file:./widget', 'gadget': 'file:./gadget'}}))
@@ -3788,6 +3792,7 @@ def test_a_kept_module_gives_way_to_the_dependency_of_t_of_its_name(tmp_path, mo
 describe("names the test folder keeps and t depends on", function () {
   it("are the dependencies of t", function () {
     assert.deepStrictEqual([require("widget"), require("widget/lib/main"), require("gadget")], [42, 42, 43]);
+    assert.deepStrictEqual(require("./deep/load.js"), [42, "other"]);
     assert.ok(/\\/widget\\/lib\\/main\\.js$/.test(require.resolve("widget")) && !require.resolve("widget").includes("/test/"));
   });
   it("have no kept file", function () { assert.strictEqual(require("widget/extra"), "extra"); });
@@ -3796,13 +3801,15 @@ describe("names the test folder keeps and t depends on", function () {
     exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'names.test.js': dev}, first=first, last=last)
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
     record = read_json(exp/'dev/js-tests-t.json')
-    assert record['replaced'] == ['gadget', 'widget'] and 'node_modules/widget/extra.js' in record['modules']
-    assert 'not placed, the link is: gadget, widget' in (exp/'state/log.txt').read_text()
+    assert record['replaced'] == ['deep/node_modules/widget.js', 'node_modules/gadget', 'node_modules/widget']
+    assert 'node_modules/widget/extra.js' in record['modules']
+    assert 'not placed: deep/node_modules/widget.js, node_modules/gadget, node_modules/widget' in (exp/'state/log.txt').read_text()
     # The same verdicts at t and at the last commit, which no longer has the dependencies.
     for index in (0, 2):
         assert [m['state'] for m in read_json(exp/f'results/raw/{index}-dev.json')['methods']] == ['pass', 'fail']
         placed = exp/f'work/js/checkouts/{index}/test/node_modules'
         assert (placed/'widget').is_symlink() and (placed/'gadget').is_symlink()
+        assert sorted(p.name for p in (placed.parent/'deep/node_modules').iterdir()) == ['other']
         assert read_json(exp/f'work/js/checkouts/{index}/.survival-dev-tests.json')['links'] == ['gadget', 'widget']
     assert alive_rows(exp) == [('1', '1'), ('1', '1')]
     # Nothing was removed from the frozen tests or from the dependency of t.
@@ -3822,13 +3829,17 @@ def test_a_kept_module_with_the_name_of_the_package_gives_way_to_the_checkout(tm
         (repo/'package.json').write_text(json.dumps({**PACKAGE, 'main': 'src/stats.js'}))
         (repo/'test/node_modules/tiny-stats/src').mkdir(parents=True)
         (repo/'test/node_modules/tiny-stats/src/stats.js').write_text(SOURCE_V1)
+        # So does a kept file of that name: Node loads `tiny-stats.js` for the name before it looks at a folder.
+        (repo/'test/node_modules/tiny-stats.js').write_text(SOURCE_V1)
+        (repo/'test/node_modules/tiny-stats.extra.js').write_text('module.exports = "another name";\n')
 
     dev = DEV_TEST.replace('it("averages"', 'it("is the checkout\'s", function () {\n'
                            '    assert.ok(!require.resolve("../index.js").includes("/test/"), require.resolve("../index.js"));\n  });\n  it("averages"')
     assert 'is the checkout' in dev
     exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'mean.test.js': dev}, first=first)
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
-    assert read_json(exp/'dev/js-tests-t.json')['replaced'] == ['tiny-stats']
+    assert read_json(exp/'dev/js-tests-t.json')['replaced'] == ['node_modules/tiny-stats', 'node_modules/tiny-stats.js']
+    assert (exp/'dev/js-tests-t/node_modules/tiny-stats.js').is_file()
     # The change of mean is seen: the test of empty input fails at the last commit and covers the changed line.
     assert alive_rows(exp) == [('3', '1'), ('2', '1')]
     assert [m['state'] for m in read_json(exp/'results/raw/2-dev.json')['methods']] == ['pass', 'pass', 'fail']
@@ -3838,6 +3849,8 @@ def test_a_kept_module_with_the_name_of_the_package_gives_way_to_the_checkout(tm
     for index in (0, 2):
         link = exp/f'work/js/checkouts/{index}/test/node_modules/tiny-stats'
         assert link.is_symlink() and link.resolve() == (exp/f'work/js/checkouts/{index}').resolve()
+        # A file of another name stays.
+        assert sorted(p.name for p in link.parent.iterdir()) == ['tiny-stats', 'tiny-stats.extra.js']
 
 
 @pytest.mark.javascript_integration
@@ -3855,6 +3868,13 @@ def test_a_node_modules_link_the_test_folder_keeps_is_placed_with_what_it_leads_
             (repo/path).parent.mkdir(parents=True, exist_ok=True)
             (repo/path).write_text(text)
         (repo/'test/node_modules').symlink_to('fixtures')
+        # Further down, a link to a folder that has a module of the dependency's name: that one is not placed.
+        for path, text in {'test/shared/anchor-helper/index.js': 'module.exports = () => 9;\n',
+                           'test/shared/near/index.js': 'module.exports = "near";\n',
+                           'test/deep/load.js': 'module.exports = [require("anchor-helper")(), require("near")];\n'}.items():
+            (repo/path).parent.mkdir(parents=True, exist_ok=True)
+            (repo/path).write_text(text)
+        (repo/'test/deep/node_modules').symlink_to('../shared')
         (repo/'package.json').write_text(json.dumps({**PACKAGE, 'devDependencies': {'anchor-helper': 'file:./helper'}}))
 
     dev = '''const assert = require("assert");
@@ -3863,13 +3883,15 @@ describe("mean", function () {
   it("averages", function () { assert.strictEqual(stats.mean([1, 3]), require("anchor-helper")()); });
   it("loads the modules the link leads to", function () {
     assert.deepStrictEqual([require("widget"), require("@kept/inner")], [42, 7]);
+    assert.deepStrictEqual(require("./deep/load.js"), [2, "near"]);
     assert.ok(require.resolve("widget").endsWith("/test/fixtures/widget/index.js"));
   });
 });
 '''
     exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED, dev_tests={'mean.test.js': dev}, first=first)
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
-    assert read_json(exp/'dev/js-tests-t.json')['modules'] == ['node_modules']
+    record = read_json(exp/'dev/js-tests-t.json')
+    assert (record['modules'], record['replaced']) == (['deep/node_modules', 'node_modules'], ['deep/node_modules/anchor-helper'])
     assert os.readlink(exp/'dev/js-tests-t/node_modules') == 'fixtures'
     assert alive_rows(exp) == [('2', '1'), ('2', '1')]
     # Placed, the link is a folder: the modules it led to and the dependency of t side by side,
@@ -3879,6 +3901,8 @@ describe("mean", function () {
         assert not (test/'node_modules').is_symlink()
         assert sorted(p.name for p in (test/'node_modules').iterdir()) == ['@kept', 'anchor-helper', 'tiny-stats', 'widget']
         assert sorted(p.name for p in (test/'fixtures').iterdir()) == ['@kept', 'widget']
+        assert not (test/'deep/node_modules').is_symlink() and [p.name for p in (test/'deep/node_modules').iterdir()] == ['near']
+        assert sorted(p.name for p in (test/'shared').iterdir()) == ['anchor-helper', 'near']
         assert read_json(exp/f'work/js/checkouts/{index}/.survival-dev-tests.json')['links'] == ['anchor-helper']
 
 
