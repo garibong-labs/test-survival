@@ -258,6 +258,13 @@ def test_javascript_pipeline_end_to_end(tmp_path, monkeypatch):
     # now fails executes it; the generated test of sum does not.
     assert (row['all_executable'], row['all_dev_covered'], row['all_dev_covered_passing'], row['all_ouedraogo_covered']) == ('1', '1', '0', '0')
     assert json.loads((exp/'results/builds/1.json').read_text())['build'] == 'skipped-untouched'
+    # The last statement of the module (module.exports = ...) runs when the package loads, outside every test: it is
+    # a line of both groups, whose test files load the package at their top.
+    from test_survival.io import read_csv, read_json
+    for group, file in (('dev', 'mean.test.js'), ('ouedraogo', next(iter({r['file'] for r in frozen['ouedraogo']})))):
+        assert read_json(exp/f'results/raw/0-{group}.json')['outside'] == [dict(files=[file], lines=[['src/stats.js', 12]])]
+        lines = {int(r['line']): (r['covered'], r['covered_passing']) for r in read_csv(exp/f'results/coverage/0-{group}-lines.csv')}
+        assert lines[12] == ('yes', 'yes')
 
     # Saved survival rows are reused only for the same commit, test content and inputs.
     from test_survival.js.stages import survive
@@ -762,7 +769,8 @@ def test_tap_files_run_alone_and_mocha_files_together(tmp_path, monkeypatch):
     def harness(index, folder, runner, base, files, production, coverage, ui='bdd'):
         calls.append((folder.name, [f.name for f in files], ui))
         unit = f'{files[0].name}::runs'
-        return dict(units=[dict(id=unit, file=files[0].name, state='pass')], load_errors={}, done=True, exit=0, excerpt='')
+        return dict(units=[dict(id=unit, file=files[0].name, state='pass')], load_errors={}, done=True, exit=0, excerpt='',
+                    files=[f.name for f in files], outside=None)
 
     monkeypatch.setattr(adapter, '_harness', harness)
     run = adapter.run_tests(1, 'tap', 'tap', base, files, [], coverage=False)
@@ -3672,3 +3680,162 @@ def test_developer_tests_run_at_a_commit_that_no_longer_has_the_folder_above_the
     raw = read_json(exp/'results/raw/2-dev.json')
     assert [m['state'] for m in raw['methods']] == ['pass', 'pass'] and 'restored' not in raw
     assert (exp/'work/js/checkouts/2/tests/unit/mean.test.js').is_file()
+
+
+# Lines that run outside every test --------------------------------------------
+OUTSIDE_MODULE = """const table = {};
+table.a = 1;
+exports.f = function () {
+  return table.a;
+};
+exports.setup = function () {
+  return 2;
+};
+exports.teardown = function () {
+  return 3;
+};
+exports.unused = function () {
+  return 4;
+};
+"""
+OUTSIDE_MOCHA = """const m = require('../src/m.js');
+describe('A', () => {
+  before(() => { m.setup(); });
+  afterEach(() => { m.teardown(); });
+  it('calls f', () => { m.f(); });
+  it('calls nothing', () => {});
+  it.skip('is skipped', () => { m.unused(); });
+  it('skips itself', function () { m.unused(); this.skip(); });
+});
+"""
+# The top-level statements of the module, the "before all" hook (7) and the "after each" hook (10). What a test that
+# skips itself ran (13) is neither a reported test's nor outside one.
+OUTSIDE_LINES = [['src/m.js', n] for n in (1, 2, 3, 6, 7, 9, 10, 12)]
+
+
+def outside_package(tmp_path, tests):
+    from test_survival.js.adapter import JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    (base/'src').mkdir(parents=True)
+    (base/'src/m.js').write_text(OUTSIDE_MODULE)
+    (base/'t').mkdir()
+    for name, text in tests.items():
+        (base/'t'/name).write_text(text)
+    return adapter, base
+
+
+@pytest.mark.javascript_integration
+def test_lines_that_run_outside_every_mocha_test_are_kept_for_the_process(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    failing = "const m = require('../src/m.js');\nit('fails', () => { throw new Error('no'); });\n"
+    broken = "const m = require('../src/m.js');\nrequire('./missing');\nit('never', () => {});\n"
+    adapter, base = outside_package(tmp_path, {'a.test.js': OUTSIDE_MOCHA, 'b.test.js': failing, 'c.test.js': broken})
+    files = [base/'t'/name for name in ('a.test.js', 'b.test.js', 'c.test.js')]
+    run = adapter.run_tests(1, 'together', 'mocha', base, files, ['src/m.js'], coverage=True)
+    # A test's own lines are what ran from its start to its end, as before.
+    assert {i: u['lines'] for i, u in run['units'].items()} == {
+        't/a.test.js::A > calls f': [['src/m.js', 4]], 't/a.test.js::A > calls nothing': [], 't/b.test.js::fails': []}
+    # One process ran the three files: the lines no test owns are its lines, once.
+    assert list(run['outside'].values()) == [dict(files=['t/a.test.js', 't/b.test.js', 't/c.test.js'], lines=OUTSIDE_LINES)]
+
+    # Each file in a process of its own, as generated files run: every process loads the module.
+    run = adapter.run_tests(1, 'alone', 'mocha', base, files, ['src/m.js'], coverage=True, alone=True)
+    loaded = [['src/m.js', n] for n in (1, 2, 3, 6, 9, 12)]
+    assert sorted(run['outside'].values(), key=lambda e: e['files']) == [
+        dict(files=['t/a.test.js'], lines=OUTSIDE_LINES),
+        # The same lines in two processes are kept once, with the files of both.
+        dict(files=['t/b.test.js', 't/c.test.js'], lines=loaded)]
+    assert list(run['load_errors']) == ['t/c.test.js']
+    # Without coverage nothing is recorded.
+    assert adapter.run_tests(1, 'plain', 'mocha', base, files, ['src/m.js'], coverage=False)['outside'] == {}
+
+
+@pytest.mark.javascript_integration
+def test_lines_that_run_outside_every_tap_test_are_kept_for_the_process(tmp_path):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    text = ("const t = require('tap');\nconst m = require('../src/m.js');\n"
+            "t.test('outer', (t) => {\n  m.setup();\n  t.test('calls f', (t) => { m.f(); t.end(); });\n  m.teardown();\n  t.end();\n});\n")
+    adapter, base = outside_package(tmp_path, {'a.test.js': text})
+    (base/'package.json').write_text(json.dumps(dict(name='tap-outside', version='1.0.0', devDependencies={'tap': '16.3.10'})))
+    subprocess.run(['npm', 'install', '--no-audit', '--no-fund', '--ignore-scripts'], cwd=base, check=True, timeout=300,
+                   capture_output=True)
+    run = adapter.run_tests(1, 'tap', 'tap', base, [base/'t/a.test.js'], ['src/m.js'], coverage=True)
+    assert {i: (u['state'], u['lines']) for i, u in run['units'].items()} == {'t/a.test.js::outer > calls f': ('pass', [['src/m.js', 4]])}
+    # The body of the outer test around its subtest belongs to no reported test.
+    assert list(run['outside'].values()) == [dict(files=['t/a.test.js'], lines=OUTSIDE_LINES)]
+
+
+def test_cover_counts_outside_lines_for_the_tests_of_their_process(tmp_path, monkeypatch):
+    from test_survival.io import read_csv, write_json
+    from test_survival.js.stages import cover
+    exp = tmp_path
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+
+    class Adapter:
+        def universe(self, index, files):
+            return dict(files={'src/m.js': dict(lines=[1, 2, 3, 4, 5])}, errors={})
+
+    ids = ['pass.js::p', 'fail.js::f', 'broken.js::b', 'late.js::t']
+    frozen = {'g': [dict(id=i, file=i.split('::')[0]) for i in ids]}
+    write_json(exp/'results/raw/0-g.json', dict(methods=[
+        dict(id='pass.js::p', state='pass', lines=[['src/m.js', 1]]),
+        dict(id='fail.js::f', state='fail', lines=[]),
+        dict(id='broken.js::b', state='compile-fail'),
+        dict(id='late.js::t', state='timeout')],
+        outside=[dict(files=['pass.js'], lines=[['src/m.js', 2], ['other.js', 9]]),
+                 dict(files=['fail.js'], lines=[['src/m.js', 3]]),
+                 # The file did not load: none of its tests ran, so what its process executed is not the group's.
+                 dict(files=['broken.js'], lines=[['src/m.js', 4]])]), compress=True)
+    cover.line_maps(exp, config, Adapter(), 0, ['src/m.js'], ['g'], frozen)
+    rows = {int(r['line']): (r['covered'], r['covered_passing']) for r in read_csv(exp/'results/coverage/0-g-lines.csv')}
+    assert rows == {1: ('yes', 'yes'), 2: ('yes', 'yes'), 3: ('yes', 'no'), 4: ('no', 'no'), 5: ('no', 'no')}
+    # A row saved before these lines were recorded has none.
+    write_json(exp/'results/raw/0-g.json', dict(methods=[dict(id='pass.js::p', state='pass', lines=[['src/m.js', 1]])]), compress=True)
+    cover.line_maps(exp, config, Adapter(), 0, ['src/m.js'], ['g'], dict(g=frozen['g'][:1]))
+    assert [r['covered'] for r in read_csv(exp/'results/coverage/0-g-lines.csv')] == ['yes', 'no', 'no', 'no', 'no']
+
+
+@pytest.mark.javascript_integration
+def test_an_experiment_measured_before_outside_lines_were_kept_is_measured_again(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival.config import OUTSIDE_RULE, STAGES, canonical_hash, stage_hash, stage_inputs
+    from test_survival.io import read_json, write_json
+    from test_survival.js import common
+    project = {'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}
+
+    def stages(config):
+        return {stage for stage in STAGES if stage_inputs(config, stage).get('outside_rule') == OUTSIDE_RULE}
+
+    # Part of survive and the stages after it for every JavaScript experiment: developer tests lose these lines too.
+    assert stages(validate(javascript(project=project))) == {'survive', 'cover', 'report'}
+    assert stages(validate(javascript(project=project, javascript={'dev_runner': 'mocha'},
+                                      generators=[{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]))) == {'survive', 'cover', 'report'}
+    assert stages(validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(tmp_path)}})) == set()
+
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED)
+    # An experiment measured while these lines were dropped.
+    monkeypatch.setattr(common, 'OUTSIDE_RULE', 'dropped')
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+    for stage in ('survive', 'cover', 'report'):
+        before = canonical_hash({k: v for k, v in stage_inputs(config, stage).items() if k != 'outside_rule'})
+        assert before != stage_hash(config, stage)
+        write_json(exp/'state'/f'{stage}.json', dict(read_json(exp/'state'/f'{stage}.json'), config_hash=before))
+    monkeypatch.setattr(common, 'OUTSIDE_RULE', OUTSIDE_RULE)
+
+    def measured():
+        return {f.name: f.stat().st_mtime_ns for f in (exp/'results/raw').glob('*.json*')
+                if read_json(f.with_name(f.name.removesuffix('.gz')))['status'] == 'evaluated'}
+
+    rows = measured()
+    responses = {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')}
+    assert len(rows) == 4
+    # Every group is measured again from survive; no model call is made.
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    again = measured()
+    assert set(again) == set(rows) and all(again[name] != rows[name] for name in rows)
+    assert responses == {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')}

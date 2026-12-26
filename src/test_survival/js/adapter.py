@@ -847,14 +847,22 @@ class JavaScriptAdapter:
         With restore=False the caller does that itself, around runs that share
         the checkout at the same time.
 
+        `outside` holds the production lines that ran outside every test (while
+        the files and the package loaded, in hooks), by process: {key: {'files':
+        the test files of the process, 'lines': [[file, line]]}}. Processes with
+        the same lines share one entry, so a group of files that each run alone
+        and load the same package keeps those lines once. A process that was
+        stopped wrote none.
+
         Returns {'units': {id: row}, 'load_errors': {file: message},
-        'timeouts': [file], 'crashes': {file: excerpt}}.
+        'timeouts': [file], 'crashes': {file: excerpt}, 'restored': [...],
+        'outside': {...}}.
         """
         runs = self.work/'runs'/label
         if runs.exists():
             shutil.rmtree(runs)
         runs.mkdir(parents=True)
-        result = dict(units={}, load_errors={}, timeouts=[], crashes={}, restored=[])
+        result = dict(units={}, load_errors={}, timeouts=[], crashes={}, restored=[], outside={})
         if not files:
             return result
 
@@ -894,6 +902,9 @@ class JavaScriptAdapter:
         for row in run['units']:
             result['units'].setdefault(row['id'], row)
         result['load_errors'].update(run['load_errors'])
+        if run['outside'] is not None:
+            key = hashlib.sha256(json.dumps(run['outside']).encode()).hexdigest()
+            result['outside'].setdefault(key, dict(files=[], lines=run['outside']))['files'].extend(run['files'])
 
     def _harness(self, index, folder, runner, base, files, production, coverage, ui='bdd'):
         folder.mkdir(parents=True, exist_ok=True)
@@ -923,6 +934,8 @@ class JavaScriptAdapter:
                     pass
         return dict(units=[e for e in events if e.get('event') == 'unit'],
                     load_errors={e['file']: e['message'] for e in events if e.get('event') == 'load-error'},
+                    files=[Path(f).relative_to(base).as_posix() for f in files],
+                    outside=next((e['lines'] for e in events if e.get('event') == 'outside'), None),
                     done=any(e.get('event') == 'done' for e in events), exit=run['exit_code'],
                     excerpt=tail(folder/'output.log', 2000))
 

@@ -5,6 +5,12 @@ computed from the source text (statement start lines of the scope files, or of
 every production file with coverage.universe: production). A line is covered
 by a group when a test of the group that ran there executed it, and covered
 "passing" when a passing test did.
+
+A line that ran outside every test (while the test files and the package
+loaded, in a hook) is no test's line. It is covered by the group when a test
+ran in the process it ran in, and covered "passing" when a test of that process
+passed: `outside` of a survive row lists such lines with the test files of
+their processes.
 """
 from ...config import group_names
 from ...io import read_csv, read_json, result_exists, write_csv, write_json
@@ -14,22 +20,32 @@ from ...rules.commits import coverage_indices
 from ...rules.survival import NOT_RUN
 from ...stages.cover import aggregate, changed_lines
 from ...stages.survive import skipped_commits
-from ..common import adapter as make_adapter, module_prefix
+from ..common import adapter as make_adapter, frozen_rows, module_prefix
 
 
-def line_maps(exp, config, adapter, index, files, groups):
+def line_maps(exp, config, adapter, index, files, groups, frozen):
     universe = adapter.universe(index, files)
     coordinates = sorted((file, line) for file, info in universe['files'].items() for line in info['lines'])
     known = set(coordinates)
     for group in groups:
         raw = read_json(exp/f'results/raw/{index}-{group}.json')
         covered, passing = set(), set()
+        file_of = {row['id']: row['file'] for row in frozen[group]}
+        ran, passed = set(), set()  # test files with a test that ran, that passed
         for method in raw['methods']:
             if method['state'] in NOT_RUN:
                 continue
             lines = {tuple(line) for line in method.get('lines', [])} & known
             covered |= lines
+            ran.add(file_of[method['id']])
             if method['state'] == 'pass':
+                passing |= lines
+                passed.add(file_of[method['id']])
+        for process in raw.get('outside', []):
+            lines = {tuple(line) for line in process['lines']} & known
+            if not ran.isdisjoint(process['files']):
+                covered |= lines
+            if not passed.isdisjoint(process['files']):
                 passing |= lines
         write_json(exp/f'results/raw-coverage/{index}-{group}.json',
                    dict(index=index, group=group, status='evaluated', execution='batch', files=sorted(universe['files']),
@@ -65,6 +81,7 @@ def run(exp, config):
     write_json(exp/'results/coverage-index-aliases.json', aliases)
     write_csv(exp/'results/coverage-commits.csv', [dict(index=i) for i in sorted(indices)], ['index'])
     scope_files = [r['file'] for r in read_json(exp/'population/scope.json')['classes']]
+    frozen = frozen_rows(exp, config)
     universes = {}
     for i in sorted(indices):
         if i and read_json(exp/f'results/builds/{i}.json', {}).get('build') != 'ok':
@@ -74,7 +91,7 @@ def run(exp, config):
         adapter.restore_tree(i)
         root = adapter.root(i)
         files = adapter.production_files(root) if production else [f for f in scope_files if (root/f).is_file()]
-        universes[i] = line_maps(exp, config, adapter, i, files, groups)
+        universes[i] = line_maps(exp, config, adapter, i, files, groups, frozen)
         log(exp, f'cover: {i} recorded', config)
     # Keep only executable coordinates in the stored changed-line images.
     for row in commits:

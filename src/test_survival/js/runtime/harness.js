@@ -8,7 +8,8 @@
 // ui is the Mocha interface the files are written for: "bdd" (the default),
 // "tdd" or "exports". The adapter gives a tap run one file at a time.
 // The output file receives one JSON object per line: {"event": "load-error"},
-// {"event": "unit"} for every finished test, and {"event": "done"} at the end.
+// {"event": "unit"} for every finished test, {"event": "outside"} with the
+// production lines that ran outside every test, and {"event": "done"} at the end.
 // {"event": "start", "file": ...} is written at once whenever a file starts to
 // load and a test or hook starts to run. Verdicts are written only when the run
 // ends, so these records are how the adapter sees that the run still moves, and
@@ -88,6 +89,25 @@ function flush() {
            line: unit.at ? unit.at.line : null, column: unit.at ? unit.at.column : null,
            state: unit.state, message: unit.message, lines: unit.lines });
   }
+  writeOutside();
+}
+
+// The production lines of the run that no test owns: what ran while the test
+// files loaded (the top of a test file loads the package, so the top-level
+// statements of its modules run there, once for the whole process), in "before
+// all" and "after all" hooks, in "after each" hooks, and between the subtests of
+// a tap test. A test's lines hold what ran from its start to its end ("before
+// each" hooks included), so without this record a line that only ever runs
+// outside a test would count for a group only when one of its tests happens to
+// load a module again inside its body. Written once, when the run ends. After a
+// premature exit what ran since the last test started or ended is left out: it
+// may be the rest of a test that was cut short.
+let outsideWritten = false;
+function writeOutside() {
+  if (outsideWritten || !spec.coverage) return;
+  outsideWritten = true;
+  if (!premature) coverage.aside();
+  emit({ event: 'outside', lines: coverage.outside() });
 }
 
 // A test that calls process.exit ends the run early. Such a run is not
@@ -203,14 +223,23 @@ async function runMocha() {
   });
   const abort = runner.abort;
   runner.abort = function () { givenUp = true; return abort.apply(this, arguments); };
-  runner.on('test', (test) => { start(fileOf(test)); coverage.reset(); });
+  // What ran since the last test ended ran outside a test (see writeOutside).
+  let running = null;
+  runner.on('test', (test) => { start(fileOf(test)); coverage.aside(); running = test; });
   runner.on('hook', (hook) => {
     const owner = hook.file || (hook.ctx && hook.ctx.currentTest && hook.ctx.currentTest.file) || (hook.parent && hook.parent.file);
     start(owner ? relative(owner) : null);
   });
   runner.on('test end', (test) => {
+    if (test.isPending()) {
+      // A test skipped while it ran is not reported: what it executed is dropped.
+      // A test declared as skipped never started, and nothing is taken for it.
+      if (running === test) coverage.reset();
+      running = null;
+      return;
+    }
+    running = null;
     const lines = coverage.take();
-    if (test.isPending()) return;
     const unit = units.get(test);
     if (unit) { unit.lines = lines; return; }
     const state = test.state === 'passed' ? 'pass' : 'fail';
@@ -257,7 +286,7 @@ function runTap() {
           }
         });
       });
-      parent.on('subtestStart', (child) => { start(child && child.__survival ? child.__survival.file : null); coverage.reset(); });
+      parent.on('subtestStart', (child) => { start(child && child.__survival ? child.__survival.file : null); coverage.aside(); });
       parent.on('subtestEnd', (child) => {
         const own = child.__survival;
         if (!own || own.children) return;

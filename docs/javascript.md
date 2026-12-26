@@ -71,6 +71,12 @@ A saved survival measurement is reused on a resumed run only when the commit, th
 
 Coverage is V8 precise coverage taken per test inside the test process, so each unit gets its own executed lines, as with JaCoCo in batch mode.
 
+A test's lines are what ran from its start to its end, its `beforeEach` hooks included. The rest of a process belongs to no test: what runs while the test files load (a test file loads the package at its top, so the top-level statements of the package's modules run there, once for the process), in `before`, `after` and `afterEach` hooks, and in the body of a node-tap test around its subtests. These lines are kept for the process and written to the survive row (`results/raw/<index>-<group>`) under `outside`, as a list of `{files, lines}`: the test files of the process and the lines. Processes with the same lines share one entry, so a generated group, whose files each run in a process of their own and load the same package, keeps those lines once. A process that was stopped (a timeout) wrote none.
+
+A group's coverage at a commit is the union of the lines of its tests that ran there and of the `outside` lines of every process in which one of its tests ran; `covered_passing` takes the lines of the passing tests and the `outside` lines of every process in which a test passed. A file that failed to load ran no test, so what its process executed counts for nothing. The per-test files (`per-test-changed-lines*.csv`, Table 6) hold the tests' own lines only: a changed line that only runs outside a test is in the group's coverage and in no test's.
+
+Before these lines were kept, they were dropped. A top-level statement of a module (a table of constants, a `module.exports` assignment) was then a group's line only when one of its tests happened to load the module again inside a test body (`require` inside the test, or after deleting it from `require.cache`), so groups that test the same code were compared on unequal terms. An experiment measured before that is measured again from survive on the next run (survive, cover and report run again); the responses of the generator groups are kept.
+
 - Executable lines are statement start lines found with acorn. `coverage.universe: scope` counts the scope modules; `production` counts every production file.
 - When tests load source files directly, V8 ranges map straight to those lines. When they load a bundle (for example `dist/` built by rollup), the bundle's source map maps the ranges back to `src/`. A build without source maps gives no coverage.
 

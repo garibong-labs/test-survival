@@ -4,7 +4,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-from ..config import CHECKOUT_RULE, GENERATED_RULE, group_names
+from ..config import CHECKOUT_RULE, GENERATED_RULE, OUTSIDE_RULE, group_names
 from ..io import read_json
 from .adapter import JavaScriptAdapter
 
@@ -169,8 +169,9 @@ def measurement_key(adapter, sha, group, rows):
     The commit, the package folder and build setting, the frozen unit ids, the content of the group's test files (for
     developer groups the whole frozen tree and the anchor), the
     runner, the harness and its pinned packages, the JavaScript settings, the
-    per-test timeout, the rule that a run leaves the checkout as the build left it and, for a generated group, the rule
-    that its files run alone. A saved row with another key is measured again.
+    per-test timeout, the rule that a run leaves the checkout as the build left it, the rule that the lines that run
+    outside every test are kept and, for a generated group, the rule that its files run alone. A saved row with another
+    key is measured again.
     """
     from .adapter import RUNTIME, RUNTIME_FILES
     exp, config = adapter.exp, adapter.config
@@ -184,6 +185,7 @@ def measurement_key(adapter, sha, group, rows):
     part(dict(sha=sha, group=group, ids=[r['id'] for r in rows],
               runner=config['javascript']['dev_runner'] if developer else 'mocha',
               **({} if developer else {'generated_rule': GENERATED_RULE}), checkout_rule=CHECKOUT_RULE,
+              outside_rule=OUTSIDE_RULE,
               project=dict(module=config['project']['module'], build=config['project']['build']),
               javascript=config['javascript'], timeouts=config['runner']['timeouts'],
               universe=config['coverage'].get('universe')))
