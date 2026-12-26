@@ -487,15 +487,16 @@ def validate(data):
     language = c['project']['language']
     if (language == 'java') != (c['project']['build'] == 'maven'):
         raise ConfigError('project.language/project.build: implemented: java/maven, and javascript with npm, pnpm, yarn or auto')
-    # The written key, whatever its value: a blank one would be part of the
-    # survive, cover and report hashes like a number.
-    if 'test_timeout' in data.get('survival', {}):
-        if language != 'javascript':
-            raise ConfigError('survival.test_timeout is implemented for JavaScript only; Java tests run within '
-                              'runner.timeouts.test_class. Delete the key')
-        if c['survival']['test_timeout'] is None:
-            raise ConfigError('survival.test_timeout: expected an integer >= 1; delete the key to run survive within '
-                              'runner.timeouts.test_class')
+    # A key written without a value is the key left out, as a configuration
+    # written out with its defaults has it: it is dropped from the written
+    # keys, so it is never part of the survive, cover and report hashes.
+    if 'test_timeout' in data.get('survival', {}) and data['survival']['test_timeout'] is None:
+        del data['survival']['test_timeout']
+        if not data['survival']:
+            data.pop('survival')
+    if language != 'javascript' and c['survival']['test_timeout'] is not None:
+        raise ConfigError('survival.test_timeout is implemented for JavaScript only; Java tests run within '
+                          'runner.timeouts.test_class. Delete the key')
     if language == 'javascript':
         _javascript(c, data)
     module = Path(c['project']['module'])

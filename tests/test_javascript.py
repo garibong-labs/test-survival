@@ -3848,7 +3848,7 @@ def test_an_experiment_measured_before_outside_lines_were_kept_is_measured_again
 
 
 def test_survive_test_timeout_is_part_of_survive_and_later_only(tmp_path):
-    from test_survival.config import STAGES, stage_hash
+    from test_survival.config import STAGES, as_written, stage_hash
     project = {'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}
     generators = [{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]
 
@@ -3868,19 +3868,24 @@ def test_survive_test_timeout_is_part_of_survive_and_later_only(tmp_path):
     for value in (0, -1, '30', 1.5, True):
         with pytest.raises(ConfigError, match='survival.test_timeout'):
             hashes(test_timeout=value)
-    # A key written without a value is not the key left out: it would be hashed. Refused as YAML gives it.
+    # A key written without a value is the key left out, also for the hashes, as YAML gives it and as a
+    # configuration written out with its defaults has it.
     for text in ('test_timeout:', 'test_timeout: null', 'test_timeout: ~'):
         written = yaml.safe_load('{execution: batch, '+text+' }')
         assert written == {'execution': 'batch', 'test_timeout': None}
-        with pytest.raises(ConfigError, match='survival.test_timeout: expected an integer >= 1; delete the key'):
-            validate(javascript(project=project, generators=generators, survival=written))
-    # Java cannot use it, so there the key itself is refused, also blank, and nothing of it reaches a hash.
+        blank, same = hashes(**written)
+        assert blank['survival']['test_timeout'] is None and same == before
+        assert 'test_timeout' not in as_written(blank)['survival']
+    # Java cannot use it: a value is refused, and a blank key changes no hash there either.
     java = {'name': 'j', 'anchor': 't', 'project': {'repo': str(tmp_path)}}
-    for value in (30, None):
-        for execution in ('legacy', 'batch'):
-            with pytest.raises(ConfigError, match='survival.test_timeout is implemented for JavaScript only'):
-                validate({**java, 'survival': {'execution': execution, 'test_timeout': value}})
-    assert validate(java)['survival']['test_timeout'] is None
+    usual = {s: stage_hash(validate(java), s) for s in STAGES}
+    for execution in ('legacy', 'batch'):
+        with pytest.raises(ConfigError, match='survival.test_timeout is implemented for JavaScript only'):
+            validate({**java, 'survival': {'execution': execution, 'test_timeout': 30}})
+    for survival in ({'test_timeout': None}, yaml.safe_load('{test_timeout: }')):
+        blank = validate({**java, 'survival': survival})
+        assert blank['survival']['test_timeout'] is None and 'survival' not in as_written(blank)
+        assert {s: stage_hash(blank, s) for s in STAGES} == usual
 
 
 def test_a_test_timeout_limits_one_test_and_not_the_whole_run(tmp_path, monkeypatch):
