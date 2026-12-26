@@ -29,8 +29,8 @@ LOCKFILES = (('pnpm-lock.yaml', 'pnpm'), ('yarn.lock', 'yarn'), ('package-lock.j
 INSTALL_INPUTS = ('package.json', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json',
                   '.npmrc', '.yarnrc', '.yarnrc.yml', 'pnpm-workspace.yaml', '.pnpmfile.cjs')
 GENERATED_DIR = '.survival-generated'
-# A test run is stopped when no test has started for the test_class limit plus
-# this many seconds.
+# A test run is stopped when no test has started for the limit of one test
+# plus this many seconds.
 STALL_GRACE = 30
 
 
@@ -822,7 +822,8 @@ class JavaScriptAdapter:
         return target, placed
 
     # Test runs -----------------------------------------------------------
-    def run_tests(self, index, label, runner, base, files, production, *, coverage=True, ui='bdd', alone=False, restore=True):
+    def run_tests(self, index, label, runner, base, files, production, *, coverage=True, ui='bdd', alone=False, restore=True,
+                  test_timeout=None):
         """Run Mocha test files in one process; on a crash or timeout, run each file alone.
 
         With alone, every file runs in a process of its own from the start, as
@@ -838,6 +839,9 @@ class JavaScriptAdapter:
         waiting for the limit of the whole run, and counts as timed out.
 
         ui is the Mocha interface the files are written for (bdd, tdd, exports).
+
+        test_timeout is the seconds one test may take when that is not
+        runner.timeouts.test_class (survive with survival.test_timeout).
 
         The run starts from the checkout as its build left it and leaves it so
         (restore_tree): what a file wrote into the package is put back after
@@ -878,7 +882,7 @@ class JavaScriptAdapter:
         put_back()
         batch = None
         if runner != 'tap' and not alone:
-            batch = self._harness(index, runs/'all', runner, base, files, production, coverage, ui)
+            batch = self._harness(index, runs/'all', runner, base, files, production, coverage, ui, test_timeout)
             if batch['done']:
                 self._merge(result, batch)
                 put_back('*')
@@ -888,7 +892,7 @@ class JavaScriptAdapter:
             relative = Path(file).relative_to(base).as_posix()
             # A run of one file was that file alone already.
             single = batch if batch is not None and len(files) == 1 else self._harness(
-                index, runs/f'file-{number}', runner, base, [file], production, coverage, ui)
+                index, runs/f'file-{number}', runner, base, [file], production, coverage, ui, test_timeout)
             self._merge(result, single)
             if alone:
                 put_back(relative)
@@ -912,22 +916,28 @@ class JavaScriptAdapter:
             key = hashlib.sha256(json.dumps(run['outside']).encode()).hexdigest()
             result['outside'].setdefault(key, dict(files=[], lines=run['outside']))['files'].extend(run['files'])
 
-    def _harness(self, index, folder, runner, base, files, production, coverage, ui='bdd'):
+    def _harness(self, index, folder, runner, base, files, production, coverage, ui='bdd', test_timeout=None):
         folder.mkdir(parents=True, exist_ok=True)
+        usual = self.config['runner']['timeouts']['test_class']
+        limit = test_timeout or usual
         root = self.root(index)
         runtime = self.runtime()
         spec = dict(root=str(root.resolve()), production=production, runner=runner, base=str(base),
                     files=[str(f) for f in files], out=str(folder/'events.jsonl'),
-                    timeout_ms=self.config['runner']['timeouts']['test_class']*1000, coverage=coverage,
+                    timeout_ms=limit*1000, coverage=coverage,
                     mocha=str(runtime/'node_modules/mocha'), ui=ui)
         write_json(folder/'spec.json', spec)
         Path(spec['out']).unlink(missing_ok=True)
-        timeout = self.config['runner']['timeouts']['test_class']*max(len(files), 1)+60
+        # The limit of the whole run guards the process, not a test: a shorter
+        # limit for one test does not shorten it, so that limit changes the
+        # verdict only of a test that itself takes longer and of a run that
+        # stops moving.
+        timeout = max(limit, usual)*max(len(files), 1)+60
         timeout = min(timeout, self.config['runner']['timeouts']['build']*4)
         # The harness writes a record whenever a file starts to load and a test
         # or hook starts, so a run that writes nothing for longer than one test
         # may take is stuck in a test that will not end.
-        quiet = self.config['runner']['timeouts']['test_class']+STALL_GRACE
+        quiet = limit+STALL_GRACE
         run = self.execute(['node', str(runtime/'harness.js'), str(folder/'spec.json')], root, folder/'output.log', timeout,
                            env=self.environment({'TAP_TIMEOUT': '0', 'TAP_BUFFER': '0', 'TAP_JOBS': '1', 'NO_COLOR': '1'}),
                            stall=(Path(spec['out']), quiet))

@@ -191,7 +191,7 @@ def measurement_key(adapter, sha, group, rows):
     The commit, the package folder and build setting, the frozen unit ids, the content of the group's test files (for
     developer groups the whole frozen tree and the anchor), the
     runner, the harness and its pinned packages, the JavaScript settings, the
-    per-test timeout, the rule that a run leaves the checkout as the build left it, the rule that the lines that run
+    per-test timeout (survival.test_timeout as well when it is set), the rule that a run leaves the checkout as the build left it, the rule that the lines that run
     outside every test are kept and, for a generated group, the rule that its files run alone. A saved row with another
     key is measured again.
     """
@@ -204,12 +204,14 @@ def measurement_key(adapter, sha, group, rows):
         digest.update(len(data).to_bytes(8, 'big')+data)
 
     developer = group in dev_groups(config)
+    limit = config['survival'].get('test_timeout')
     part(dict(sha=sha, group=group, ids=[r['id'] for r in rows],
               runner=config['javascript']['dev_runner'] if developer else 'mocha',
               **({} if developer else {'generated_rule': GENERATED_RULE}), checkout_rule=CHECKOUT_RULE,
               outside_rule=OUTSIDE_RULE,
               project=dict(module=config['project']['module'], build=config['project']['build']),
               javascript=config['javascript'], timeouts=config['runner']['timeouts'],
+              **({} if limit is None else {'test_timeout': limit}),
               universe=config['coverage'].get('universe')))
     if group in dev_groups(config):
         # Developer tests run from the whole frozen tree (helpers, fixtures) with
@@ -223,14 +225,15 @@ def measurement_key(adapter, sha, group, rows):
     return digest.hexdigest()
 
 
-def run_group(adapter, index, group, rows, label, *, coverage=True, production=None, restored=()):
+def run_group(adapter, index, group, rows, label, *, coverage=True, production=None, restored=(), test_timeout=None):
     """Run one group's units at a commit; returns (methods, run).
 
     The checkout is put back as its build left it before anything is read from
     it: a run that was stopped can have left a file of the package removed, and
     the production files are listed from the checkout. `restored` is what the
     caller put back itself before it listed them; with what is put back here it
-    opens the run's `restored`.
+    opens the run's `restored`. `test_timeout` is the seconds one test may
+    take when that is not runner.timeouts.test_class.
     """
     exp, config = adapter.exp, adapter.config
     files = group_files(exp, config, group, rows)
@@ -250,7 +253,8 @@ def run_group(adapter, index, group, rows, label, *, coverage=True, production=N
     if production is None:
         production = adapter.production_files(adapter.root(index))
     expected = declared_at(rows, dict(zip(files, paths)), runner)
-    run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage, ui=ui, alone=alone)
+    run = adapter.run_tests(index, f'{label}/{index}-{group}', runner, base, paths, production, coverage=coverage, ui=ui, alone=alone,
+                            test_timeout=test_timeout)
     if left:
         run['restored'].insert(0, dict(file=None, paths=left))
     return classify(expected, run), run

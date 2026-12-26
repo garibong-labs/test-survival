@@ -766,7 +766,7 @@ def test_tap_files_run_alone_and_mocha_files_together(tmp_path, monkeypatch):
     files = [base/'a.test.js', base/'b.test.js']
     calls = []
 
-    def harness(index, folder, runner, base, files, production, coverage, ui='bdd'):
+    def harness(index, folder, runner, base, files, production, coverage, ui='bdd', test_timeout=None):
         calls.append((folder.name, [f.name for f in files], ui))
         unit = f'{files[0].name}::runs'
         return dict(units=[dict(id=unit, file=files[0].name, state='pass')], load_errors={}, done=True, exit=0, excerpt='',
@@ -3843,6 +3843,111 @@ def test_an_experiment_measured_before_outside_lines_were_kept_is_measured_again
     again = measured()
     assert set(again) == set(rows) and all(again[name] != rows[name] for name in rows)
     assert responses == {str(f.relative_to(exp)): f.stat().st_mtime_ns for f in (exp/'generated').rglob('response.md')}
+
+
+
+def test_survive_test_timeout_is_part_of_survive_and_later_only(tmp_path):
+    from test_survival.config import STAGES, stage_hash
+    project = {'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}
+    generators = [{'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]
+
+    def hashes(**survival):
+        config = validate(javascript(project=project, generators=generators, survival={'execution': 'batch', **survival}))
+        return config, {**{s: stage_hash(config, s) for s in STAGES}, 'generate/o': stage_hash(config, 'generate', 'o')}
+
+    plain, before = hashes()
+    assert plain['survival']['test_timeout'] is None
+    shorter, after = hashes(test_timeout=30)
+    assert shorter['survival']['test_timeout'] == 30
+    # What was prepared, scoped and generated under runner.timeouts.test_class stays current.
+    assert {name for name in before if before[name] != after[name]} == {'survive', 'cover', 'report'}
+    assert hashes(test_timeout=20)[1]['survive'] != after['survive']
+    # Written with the usual limit it is still a statement about survive.
+    assert hashes(test_timeout=120)[1]['generate'] == before['generate']
+    for value in (0, -1, '30', 1.5, True):
+        with pytest.raises(ConfigError, match='survival.test_timeout'):
+            hashes(test_timeout=value)
+    with pytest.raises(ConfigError, match='survival.test_timeout is implemented for JavaScript only'):
+        validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(tmp_path)}, 'survival': {'test_timeout': 30}})
+
+
+def test_a_test_timeout_limits_one_test_and_not_the_whole_run(tmp_path, monkeypatch):
+    from test_survival.io import read_json
+    from test_survival.js.adapter import STALL_GRACE, JavaScriptAdapter
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'},
+                                 runner={'timeouts': {'build': 600, 'compile': 300, 'test_class': 120}}))
+    adapter = JavaScriptAdapter(tmp_path/'exp', config)
+    base = adapter.root(1)
+    base.mkdir(parents=True)
+    files = [base/'a.test.js', base/'b.test.js']
+    calls = []
+
+    def execute(command, cwd, log, timeout, env=None, stall=None):
+        calls.append(dict(test_ms=read_json(Path(command[-1]))['timeout_ms'], run=timeout, quiet=stall[1]))
+        Path(read_json(Path(command[-1]))['out']).write_text(json.dumps({'event': 'done'})+'\n')
+        return dict(exit_code=0)
+
+    monkeypatch.setattr(adapter, 'runtime', lambda: tmp_path/'runtime')
+    monkeypatch.setattr(adapter, 'execute', execute)
+    adapter.run_tests(1, 'usual', 'mocha', base, files, [], coverage=False, restore=False)
+    adapter.run_tests(1, 'shorter', 'mocha', base, files, [], coverage=False, restore=False, test_timeout=30)
+    adapter.run_tests(1, 'alone', 'mocha', base, files, [], coverage=False, restore=False, alone=True, test_timeout=30)
+    adapter.run_tests(1, 'longer', 'mocha', base, files, [], coverage=False, restore=False, test_timeout=200)
+    usual, shorter, first, second, longer = calls
+    assert usual == dict(test_ms=120000, run=120*2+60, quiet=120+STALL_GRACE)
+    # One test may take 30 seconds, and a run that starts nothing for that long (and the grace) is stopped.
+    # The whole run keeps its limit: a file of many tests that each finish in time is not cut short.
+    assert shorter == dict(test_ms=30000, run=120*2+60, quiet=30+STALL_GRACE)
+    assert first == second == dict(test_ms=30000, run=120+60, quiet=30+STALL_GRACE)
+    assert longer == dict(test_ms=200000, run=200*2+60, quiet=200+STALL_GRACE)
+
+
+SLOW_GENERATED = """const assert = require('assert');
+const tiny_stats = require('tiny-stats');
+describe('sum', function () {
+  it('adds', function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); });
+  it('adds later', function (done) { setTimeout(function () { assert.strictEqual(tiny_stats.sum([1, 2]), 3); done(); }, 2500); });
+});
+"""
+
+
+@pytest.mark.javascript_integration
+def test_survive_measures_under_its_own_test_timeout_without_generating_again(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.io import read_csv, read_json
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, SLOW_GENERATED)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+
+    def states():
+        return {(f.name.split('-')[0], m['id'].split(' > ')[-1]): m['state']
+                for f in (exp/'results/raw').glob('*-ouedraogo.json*')
+                for raw in [read_json(f.with_name(f.name.removesuffix('.gz')))] if raw['status'] == 'evaluated'
+                for m in raw['methods']}
+
+    def kept():
+        return {str(f.relative_to(exp)): f.stat().st_mtime_ns
+                for folder in ('generated', 'population') for f in (exp/folder).rglob('*') if f.is_file()}
+
+    assert states() == {('0', 'adds'): 'pass', ('0', 'adds later'): 'pass', ('2', 'adds'): 'pass', ('2', 'adds later'): 'pass'}
+    before = kept()
+    developer = read_json(exp/'results/raw/2-dev.json')['key']
+    data = json.loads((exp/'experiment.yaml').read_text())
+    data['survival']['test_timeout'] = 1
+    (exp/'experiment.yaml').write_text(json.dumps(data))
+    config = cfg.load(exp)
+    # The stages before survive are current, so survive can be asked for alone.
+    assert pipeline.run(exp, config, stage='survive', no_panel=True, no_progress=True) == ['survive']
+    assert states() == {('0', 'adds'): 'pass', ('0', 'adds later'): 'fail', ('2', 'adds'): 'pass', ('2', 'adds later'): 'fail'}
+    message = next(m['message'] for m in read_json(exp/'results/raw/2-ouedraogo.json')['methods'] if m['state'] == 'fail')
+    assert 'Timeout of 1000ms exceeded' in message
+    # Every group was measured again, the developer tests too, and nothing was generated or counted again.
+    assert read_json(exp/'results/raw/2-dev.json')['key'] != developer
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['cover', 'report']
+    assert kept() == before
+    curve = read_csv(exp/'results/survival.csv')
+    assert [r['ouedraogo_alive'] for r in curve if r['evaluated'] == 'yes'] == ['1', '1']
 
 
 # A test's own run is never outside a test, also when the test does not reach its end.

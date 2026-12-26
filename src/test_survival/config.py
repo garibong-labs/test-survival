@@ -240,6 +240,7 @@ SCHEMA = {
                    'matching': enum('none', 'none', 'subsample-to-dev'), 'exclude': Field(dict, {})},
     'survival': {'selection': enum('all', 'all', 'affected'), 'execution': enum('legacy', 'legacy', 'batch'), 'definition': enum('per-commit-fixed-denominator', 'per-commit-fixed-denominator'),
                  'flaky_rerun': integer(1, 0), 'build_fail': enum('carry-over', 'carry-over'),
+                 'test_timeout': integer(None, 1, True),
                  'environment_errors': {'patterns': Field(list, []), 'max_reruns': integer(3, 0),
                                         'backoff_seconds': Field(float, 5, minimum=0)}},
     'coverage': {'universe': enum('scope', 'scope', 'production'), 'changed_line': Field(bool, True), 'at_anchor': Field(bool, True),
@@ -488,6 +489,8 @@ def validate(data):
         raise ConfigError('project.language/project.build: implemented: java/maven, and javascript with npm, pnpm, yarn or auto')
     if language == 'javascript':
         _javascript(c, data)
+    elif c['survival']['test_timeout'] is not None:
+        raise ConfigError('survival.test_timeout is implemented for JavaScript only; Java tests run within runner.timeouts.test_class')
     module = Path(c['project']['module'])
     if module.is_absolute() or '..' in module.parts:
         raise ConfigError('project.module: expected a relative path without ..')
