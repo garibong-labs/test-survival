@@ -457,7 +457,10 @@ OUTSIDE_RULE = 'lines-outside-tests-kept'
 # it no further. Before, it went on until every test passed, so a file the
 # author tool would have left alone was sent to the model again with the
 # failures of its last tests. Part of the identity of what a JavaScript KTester
-# group generated, and so of every stage from generate on.
+# group generated, and so of every stage from generate on. A round says the rule
+# it was repaired by, and one of another rule is not kept or gone on with: the
+# changed identity alone would bring a run back to generate, which would take
+# the saved records of the round, with the files the other rule kept, as they are.
 KTESTER_REPAIR_RULE = 'passed-at-the-pass-rate-of-the-author-tool'
 LAST_SCREEN_COMMIT = '90066f8'
 

@@ -1554,7 +1554,7 @@ def test_ktester_targets_a_function_only_a_package_path_names(tmp_path, monkeypa
     monkeypatch.setattr(ktester.KTesterJavaScript, 'process', record)
     generator.generate(2)
     assert read_json(tmp_path/'generated/ktester/round2/generation.json') == []
-    assert read_json(tmp_path/'generated/ktester/round2/targets.json') == dict(rule=ktester.TARGETS, targets=0, files={})
+    assert read_json(tmp_path/'generated/ktester/round2/targets.json') == dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, targets=0, files={})
     assert ktester.other_rule(tmp_path, dict(name='ktester')) == []
     for number, legacy in ((3, []), (4, [dict(id='src.stats.mean', file=None, calls=[])])):
         write_json(tmp_path/f'generated/ktester/round{number}/generation.json', legacy)
@@ -1659,11 +1659,19 @@ def test_ktester_checks_every_saved_generation_before_a_model_call(tmp_path, mon
     # One that says the rule and other files, or none and has not ended, was named another way.
     for other in (dict(placed, **{'src.stats.total': 'sources/src.stats/Total.test.js'}),
                   {ident: file for ident, file in placed.items() if ident != 'src.stats.total'}, None):
-        write_json(said, dict(rule=ktester.TARGETS, targets=3, **({} if other is None else dict(files=other))))
-        with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version'):
+        write_json(said, dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, targets=3, **({} if other is None else dict(files=other))))
+        with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version that chose or named its targets'):
             generator.generate(1)
         assert made == []
-    write_json(said, dict(rule=ktester.TARGETS, targets=3, files=placed))
+    # One that says these files and not this repair rule (a round of the version that repaired a file until every
+    # test of it passed says none) kept other files and made other calls: it is not gone on with either.
+    for other in (dict(), dict(repair='until-every-test-passed')):
+        write_json(said, dict(rule=ktester.TARGETS, targets=3, files=placed, **other))
+        with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version that repaired its files by another '
+                                                 r'rule.*--group ktester --force'):
+            generator.generate(1)
+        assert made == [] and json.loads(said.read_text()) == dict(rule=ktester.TARGETS, targets=3, files=placed, **other)
+    write_json(said, dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, targets=3, files=placed))
     # `total` is the last target. Saved by a version that did not record how the test
     # reaches it, or for another way: nothing is generated for the targets before it.
     for made_from in (fingerprint(focal, module),
@@ -2162,8 +2170,9 @@ def test_ktester_goes_on_with_a_round_of_the_version_before_only_under_the_same_
     monkeypatch.setattr(ktester, 'identified', now)
     monkeypatch.setattr(generate, 'count_round', count)
     directory = exp/'generated/ktester/round1'
-    # That version said the rule when the round ended, and not the files.
-    write_json(directory/'targets.json', dict(rule=ktester.TARGETS, targets=2))
+    # That version said the rule when the round ended, and not the files. (It said no repair rule either, and its
+    # rounds are not kept for that: the rule is written here for what this test is about, how the targets are named.)
+    write_json(directory/'targets.json', dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, targets=2))
     saved = read_json(directory/'generation.json')
     assert len(sent) == 10 and [record['function'] for record in saved] == [key+'.Go', key+'.go']
     assert not (exp/'generated/ktester/rounds.json').exists()
@@ -2187,7 +2196,7 @@ def test_ktester_goes_on_with_a_round_of_the_version_before_only_under_the_same_
             with pytest.raises(RuntimeError, match=r'generated/ktester/round1.*another rule.*--group ktester --force'):
                 pipeline.run(exp, cfg.load(exp), until='generate', no_panel=True, no_progress=True)
             # Nothing was asked, and nothing of the round was touched.
-            assert sent == [] and kept() == was and read_json(directory/'targets.json') == dict(rule=ktester.TARGETS, targets=2)
+            assert sent == [] and kept() == was and read_json(directory/'targets.json') == dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, targets=2)
         # Nor is such a round kept beside another group's once it has ended.
         assert ktester.other_rule(exp, dict(name='ktester')) == [directory/'generation.json']
         assert pipeline.run(exp, cfg.load(exp), stage='generate', group='ktester', force=True, no_panel=True, no_progress=True)[-1] == 'generate'
@@ -2829,11 +2838,11 @@ def test_generate_keeps_no_ktester_round_of_another_target_rule(tmp_path, monkey
     # What a version before the rule was recorded saved: KTester's targets were the scope's names only.
     before = [dict(id='src.stats.mean', file=None, calls=[])]
 
-    def saved(name, record, stopped='exhausted', rule=None):
+    def saved(name, record, stopped='exhausted', rule=None, repair=ktester.KTESTER_REPAIR_RULE):
         write_json(exp/'generated'/name/'round1/generation.json', record)
         (exp/'generated'/name/'round1/targets.json').unlink(missing_ok=True)
         if rule:
-            write_json(exp/'generated'/name/'round1/targets.json', dict(rule=rule, targets=len(record)))
+            write_json(exp/'generated'/name/'round1/targets.json', dict(rule=rule, targets=len(record), **(dict(repair=repair) if repair else {})))
         write_json(exp/'generated'/name/'rounds.json', dict(config_hash=stage_hash(config, 'generate', name), stopped=stopped,
                                                             rounds=[dict(round=1, directory='round1')]))
 
@@ -2848,7 +2857,7 @@ def test_generate_keeps_no_ktester_round_of_another_target_rule(tmp_path, monkey
                 made.append(self.group['name'])
                 write_json(exp/'generated'/self.group['name']/f'round{round_no}/generation.json', now[method])
                 if method == 'ktester':
-                    write_json(exp/'generated'/self.group['name']/f'round{round_no}/targets.json', dict(rule=ktester.TARGETS, targets=1))
+                    write_json(exp/'generated'/self.group['name']/f'round{round_no}/targets.json', dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, targets=1))
                 return RoundResult(files=[], calls=[])
         return Fake
 
@@ -2913,6 +2922,25 @@ def test_generate_keeps_no_ktester_round_of_another_target_rule(tmp_path, monkey
     with pytest.raises(RuntimeError, match=r'made by 3 testpilot2 process\(es\).*--group gamma --force'):
         generate.run(exp, config, group='alpha', force=True)
     assert made == so_far
+    assert 'populations fixed' in generate.run(exp, config, group='gamma', force=True)
+    so_far += ['gamma']
+    # A KTester round whose targets this rule chose and whose files another rule repaired (one of the version that
+    # repaired a file until every test of it passed says no repair rule) is not kept either, whatever group is asked for.
+    for repair in (None, 'until-every-test-passed'):
+        saved('alpha', now['ktester'], rule=ktester.TARGETS, repair=repair)
+        for arguments in ({}, dict(group='alpha'), dict(group='beta', force=True)):
+            with pytest.raises(RuntimeError, match=r'generated/alpha/round1/generation.json repaired its files by another rule.*'
+                                                     r'--group alpha --force'):
+                generate.run(exp, config, **arguments)
+    # With a second group that cannot be kept, the rerun is the one for all groups.
+    saved('beta', now['ktester'], rule=ktester.TARGETS, repair=None)
+    with pytest.raises(RuntimeError, match=r'repaired its files by another rule.*cannot be kept either \(alpha, beta\).*--force and without --group'):
+        generate.run(exp, config, group='alpha', force=True)
+    # A round with no record repaired nothing: it is kept as it is.
+    saved('beta', [], rule=ktester.TARGETS, repair=None)
+    assert made == so_far
+    assert 'populations fixed' in generate.run(exp, config, group='alpha', force=True)
+    assert made == so_far+['alpha'] and read_json(exp/'generated/alpha/round1/targets.json')['repair'] == ktester.KTESTER_REPAIR_RULE
 
 
 def test_generate_keeps_no_testpilot_round_this_configuration_would_not_make(tmp_path, monkeypatch):
@@ -4374,6 +4402,135 @@ def test_a_changed_line_that_only_runs_while_the_package_loads_reaches_the_repor
     assert '0 / 1' in (exp/'results/table6-per-test-changed-line-coverage.md').read_text()
 
 
+@pytest.mark.javascript_integration
+def test_a_ktester_round_of_another_repair_rule_is_generated_again_and_not_kept(tmp_path, monkeypatch):
+    # An experiment generated and measured by the version that repaired a file until every test of it passed, then run
+    # by this one. Each of its two files had nine of ten tests passing, was repaired once and kept with ten. This
+    # version keeps the first: it takes nothing of that round, asks nothing beside it, and after the group is generated
+    # again the experiment is the one a clean run of this version makes.
+    pytest.importorskip('tree_sitter_javascript')
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg, pipeline
+    from test_survival.io import read_json, write_json
+    from test_survival.js.generators import ktester
+    from test_survival.model import openrouter
+    repo = tmp_path/'repo'
+    (repo/'src').mkdir(parents=True)
+    (repo/'test').mkdir()
+    (repo/'package.json').write_text(json.dumps(PACKAGE))
+    (repo/'src/stats.js').write_text(SOURCE_V1)
+    (repo/'index.js').write_text('module.exports = require("./src/stats.js");\n')
+    (repo/'test/mean.test.js').write_text(DEV_TEST)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+
+    def commit(message):
+        subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', message], check=True)
+
+    commit('t')
+    subprocess.run(['git', '-C', str(repo), 'tag', 'v1'], check=True)
+    (repo/'src/stats.js').write_text(SOURCE_V2)
+    commit('empty input returns 0')
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'no-call-is-made-0f3a')
+    sent = []
+
+    def tests(count, failing=()):
+        return ''.join(f"  it('{name} {i}', function () {{ assert.strictEqual({2 if i in failing else 1}, 1); }});\n"
+                       for name, i in ((name, i) for name, i in count))
+
+    def fake_send(self, directory, body, prompt, key):
+        sent.append((directory.parent.name, directory.name))
+        head = "```javascript\nconst assert = require('assert');\ndescribe('told', function () {\n"
+        if directory.name.startswith('cases-'):
+            text = '```json\n[{"group": "plain", "cases": [{"input": [[1, 3]], "expected": "a number"}]}]\n```'
+        elif directory.name == 'init':
+            text = head+tests([('framework', 0)])+'});\n```'
+        elif directory.name == 'gencode':
+            # Nine tests, the last of which fails at t and at every commit.
+            text = head+tests([('case', i) for i in range(9)], failing={8})+'});\n```'
+        else:
+            text = head+tests([('repaired', i) for i in range(10)])+'});\n```'
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+
+    def experiment(folder):
+        folder.mkdir(exist_ok=True)
+        (folder/'experiment.yaml').write_text(json.dumps({
+            'name': 'upgrade', 'project': {'repo': str(repo), 'language': 'javascript', 'build': 'npm'}, 'anchor': 'v1',
+            'range': {'branch': 'main'}, 'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
+            'scope': {'rule': 'explicit', 'classes': ['src/stats.js']}, 'survival': {'execution': 'batch'},
+            'coverage': {'universe': 'production'},
+            'generators': [{'name': 'ktester', 'method': 'ktester', 'impl': 'native', 'params': {'fix_tries': 2, 'workers': 1}}]}))
+        return folder
+
+    def measured(folder):
+        """What the experiment kept and measured: every test file with its text, the repairs, and the survival table."""
+        directory = folder/'generated/ktester/round1'
+        records = read_json(directory/'generation.json')
+        return (sorted((Path(record['file']).name, (folder/record['file']).read_text()) for record in records),
+                sorted((record['function'], json.dumps(record['repair'])) for record in records),
+                (folder/'results/survival.csv').read_text())
+
+    def saved(folder):
+        directory = folder/'generated/ktester/round1'
+        return {path.relative_to(directory).as_posix(): path.read_text()
+                for part in ('runs', 'records', 'sources') for path in sorted((directory/part).rglob('*')) if path.is_file()}
+
+    exp = experiment(tmp_path/'exp')
+    directory = exp/'generated/ktester/round1'
+    with monkeypatch.context() as before:
+        # The version before: a file passed when every test of it did, and neither the round nor the stages said a repair rule.
+        before.setattr(ktester, 'PASS_RATE', 1.0)
+        before.setattr(cfg, 'KTESTER_REPAIR_RULE', 'until-every-test-passed')
+        before.setattr(ktester, 'KTESTER_REPAIR_RULE', 'until-every-test-passed')
+        pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True)
+        said = read_json(directory/'targets.json')
+        write_json(directory/'targets.json', {key: value for key, value in said.items() if key != 'repair'})
+    old = measured(exp)
+    every = [dict(flag='run-error', passrate=0.9), dict(flag='pass', passrate=1.0), dict(chosen=1, flag='pass', passrate=1.0)]
+    assert [json.loads(repair) for _, repair in old[1]] == [every, every] and len(sent) == 12
+    assert all('repaired 9' in text and 'case 8' not in text for _, text in old[0])
+    was = saved(exp)
+    sent.clear()
+    # This version stops at the round, before a model call, and names the rerun of the group. Nothing of the round is changed.
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=r'generated/ktester/round1/generation.json repaired its files by another rule.*'
+                                                 r'--group ktester --force'):
+            pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True)
+        assert sent == [] and saved(exp) == was and measured(exp) == old
+    # So it does at a round of that version that had not ended: with the records of some targets and the calls of another.
+    ended, record = (directory/'generation.json').read_text(), sorted((directory/'records').iterdir())[-1]
+    held = record.read_text()
+    (directory/'generation.json').unlink()
+    record.unlink()
+    with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version that repaired its files by another rule.*'
+                                             r'--group ktester --force'):
+        pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True)
+    (directory/'generation.json').write_text(ended)
+    record.write_text(held)
+    assert sent == [] and saved(exp) == was
+    # The group generated again, and the stages after it: nine of ten is a file that passed, kept with its failing test.
+    assert pipeline.run(exp, cfg.load(exp), stage='generate', group='ktester', force=True, no_panel=True, no_progress=True)[-1] == 'generate'
+    pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True)
+    now = measured(exp)
+    first = [dict(flag='pass', passrate=0.9), dict(chosen=0, flag='pass', passrate=0.9)]
+    assert [json.loads(repair) for _, repair in now[1]] == [first, first] and len(sent) == 10 and not [call for call in sent if 'repair' in call[1]]
+    assert all('case 8' in text and 'repaired' not in text for _, text in now[0])
+    assert read_json(directory/'targets.json')['repair'] == ktester.KTESTER_REPAIR_RULE
+    # It is the experiment of a clean run of this version, and not the one measured before: a test of each file fails at t.
+    clean = experiment(tmp_path/'clean')
+    pipeline.run(clean, cfg.load(clean), no_panel=True, no_progress=True)
+    assert measured(clean) == now and now[2] != old[2]
+    # A run of this version goes on with its own round and keeps its records as they are.
+    sent.clear()
+    was = saved(exp)
+    pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True)
+    assert sent == [] and saved(exp) == was and measured(exp) == now
+
+
 def test_ktester_repairs_a_file_no_further_at_the_pass_rate_of_the_author_tool(tmp_path, monkeypatch):
     from test_survival.config import KTESTER_REPAIR_RULE, STAGES, stage_inputs
     from test_survival.js.generators import ktester
@@ -4390,38 +4547,67 @@ def test_ktester_repairs_a_file_no_further_at_the_pass_rate_of_the_author_tool(t
             return tmp_path
 
         def run_tests(self, *args, **kwargs):
-            passed, failed = results.pop(0)
+            passed, failed, *slow = results.pop(0)
             units = {f'p{i}': dict(title=f'suite > p{i}', state='pass', message=None) for i in range(passed)}
             units.update({f'f{i}': dict(title=f'suite > f{i}', state='fail', message='1 !== 2') for i in range(failed)})
+            units.update({name: dict(title=f'suite > {name}', state='fail', message='Timeout of 2000ms exceeded.') for name in slow})
             return dict(load_errors={}, timeouts={}, crashes={}, units=units)
 
     generator = object.__new__(ktester.KTesterJavaScript)
     generator.exp, generator.adapter, generator.params = tmp_path, Adapter(), {'fix_tries': 3}
     asked = []
-    monkeypatch.setattr(generator, 'call', lambda folder, prompt, calls, temperature=None: asked.append(folder.name) or '```javascript\nrepaired\n```')
+    prompts = []
+
+    def call(folder, prompt, calls, temperature=None):
+        asked.append(folder.name)
+        prompts.append(prompt)
+        return '```javascript\nrepaired\n```'
+
+    monkeypatch.setattr(generator, 'call', call)
     monkeypatch.setattr(ktester, 'retarget_requires', lambda code, *args, **kwargs: code)
     values = dict(usage='', variable='stats', loads='stats', specifier="'stats'")
 
-    def repair(*runs):
+    def repair(*runs, first='first'):
         results[:] = runs
         asked.clear()
-        code, history = generator.repair(tmp_path/'runs'/str(len(runs)), 'a.f', 'first', values, [], [], 'a.js', {}, 'a.f.test.js')
+        prompts.clear()
+        code, history = generator.repair(tmp_path/'runs'/str(len(runs)), 'a.f', first, values, [], [], 'a.js', {}, 'a.f.test.js')
+        assert results == []
         return code, history, list(asked)
 
     # Nine of ten pass: the file passed, as a test class does for the author tool, and its failing test stays.
     assert repair((9, 1)) == ('first', [dict(flag='pass', passrate=0.9), dict(chosen=0, flag='pass', passrate=0.9)], [])
     assert repair((10, 0))[1:] == ([dict(flag='pass', passrate=1.0), dict(chosen=0, flag='pass', passrate=1.0)], [])
     # Below it the model repairs the file, and no more once a version is there: 17 of 19 is written 0.8947, 8999 of 10000 0.8999.
-    code, history, calls = repair((17, 2), (19, 1), (20, 0))
+    code, history, calls = repair((17, 2), (19, 1))
     assert code.strip() == 'repaired' and calls == ['repair-0']
     assert history == [dict(flag='run-error', passrate=0.8947), dict(flag='pass', passrate=0.95), dict(chosen=1, flag='pass', passrate=0.95)]
-    results[:] = [(8999, 1001)]
-    assert generator.evaluate('a.f', 'x', 0, 'a.f.test.js')[::2] == ('run-error', 0.8999)
-    results[:] = [(89996, 10004)]
-    assert generator.evaluate('a.f', 'x', 0, 'a.f.test.js')[::2] == ('run-error', 0.9)  # the share decides, not the number as written
-    # A file that never gets there is repaired fix_tries times, and the best version is kept.
+    # The share of the tests that pass decides, not the number as the history writes it: 1,808 of 2,009 is written 0.9
+    # and is below nine in ten. The file is repaired, and the repair with nine of ten is the version kept, though
+    # both are written 0.9 and the other came first.
+    code, history, calls = repair((1808, 201), (9, 1))
+    assert code.strip() == 'repaired' and calls == ['repair-0']
+    assert history == [dict(flag='run-error', passrate=0.9), dict(flag='pass', passrate=0.9), dict(chosen=1, flag='pass', passrate=0.9)]
+    # So is the better of two versions that never get there: 80,001 of 100,000 and four of five are both written 0.8.
+    code, history, calls = repair((4, 1), (80001, 19999), (1, 1), (1, 1))
+    assert code.strip() == 'repaired' and history[-1] == dict(chosen=1, flag='run-error', passrate=0.8)
+    # A file that never gets there is repaired fix_tries times, and the first of the best versions is kept.
     code, history, calls = repair((5, 5), (8, 2), (7, 3), (8, 2))
     assert calls == ['repair-0', 'repair-1', 'repair-2'] and history[-1] == dict(chosen=1, flag='run-error', passrate=0.8)
+    assert [(tmp_path/'runs/4/versions'/f'{number}.test.js').read_text().strip() for number in range(4)] == ['first', *['repaired']*3]
+
+    # A test that timed out is removed only from a file that is repaired further. Nine of ten with the tenth timed
+    # out: the file passed, nothing is removed or asked, and the test stays in it as any failing test does.
+    slow = "describe('suite', function () {\n  it('p0', function () {});\n  it('slow', function (done) {});\n});\n"
+    assert repair((9, 0, 'slow'), first=slow) == (slow, [dict(flag='pass', passrate=0.9), dict(chosen=0, flag='pass', passrate=0.9)], [])
+    # Below nine in ten the test goes first. Where that brings the file there, the model is not asked ...
+    code, history, calls = repair((17, 1, 'slow'), (17, 1), first=slow)
+    assert "it('p0'" in code and 'slow' not in code and calls == []
+    assert history == [dict(flag='run-error', passrate=0.8947), dict(flag='pass', passrate=0.9444), dict(chosen=1, flag='pass', passrate=0.9444)]
+    # ... and where it does not, the model repairs the file without it.
+    code, history, calls = repair((8, 1, 'slow'), (8, 1), (9, 0), first=slow)
+    assert code.strip() == 'repaired' and calls == ['repair-0'] and "it('p0'" in prompts[0] and 'slow' not in prompts[0]
+    assert history == [dict(flag='run-error', passrate=0.8), dict(flag='pass', passrate=1.0), dict(chosen=1, flag='pass', passrate=1.0)]
 
     # The rule is part of what a JavaScript KTester group generated, and of nothing else.
     project = {'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}

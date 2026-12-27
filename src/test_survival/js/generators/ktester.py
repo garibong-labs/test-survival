@@ -13,10 +13,11 @@ JavaScript, Mocha and Node's assert module:
 4. integration: the generated tests are inserted into the framework's suite;
 5. repair: the file runs at t; load errors get rule repairs, then model repairs
    with the error output, up to `fix_tries` attempts; after half the attempts a
-   file that still fails to load loses the tests around the error; tests that
-   time out are removed; a file is repaired no further once nine in ten of its
-   tests pass, the author tool's pass rate; the version with the highest pass
-   rate is kept, with the tests of it that still fail.
+   file that still fails to load loses the tests around the error; a file is
+   repaired no further once nine in ten of its tests pass, the author tool's
+   pass rate, and keeps the tests that fail, also one that timed out; a file
+   that is repaired further first loses its tests that timed out; the version
+   with the highest pass rate is kept, with the tests of it that still fail.
 
 tree-sitter replaces the author tool's AST analysis (see jsast.py).
 
@@ -35,6 +36,7 @@ import os
 from pathlib import Path
 import re
 
+from ...config import KTESTER_REPAIR_RULE
 from ...generators.base import RoundResult
 from ...io import atomic_text, read_json, write_json
 from ...model.openrouter import OpenRouter
@@ -56,6 +58,9 @@ PASS_RATE = 0.9
 # A round says its rule in a file of its own, beside its records: a round can have no target and so no record.
 TARGETS = 'functions a test reaches by a name the scope lists or by a path through the package'
 RULE = 'targets.json'
+# The round says there too how far its files are repaired (`repair`), from its first step: the rule decides which
+# version of a file is kept and which model calls are made for it, so a record, a file or a call of a round of
+# another rule is none of this one's, and such a round is not gone on with or kept (see repaired_here).
 
 
 def template(name, **values):
@@ -283,6 +288,23 @@ def said_files(exp, directory):
     return found if len(found) == len(records) else None
 
 
+def repaired_here(directory):
+    """Whether a saved round says the repair rule of this version.
+
+    A round of a version that repaired a file until every test of it passed
+    says none. Its records hold the files that rule kept, which are other files
+    wherever a version passed at nine in ten, and the calls it made beyond that.
+    """
+    said = read_json(directory/RULE)
+    return isinstance(said, dict) and said.get('repair') == KTESTER_REPAIR_RULE
+
+
+def other_repair(exp, generator):
+    """The saved rounds of this group whose files were repaired by another rule: those with a record and not this rule."""
+    return [record for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json'))
+            if read_json(record) and not repaired_here(record.parent)]
+
+
 def apart(paths):
     """Whether no two of these test files (from a round's folder) are one, also for a file system that does not tell case apart."""
     places = [(stored(Path(path).parent.name), stored(Path(path).name)) for path in paths if path]
@@ -413,7 +435,16 @@ class KTesterJavaScript:
                     f'{other.relative_to(self.exp)} was begun by a version that chose or named its targets by another rule, so '
                     'the model calls it made cannot be matched to the targets of this one and none is made beside them; '
                     f'rerun generate with --group {self.group["name"]} --force to generate the group again')
-        write_json(directory/RULE, dict(rule=TARGETS, targets=len(targets), files=placed))
+            # Nor is a round gone on with that was begun under another repair rule, with or without records yet: a
+            # record of its would be taken as it is, with the file that rule kept, and a target without one would
+            # be repaired by this rule from calls made by that one.
+            if begun(other) and not repaired_here(other):
+                raise RuntimeError(
+                    f'{other.relative_to(self.exp)} was begun by a version that repaired its files by another rule (this one '
+                    'repairs a file no further once nine in ten of its tests pass), so the files it kept and the model calls it '
+                    f'made are not those of this rule; rerun generate with --group {self.group["name"]} --force to generate '
+                    'the group again')
+        write_json(directory/RULE, dict(rule=TARGETS, repair=KTESTER_REPAIR_RULE, targets=len(targets), files=placed))
         # A generation is reused only for the same source and the same way of reaching
         # the function. Every saved one is checked before the first model call.
         jobs = []
@@ -525,9 +556,11 @@ class KTesterJavaScript:
         if not units:
             return RUN, 'No test ran.', 0.0, []
         failing = [u for u in units if u['state'] != 'pass']
-        share = (len(units)-len(failing))/len(units)
-        rate = round(share, 4)
-        if share >= PASS_RATE:  # the share itself: 0.89996 is no pass for being written 0.9
+        # The share itself, not rounded: it decides whether the file passed and which version is kept,
+        # and 0.89996 is neither a pass nor as good as nine in ten for being written 0.9.
+        rate = (len(units)-len(failing))/len(units)
+        if rate >= PASS_RATE:
+            # Its failing tests stay, also one that timed out: only a file that is repaired further loses those.
             return PASS, '', rate, []
         feedback = '\n\n'.join(f'Test "{u["title"]}" failed:\n{u["message"]}' for u in failing)[:6000]
         return RUN, feedback, rate, failing
@@ -606,8 +639,10 @@ class KTesterJavaScript:
                             code, flag, feedback, rate, failing = cleaned, cflag, cfeedback, crate, cfailing
             versions.append(dict(code=code, flag=flag, passrate=rate))
             count += 1
-        best = max(range(len(versions)), key=lambda i: (versions[i]['passrate'], -i))  # first best, as the author tool
-        history = [dict(flag=v['flag'], passrate=v['passrate']) for v in versions]
+        # The first of the versions with the highest pass rate, as the author tool: by the share of tests that passed, which
+        # the history writes to four places. Two versions written alike can differ, and the one kept is the better.
+        best = max(range(len(versions)), key=lambda i: (versions[i]['passrate'], -i))
+        history = [dict(flag=v['flag'], passrate=round(v['passrate'], 4)) for v in versions]
         for number, version in enumerate(versions):
             atomic_text(runs/'versions'/f'{number}.test.js', version['code'])
-        return versions[best]['code'], [*history, dict(chosen=best, flag=versions[best]['flag'], passrate=versions[best]['passrate'])]
+        return versions[best]['code'], [*history, dict(chosen=best, **history[best])]
