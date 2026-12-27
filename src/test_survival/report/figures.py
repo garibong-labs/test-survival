@@ -10,7 +10,7 @@ def build(exp,config):
     colors=['#2563eb','#dc2626','#059669','#9333ea','#d97706','#0891b2']
     width,height=1000,550;left,top,right,bottom=75,60,960,430
     maximum=max(int(r['index']) for r in rows) or 1
-    svg=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="Frozen-test survival by commit">', '<rect width="100%" height="100%" fill="white"/>','<g font-family="sans-serif" font-size="14" fill="#172033">',f'<text x="{left}" y="30" font-size="22">Frozen-test survival after {escape(config["anchor"])}</text>']
+    svg=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" role="img" aria-label="Survival of the tests passing at t, by commit">', '<rect width="100%" height="100%" fill="white"/>','<g font-family="sans-serif" font-size="14" fill="#172033">',f'<text x="{left}" y="30" font-size="22">Survival of the tests passing at {escape(config["anchor"])}</text>']
     for n in range(0,101,20):
         y=bottom-(bottom-top)*n/100
         svg += [f'<path d="M {left} {y} H {right}" stroke="#dde3eb"/>',f'<text x="{left-12}" y="{y+5}" text-anchor="end">{n}%</text>']

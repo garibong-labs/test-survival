@@ -4,9 +4,9 @@
 def ran(row):
     """Whether the build ran the method at t in some baseline run, passing or not.
 
-    Every such method enters the denominator: one that does not pass at t is
-    broken at index 0 of survive. Skipped (disabled) and absent methods did
-    not run and stay out.
+    Every such method is frozen and runs at t in survive: one that does not
+    pass there is counted at t and not followed after it. Skipped (disabled)
+    and absent methods did not run and stay out.
     """
     runs = [v for k, v in row.items() if k.startswith('run') and k[3:].isdigit()]
     return any(set(str(v).split(',')) - {'absent', 'skipped', ''} for v in runs)
@@ -50,7 +50,7 @@ def coverage_scoped(methods, coverage):
         if observation is None:raise ValueError('Missing per-method coverage observation')
         count=int(observation['scope_lines_covered']);status=observation['status']
         # A method that fails alone at t still enters when it reached a scope
-        # line; survive counts it as broken at index 0.
+        # line; survive counts it at t and does not follow it after.
         if count>0:kept.append(method)
         else:excluded.append({**method,'status':status,'scope_lines_covered':count,'reason':'no-scope-line-covered'})
     return kept,excluded

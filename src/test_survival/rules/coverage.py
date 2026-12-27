@@ -39,14 +39,16 @@ def outside_lines(raw, rows):
     group when a test of one of those files ran to its end at the commit (`ran`
     of its method), and as covered by passing tests when one of them passed.
     A file that failed to load, or none of whose tests ran (a failing "before"
-    hook, a loop that declared no test), adds nothing. rows are the group's
-    frozen units, which name the file of each id. A Java row has no such lines.
+    hook, a loop that declared no test), adds nothing. rows are the units the
+    lines are counted for (the group's methods passing at t), which name the
+    file of each id: a test that is not one of them brings no line of its
+    process. A Java row has no such lines.
     """
     covered, passing = set(), set()
     if not raw.get('outside'):
         return covered, passing
     file_of = {row['id']: row['file'] for row in rows}
-    members = [m for m in raw['methods'] if m.get('ran') and m['state'] not in NOT_RUN]
+    members = [m for m in raw['methods'] if m['id'] in file_of and m.get('ran') and m['state'] not in NOT_RUN]
     ran = {file_of[m['id']] for m in members}
     passed = {file_of[m['id']] for m in members if m['state'] == 'pass'}
     for process in raw['outside']:

@@ -242,6 +242,12 @@ _FROZEN_TREE_EQUIVALENT = {
     # anchor row is now audited for usable lines like every other row.
     '542dd173be573a5b77daf725863b361e6b545b9223b23728359a0d4bdb70a4c2':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
+    # batch.py projecting a group's line map from its methods passing at t
+    # only. The projection reads saved rows; what a batch measures, records and
+    # is keyed by is unchanged, and every frozen method is still requested.
+    # Whether the line map is unavailable is decided over those methods too.
+    '545d9b9757e9406c41f124a8e69a5eaad0fe3545c49bc319394a88b7101d4773':
+        'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':
         '6cbf7d5dcaa136f148e63dedb04f47618ab3ee4354e630e20b20dc36a1876997',

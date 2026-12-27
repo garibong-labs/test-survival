@@ -24,6 +24,14 @@ EXAMPLE_HASHES = {
     # decide whether a generator runs again are unchanged (test_testpilot).
     'scope': '3fbc5614059492ccc9fe587eb6efc78c5ad2b4860004dd5ebef82eb63c0c7536',
     'generate': '9981a5eb7d895e0a676bf36d629ccb8633468139e5c87052daec8227c2c20f30',
+    # Following only the methods that pass at t changed the last three.
+    'survive': 'd9ee97fd38712ed5b8a7db9216fee225e8f79144b7dc76d2bbc85b1f6fdd0d5a',
+    'cover': '500c7a450f494ec3360d159fb1baae81d2d2b66de2f84817dbc3a0f9fc475eed',
+    'report': '60ed700c7e756502f62fc3bbb7b42af87cf6255f0362969834a20fe6a2b51bf3',
+}
+# What the tool computed while a method failing at t stayed in the denominator
+# and in the coverage of its group (6987a5d).
+WHOLE_FROZEN_HASHES = {
     'survive': '51c8398835da41b5212f3621836632f38705447e155dfac6b761bf453f87825d',
     'cover': 'e55846e391e1660213c16834dc1940b26f46f8a0c593494ec48029805bfeae73',
     'report': '3607a6bbbeeff2f9b3b3eb21464dfa38ebc64661cf737f581e8245b0633a9a11',
@@ -188,6 +196,16 @@ def test_measuring_t_in_survive_changes_only_survive_cover_and_report_hashes():
     assert 'control' not in STAGES
     assert {stage: stage_hash(config, stage) for stage in CONTROL_STAGE_HASHES}.keys() == CONTROL_STAGE_HASHES.keys()
     assert all(stage_hash(config, stage) != hashed for stage, hashed in CONTROL_STAGE_HASHES.items())
+
+
+def test_following_the_methods_passing_at_t_changes_only_survive_cover_and_report_hashes():
+    """Results of the tool that kept every frozen method in the survival
+    denominator and in coverage are aggregated again; generation is reused."""
+    from test_survival.config import FOLLOWED_RULE, stage_inputs
+    config = load(Path(__file__).parents[1] / 'examples/jsv-run2/experiment.yaml')
+    assert FOLLOWED_RULE == 'passing-at-t'
+    assert all(stage_hash(config, stage) != hashed for stage, hashed in WHOLE_FROZEN_HASHES.items())
+    assert ['followed_rule' in stage_inputs(config, stage) for stage in STAGES] == [False]*3 + [True]*3
 
 
 @pytest.mark.parametrize('value', ['stop', 'exclude', None])

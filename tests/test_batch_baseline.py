@@ -455,6 +455,38 @@ def test_the_batch_module_keeps_its_measurement_key():
     assert frozen_tree_fingerprint(digest)=='a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39'
 
 
+@pytest.mark.parametrize('lineless,dev_cell', [('b', '1'), ('a', '')])
+def test_only_a_method_passing_at_t_can_make_the_groups_coverage_unavailable(tmp_path, monkeypatch, lineless, dev_cell):
+    """b does not pass at t, so no line of it is the group's coverage: its lines
+    missing at an index leave the group's line map as it is. a is followed, and
+    its lines missing there make the group's coverage unavailable as before."""
+    config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
+    jobs = []; setup_worker(monkeypatch, jobs)
+    worker = JavaMavenAdapter.worker
+    def measured(self, job):
+        raw = worker(self, job)
+        for t in raw['methods']:
+            if job['index'] == 0 and t['method'] == 'b': t.update(state='error', message='first line')
+            if job['index'] == 2 and t['method'] == lineless: del t['lines']
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter, 'worker', measured)
+    survive.run(tmp_path, config); cover.run(tmp_path, config)
+    # The measurement lacks lines of a frozen method either way, and says so.
+    assert read_json(tmp_path/'results/raw/2-dev.json')['coverage_status'] == 'missing'
+    record = read_json(tmp_path/'results/raw-coverage/2-dev.json')
+    assert [t['id'].rsplit('|',1)[-1] for t in record['methods']] == ['a', 'b']
+    assert record['coverage_status'] == ('missing' if lineless == 'a' else 'complete')
+    assert result_exists(tmp_path/'results/coverage/2-dev-lines.csv') == (lineless == 'b')
+    # child is b alone: it follows no method, so it has a line map with no covered line.
+    assert [r['covered'] for r in read_csv(tmp_path/'results/coverage/2-child-lines.csv')] == ['no', 'no']
+    row = {int(r['index']): r for r in read_csv(tmp_path/'results/changed-lines.csv')}[2]
+    assert (row['scope_dev_covered'], row['scope_child_covered']) == (dev_cell, '0')
+    missing = read_json(tmp_path/'results/coverage-consistency.json')['missing']
+    assert (dict(index=2, group='dev') in missing) == (lineless == 'a') and dict(index=2, group='child') not in missing
+    # Nothing is left to project: the absent line map of dev is unavailable, not forgotten.
+    assert cover.projections_current(tmp_path, config)
+
+
 def test_cover_is_projected_again_for_records_an_earlier_tool_read_as_unavailable(tmp_path,monkeypatch):
     """The earlier rule needed `lines` on every row: a lineless `absent` left the group
     without a line map. Under the current rule survive is complete, so the completed
@@ -615,9 +647,10 @@ def test_survive_remeasures_an_anchor_row_without_lines(tmp_path, monkeypatch):
     assert read_json(tmp_path/'results/raw-coverage/0-dev.json')['coverage_status'] == 'complete'
 
 
-def test_failures_at_the_anchor_are_broken_at_index_0(tmp_path, monkeypatch):
-    """No method leaves the denominator after screen: one that does not pass at t
-    is broken at index 0, runs again at every evaluated commit and can recover."""
+def test_a_method_failing_at_the_anchor_is_counted_at_t_and_not_followed(tmp_path, monkeypatch):
+    """A method that does not pass at t is an outcome of generation: it is in the
+    tests-at-t table and in no later count, although it still runs at every
+    evaluated commit (the raw records keep every frozen method)."""
     config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
     original = (tmp_path/'results/frozen-denominators.json').read_bytes()
     jobs = []; setup_worker(monkeypatch, jobs)
@@ -631,16 +664,73 @@ def test_failures_at_the_anchor_are_broken_at_index_0(tmp_path, monkeypatch):
     monkeypatch.setattr(JavaMavenAdapter, 'worker', fail_b_at_anchor)
     survive.run(tmp_path, config); cover.run(tmp_path, config)
     assert all(len(j['methods']) == 3 for j in jobs)
+    assert [(r['group'], r['id'].rsplit('|',1)[-1], r['state']) for r in read_csv(tmp_path/'results/tests-at-t.csv')] == [
+        ('dev','a','pass'), ('dev','b','error'), ('child','b','error'), ('o','c','pass')]
+    followed = read_json(tmp_path/'results/passing-at-t.json')
+    assert {g:[i.rsplit('|',1)[-1] for i in ids] for g, ids in followed.items()} == {'dev':['a'], 'child':[], 'o':['c']}
     rows = read_csv(tmp_path/'results/survival.csv')
-    assert [(r['dev_alive'], r['dev_broken'], r['dev_recovered']) for r in rows[:3]] == [('1','1','0'), ('1','0','0'), ('1','1','1')]
-    assert [(r['child_alive'], r['child_broken']) for r in rows[:3]] == [('0','1'), ('0','0'), ('1','0')]
+    # b passes at index 2, where a fails: b is never alive, broken or recovered.
+    assert [m['state'] for m in read_json(tmp_path/'results/raw/2-dev.json')['methods']] == ['fail', 'pass']
+    assert [(r['dev_alive'], r['dev_broken'], r['dev_recovered']) for r in rows[:3]] == [('1','0','0'), ('1','0','0'), ('0','1','0')]
+    assert {(r['child_alive'], r['child_broken'], r['child_recovered']) for r in rows} == {('0','0','0')}
     changes = [(r['index'], r['group'], r['id'].rsplit('|',1)[-1], r['change']) for r in read_csv(tmp_path/'results/state-changes.csv')]
-    assert changes[:2] == [('0','dev','b','broke'), ('0','child','b','broke')]
-    assert read_json(tmp_path/'results/survival-consistency.json')['index_zero_from_anchor']
+    assert changes == [('2','dev','a','broke')]
+    assert [(r['group'], r['id'].rsplit('|',1)[-1]) for r in read_csv(tmp_path/'results/test-outcomes.csv')] == [('dev','a'), ('o','c')]
+    checks = read_json(tmp_path/'results/survival-consistency.json')
+    assert checks['index_zero_from_anchor'] and checks['alive_within_denominator']
+    assert checks['frozen'] == {'dev':2, 'child':1, 'o':1} and checks['passing_at_t'] == {'dev':1, 'child':0, 'o':1}
     assert (tmp_path/'results/frozen-denominators.json').read_bytes() == original
     assert read_json(tmp_path/'results/denominators.json') == {'dev':2, 'child':1, 'o':1}
     assert not (tmp_path/'results/control').exists() and not (tmp_path/'results/control-at-t.json').exists()
     assert read_json(tmp_path/'results/raw/0-dev.json')['phase'] == 'A'
+    # Coverage of a group is the lines of the methods followed from t: b's line
+    # is in no group, and the raw record keeps the lines of both methods.
+    assert [m.get('lines') for m in read_json(tmp_path/'results/raw/2-dev.json')['methods']] == [[['src/main/java/A.java', 1]], [['src/main/java/A.java', 2]]]
+    lines = {g:{i:[(r['line'], r['covered'], r['covered_passing']) for r in read_csv(tmp_path/f'results/coverage/{i}-{g}-lines.csv')]
+               for i in (0, 2)} for g in ('dev', 'child')}
+    assert lines['dev'] == {0:[('1','yes','yes'), ('2','no','no')], 2:[('1','yes','no'), ('2','no','no')]}
+    assert lines['child'] == {i:[('1','no','no'), ('2','no','no')] for i in (0, 2)}
+    # The saved counts are over the methods passing at t for every reader, with
+    # experiment.yaml beside the results and without it.
+    from test_survival import summary
+    from test_survival.dashboard.build import unified
+    import yaml
+    def readers():
+        table = [sorted(line.split() for line in summary.show(tmp_path, stage).splitlines() if line.split()[:1] in (['dev'], ['child'], ['o']))
+                 for stage in ('survive', 'report')]
+        return table, unified(tmp_path)['denominators']
+    last = rows[-1]
+    expected = ([[['child', '0', '0'], ['dev', '1', last['dev_alive']], ['o', '1', last['o_alive']]]]*2, {'dev':1, 'child':0, 'o':1})
+    assert not (tmp_path/'experiment.yaml').exists() and readers() == expected
+    (tmp_path/'experiment.yaml').write_text(yaml.safe_dump(dict(name='batch', anchor='t', project={'repo':str(tmp_path)})))
+    assert readers() == expected
+    (tmp_path/'experiment.yaml').unlink()
+    # Saved results that kept the passing methods and not the frozen population.
+    (tmp_path/'results/frozen-denominators.json').rename(tmp_path/'frozen.json')
+    assert readers() == expected
+    (tmp_path/'frozen.json').rename(tmp_path/'results/frozen-denominators.json')
+    # Results aggregated before this rule have no such file: their counts are over every frozen method.
+    (tmp_path/'results/passing-at-t.json').unlink()
+    assert readers()[1] == {'dev':2, 'child':1, 'o':1}
+
+
+def test_the_methods_passing_at_t_are_of_the_population_survive_ran(tmp_path):
+    """The saved counts stay with the saved curve. For a stage they are the group
+    only while the frozen population is the one survive aggregated."""
+    from test_survival.denominators import denominator_counts, followed_population, passing_at_t, population_digest
+    frozen = {'dev':[dict(id='a', file='T.java'), dict(id='b', file='T.java')], 'o':[dict(id='c', file='G.java')]}
+    write_json(tmp_path/'results/frozen-denominators.json', frozen)
+    write_json(tmp_path/'results/passing-at-t.json', {'dev':['a'], 'o':['c']})
+    write_json(tmp_path/'results/survival-consistency.json', dict(frozen_sha256=population_digest(frozen)))
+    assert {g:[t['id'] for t in rows] for g, rows in passing_at_t(tmp_path).items()} == {'dev':['a'], 'o':['c']}
+    # generate fixes another population of o: until survive has run it, no stage
+    # follows the passing methods of the tests before, also of the group left as it was.
+    write_json(tmp_path/'results/frozen-denominators.json', dict(frozen, o=[dict(id='c', file='G.java'), dict(id='d', file='G.java')]))
+    assert passing_at_t(tmp_path) is None and passing_at_t(tmp_path, default={}) == {}
+    with pytest.raises(RuntimeError, match='run the survive stage first'):
+        followed_population(tmp_path)
+    # The saved curve keeps the denominators it was aggregated with.
+    assert denominator_counts(tmp_path) == {'dev':1, 'o':1}
 
 
 def test_status_labels_counts_of_the_removed_cumulative_rule(tmp_path):

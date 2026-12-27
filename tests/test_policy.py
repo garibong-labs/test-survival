@@ -154,6 +154,28 @@ def test_pre_framework_baseline_recomputes_only_in_destination(baseline):
     assert before == {str(p.relative_to(root)):p.read_bytes() for p in root.rglob('*') if p.is_file()}
 
 
+def test_segment_one_is_the_baseline_methods_passing_at_t(baseline):
+    """A baseline of this tool follows its methods passing at t: a frozen method
+    that does not pass there is no member of segment 1."""
+    exp,config,root = baseline
+    frozen = read_json(root/'results/frozen-denominators.json')
+    failing = dict(frozen['dev-scope'][0], id='failing-id', method='fails')
+    frozen['dev-scope'].append(failing)
+    write_json(root/'results/frozen-denominators.json', frozen)
+    for path in (root/'results/raw').glob('*-dev-scope.json'):
+        raw = read_json(path); raw['methods'].append(dict(failing, state='fail')); write_json(path, raw)
+    write_json(root/'results/passing-at-t.json', {'dev-scope':['test-id']})
+    b = Baseline(exp,config)
+    assert [t['id'] for t in b.frozen['dev-scope']] == ['test-id']
+    assert plan(exp,config)['denominators'] == {'dev-scope':1}
+    # Row #0 of such a baseline holds its denominator as passing, nothing broken.
+    curves = read_csv(root/'results/survival.csv')
+    curves[0].update({'dev-scope_alive':0, 'dev-scope_broken':1})
+    write_csv(root/'results/survival.csv', curves, list(curves[0]))
+    with pytest.raises(ConfigError,match='index zero differs'):
+        Baseline(exp,config)
+
+
 def test_pre_framework_rejects_incomplete_raw_grid(baseline):
     exp,config,root = baseline
     (root/'results/raw/3-dev-scope.json').unlink()

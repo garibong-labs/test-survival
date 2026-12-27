@@ -403,10 +403,16 @@ REMOVED_VALUES = {('survival', 'definition'): ('cumulative-fixed-denominator', '
 LAST_CUMULATIVE_COMMIT = 'b1174d6'
 # Part of the identity of survive, cover and report (see stage_inputs).
 SURVIVAL_RULE = 'per-commit'
-# Survive measures the anchor t as its first index and counts a method that
-# does not pass there as broken at index 0. Part of the same identity.
+# Survive measures the anchor t as its first index (no separate stage runs the
+# frozen methods there first). Part of the same identity.
 ANCHOR_RULE = 'measured-in-survive'
 LAST_CONTROL_COMMIT = '4cc0b43'
+# From t on a group is its frozen methods that pass at t: the denominator of
+# survival and the methods whose lines are the group's coverage. A method that
+# does not pass at t is an outcome of generation (tests-at-t) and is in no later
+# count. Before, such a method stayed in the denominator as broken at index 0
+# and its lines counted for the group. Part of the same identity.
+FOLLOWED_RULE = 'passing-at-t'
 # Every generated test counted by parsing and every developer test the build
 # runs at t enter the denominator; nothing is filtered by running it first.
 POPULATION_RULE = 'every-test-at-t'
@@ -832,7 +838,7 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
     if index >= 5:
         # The rule is a default the YAML may omit, so the written keys alone
         # cannot tell these results from ones measured under the removed rule.
-        data = {**data, 'survival_rule': SURVIVAL_RULE, 'anchor_rule': ANCHOR_RULE}
+        data = {**data, 'survival_rule': SURVIVAL_RULE, 'anchor_rule': ANCHOR_RULE, 'followed_rule': FOLLOWED_RULE}
     if ((index == 1 or index >= 3) and c.get('project', {}).get('language') == 'javascript'
             and c.get('javascript', {}).get('dev_runner', 'tap') == 'tap'):
         # Not at the generate slot: what a group generated does not depend on it.
@@ -870,14 +876,15 @@ def earlier_stage_hashes(c, stage, *, control=False):
 
     Only readers of finished experiments use them (a policy baseline), together
     with the evidence those stages left (state/screen.json, results/control).
-    Such a stage had no population rule, and no anchor rule before control was
-    removed. Its configuration could hold a screen section (now population, and
+    Such a stage had no population rule and no followed rule (its populations
+    were screened at t), and no anchor rule before control was removed. Its
+    configuration could hold a screen section (now population, and
     screen.stable_runs with no replacement) and survival.control_failures,
     which a configuration can no longer write: the likely values are tried.
     """
     if HASH_ORDER.index(stage) < HASH_ORDER.index('survive'):
         raise ValueError('screen and control changed only the survive, cover and report hashes')
-    data = {k: v for k, v in stage_inputs(c, stage).items() if k != 'population_rule'}
+    data = {k: v for k, v in stage_inputs(c, stage).items() if k not in ('population_rule', 'followed_rule')}
     variants = [data]
     if 'population' in data:
         rest = {k: v for k, v in data.items() if k != 'population'}

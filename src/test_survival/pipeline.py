@@ -428,7 +428,16 @@ def status(exp, config, *, display=None):
     if denominators is not None:
         from .config import execution_groups
         denominators = execution_groups(config, denominators)
-        rows.append('Denominators: ' + ', '.join(f'{g}={n}' for g, n in denominators.items()))
+        from .denominators import frozen_counts, passing_at_t, PASSING_AT_T
+        if (exp/PASSING_AT_T).exists():
+            frozen = execution_groups(config, frozen_counts(exp, config))
+            rows.append('Frozen methods: ' + ', '.join(f'{g}={n}' for g, n in frozen.items()))
+            # The counts below are of the population survive last ran, which is
+            # another one while survive is pending after a generation.
+            before = '' if passing_at_t(exp, config) is not None else ', of the methods frozen when survive last ran'
+            rows.append(f'Passing at t (denominators{before}): ' + ', '.join(f'{g}={n}' for g, n in denominators.items()))
+        else:
+            rows.append('Denominators: ' + ', '.join(f'{g}={n}' for g, n in denominators.items()))
     survival = exp / 'results/survival.csv'
     if survival.exists():
         from .io import read_csv

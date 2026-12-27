@@ -159,13 +159,13 @@ def test_baseline_remeasures_records_written_under_the_cumulative_rule(tmp_path,
 
 def test_aggregate_rejects_a_cumulative_rule_marker(tmp_path):
     config, frozen, commits, observe = legacy_fixture(tmp_path, {}, skip='none')
-    for i in range(1,8):
-        write_json(tmp_path/f'results/builds/{i}.json', dict(sha=str(i), build='ok'))
+    for i in range(8):
+        if i: write_json(tmp_path/f'results/builds/{i}.json', dict(sha=str(i), build='ok'))
         for group in frozen:
             methods = observe(i, frozen[group])
             if i==2: methods[-1]['state']='dead'
             write_json(tmp_path/f'results/{"raw" if group=="dev" else "raw-derived"}/{i}-{group}.json',
-                       dict(index=i, sha=str(i), group=group, status='evaluated', methods=methods, files=[]))
+                       dict(index=i, sha=str(i) if i else 'anchor', group=group, status='evaluated', methods=methods, files=[]))
     with pytest.raises(ValueError, match='Unknown method state: dead'):
         survive.aggregate(tmp_path, config)
 

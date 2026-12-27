@@ -47,7 +47,7 @@ compatibility records and layouts remain unchanged.
 
 `results/llm-<group>-denominator.csv`: `file,class,method,kind,body_hash,round,technique`. `file` is relative to the experiment folder. `technique` is the prompt type for Ouédraogo groups (`ZSL`, `FSL`, `CoT`, `ToT`, `GToT`) and `KTester` for the KTester group.
 
-`results/frozen-denominators.json`: object keyed by group; each value a list of `{class, method, kind, file, id}` with `id` = `<file>|<class>|<method>`. `results/denominators.json`: object keyed by group with integer counts of the frozen population.
+`results/frozen-denominators.json`: object keyed by group; each value a list of `{class, method, kind, file, id}` with `id` = `<file>|<class>|<method>`. `results/denominators.json`: object keyed by group with integer counts of the frozen population (the methods run at `t`; the survival denominator is `results/passing-at-t.json`).
 
 `results/raw/<index>-<group>.json` (index 0 is the anchor `t`; experiments measured with the removed `control` stage keep it in `results/control/0-<group>.json`, which policy baselines still read): `index`, `sha`, `group`, `phase` (`A`), `status`, `input_sha256`, `runner_sha256` (object of file name to sha of the runner components used), `files` (list of `{file, compile: {command, cwd, exit_code, timeout, seconds, log}, runs: [same shape], methods: [...]}`), `methods` (flat list of `{class, method, kind, file, id, state, message, flaky, initial_state, selector, baseline_states}`), `requested_ids`, `whole_frozen_suite_compile` (Dev only; `{command, cwd, exit_code, timeout, seconds, log, source_count, diagnostics}`), `seconds`. A skipped commit's record is `{index, sha, group, phase: "A", status: "skipped-untouched"}` only.
 
@@ -58,9 +58,27 @@ and a job does not depend on the results of other indices. A record written by
 an earlier tool version that holds a `state: "dead"` row (a method skipped
 after its first failure) is not reused; that index is measured again.
 
-`results/survival.csv`: `index,sha,date,subject,evaluated,` then for every group in column order (Dev groups in `dev.groups` order, then generators in configuration order): `<group>_alive,<group>_broken,<group>_recovered,<group>_never_failed`. The same column order applies to every table. Row 0 is `t` with subject `t = <anchor>`. `evaluated` is `yes`, or `no` for build-failed and skipped commits (which carry the previous row's counts).
+`results/tests-at-t.csv`: `group,id,state`, one row per frozen method with its
+state at `t` (index 0): `pass` or a failure kind (`absent`, `compile-fail`,
+`error`, `fail`, `timeout`). This is the outcome of generation, over every frozen method.
 
-- `<group>_alive`: methods passing at this index. The denominator is fixed, and the value can rise or fall from one row to the next.
+`results/passing-at-t.json`: object keyed by group; each value the list of ids
+of the group's frozen methods that pass at `t`, in frozen order. From `t` on
+these are the group: the fixed denominator of survival, and the methods whose
+executed lines are the group's coverage (line maps, changed-line coverage,
+per-test coverage, coverage at `t` and whole-project coverage). A method that
+does not pass at `t` is in none of them, also when it passes at a later commit;
+it still runs at every evaluated index and stays in the raw records. Both files
+are written by `survive` when it aggregates. An experiment whose `survive`,
+`cover` and `report` completed before this rule (tool commits up to `6987a5d`,
+which kept every frozen method in the denominator as broken at `#0` and in the
+coverage of its group) shows them as stale; the next `run` aggregates them again
+from the saved measurements.
+The file is of the frozen population survive ran, whose digest `survival-consistency.json` keeps as `frozen_sha256`. When generate fixes another population, no stage follows these methods until survive has run the new one (`cover` and `report` ask for survive first). Readers of the saved curve (status, `show`, the dashboard) keep using the counts of this file, which are the denominators `survival.csv` was aggregated with, for every group and with or without `experiment.yaml` beside the results; status shows the current frozen counts beside them and says that the denominators are of the methods frozen when survive last ran.
+
+`results/survival.csv`: `index,sha,date,subject,evaluated,` then for every group in column order (Dev groups in `dev.groups` order, then generators in configuration order): `<group>_alive,<group>_broken,<group>_recovered,<group>_never_failed`. The same column order applies to every table. Row 0 is `t` with subject `t = <anchor>`; every followed method passes there, so `<group>_alive` of row 0 is the denominator and its `_broken` and `_recovered` are 0. `evaluated` is `yes`, or `no` for build-failed and skipped commits (which carry the previous row's counts).
+
+- `<group>_alive`: methods passing at this index, of the group's methods passing at `t`. That denominator is fixed, and the value can rise or fall from one row to the next.
 - `<group>_broken`: methods that passed at the previous evaluated index and do not pass here.
 - `<group>_recovered`: methods that did not pass at the previous evaluated index and pass here.
 - `<group>_never_failed`: methods that have passed at every evaluated index so far. This is a check column only (it never increases and never exceeds `_alive`); no table or figure uses it.
@@ -75,22 +93,23 @@ When an experiment measured under the removed cumulative rule is run again in pl
 
 `results/changes/<index>.json`: `index`, `sha`, `parent`, `pre_image` (object file -> list of executable changed line numbers at `c-1`), `post_image` (same at `c`), `diff` (the `git diff -U0` text). Written for every commit with `changes-src-main = yes`.
 
-`results/coverage/<index>-<group>.xml` is the JaCoCo XML report. `results/coverage/<index>-<group>-lines.csv`: `file,line,covered` with `covered` `yes`/`no` for every executable line of the module's production sources, from every group method executed at the index, passing or failing. Batch execution adds a fourth column `covered_passing`: `yes` when a method passing at the index executed the line. `results/raw-coverage/<index>-<group>.json` mirrors the raw survival record shape for the coverage run.
+`results/coverage/<index>-<group>.xml` is the JaCoCo XML report. `results/coverage/<index>-<group>-lines.csv`: `file,line,covered` with `covered` `yes`/`no` for every executable line of the module's production sources, from every method of the group (its methods passing at `t`) executed at the index, passing or failing there. Batch execution adds a fourth column `covered_passing`: `yes` when a method passing at the index executed the line. `results/raw-coverage/<index>-<group>.json` mirrors the raw survival record shape for the coverage run.
 
 `results/coverage-commits.csv`: single column `index`, every index at which coverage was measured (production-changing commits and their predecessors, plus 0, excluding skipped indices; see the predecessor aliases below).
 
-`results/changed-lines.csv`: `index,sha,date,subject,` then for each of the three partitions `all`, `scope`, `other`: `<p>_executable`, then per group `<p>_<group>_covered,<p>_<group>_percent,<p>_<group>_covered_passing`, then after all three partitions, per group `<group>_broken` (methods newly broken at the index) and `<group>_pre_image_covered`. `_covered` is the number of executable changed lines executed by at least one group method that ran at the index, passing or failing; a method that did not compile or is absent did not run and contributes nothing, without making the index unavailable. `_covered_passing` is the same count restricted to methods passing at the index; it needs the per-method lines of batch execution and is empty under legacy execution. `_percent` is computed from `_covered`.
+`results/changed-lines.csv`: `index,sha,date,subject,` then for each of the three partitions `all`, `scope`, `other`: `<p>_executable`, then per group `<p>_<group>_covered,<p>_<group>_percent,<p>_<group>_covered_passing`, then after all three partitions, per group `<group>_broken` (methods newly broken at the index) and `<group>_pre_image_covered`. `_covered` is the number of executable changed lines executed by at least one method of the group (its methods passing at `t`) that ran at the index, passing or failing there; a method that did not compile or is absent did not run and contributes nothing, without making the index unavailable. `_covered_passing` is the same count restricted to methods passing at the index; it needs the per-method lines of batch execution and is empty under legacy execution. `_percent` is computed from `_covered`.
 
 Tables. Match the hand-run files exactly in structure, including title lines, column order, percent formatting with one decimal, and `n/a` for a zero denominator:
 
-- `table1-survival-by-event.md`: `# Table 1. Survival by event`; columns `Index | Date | Subject | <group> ...`; rows only at indices where any group's passing count changes, plus row 0 and the last index; cells `N (P%)`.
+- `tests-at-t.md`: `# Tests at t`; one row per group with columns `Group | Methods | Passing at t | Not passing at t | absent | compile-fail | error | fail | timeout`: the frozen methods, how many pass at `t` and how many do not (`N (P%)` of the frozen methods), and the methods not passing by failure kind. This is the only table over every frozen method; every table below is over the methods passing at `t`.
+- `table1-survival-by-event.md`: `# Table 1. Survival by event`; columns `Index | Date | Subject | <group> ...`; rows only at indices where any group's passing count changes, plus row 0 and the last index; cells `N (P%)` of the group's methods passing at `t` (row 0 is 100%).
 - `table2-breaking-commits.md`: `# Table 2. Breaking and recovering commits`; one row per index where any method broke or recovered; per group a `broken` cell `N (compile-fail: a, error: b, fail: c)` with the failure kinds of the newly broken methods in alphabetical order, omitted when zero, and a `recovered` count.
 - `table3-changed-line-coverage.md`: `# Table 3. Changed-line coverage`, the two explanatory sentences used by the hand-run file, then sections `## All files`, `## Scope files`, `## Other files`, each with columns `Index | Subject | Executable lines | <group> covered ... | <group> passing only ... | <group> broken ...`.
 - `table4-exposure-vs-break.md`: `# Table 4. Exposure versus break`, explanatory line, rows `Exposed / broken`, `Exposed / none broken`, `Unexposed / broken`, `Unexposed / none broken`, `Unavailable`. Exposure is coverage at `c-1` of a pre-image changed line by any method executed there; break is at least one method newly broken at `c`.
 - `table5-test-outcomes.md`: `# Table 5. Test outcomes`; per group the method count, the three outcome counts of `test-outcomes.csv` with percentages, `broken-at-end` split by the state at the last evaluated commit (compile failure, run failure, absent), and the median, minimum and maximum of `broken_commits` over methods with at least one.
 - `table6-per-test-changed-line-coverage.md` (batch execution only): `# Table 6. Per-test changed-line coverage`; per group the union covered / executable with percent, the number of pairs, pairs touching with percent, mean coverage over all pairs and over touching pairs, the mean over commits of the best single test, the methods that have pairs and never touch a changed line, and the methods without any pair (not observed at a commit with executable changed lines, so nothing is known about them). See "Per-test changed-line coverage" below.
 - `coverage-t.md`: `# Coverage at t`, columns `Scope file | Executable lines | <group> ...`, one row per scope production file, cells `N (P%)`.
-- `consistency.md`: the JSON block `{transition_identity, alive_within_denominator, never_failed_at_most_alive, never_failed_nonincreasing, index_zero_equals_denominators, raw_records, expected_raw_records, raw_count_matches, missing_records, build_fail_indices}`, the coverage sentence, and the `## <N>-group checks` table with rows `Fixed denominator`, `Passing at the last index`, `Survival records`, `Coverage records`, `Matching executable universes`.
+- `consistency.md`: the JSON block `{transition_identity, alive_within_denominator, never_failed_at_most_alive, never_failed_nonincreasing, index_zero_from_anchor, frozen, passing_at_t, raw_records, expected_raw_records, raw_count_matches, missing_records, build_fail_indices}`, the coverage sentence, and the `## <N>-group checks` table with rows `Frozen methods`, `Passing at t (fixed denominator)`, `Passing at the last index`, `Survival records`, `Coverage records`, `Matching executable universes`.
 
 Group display names in tables: `dev` → `Dev`, `ktester` → `KTester`, `ouedraogo` → `Ouédraogo`, `ouedraogo-adj` → `Ouédraogo (adjusted)`, `ouedraogo-adj2` → `Ouédraogo (adjusted 2)`. Put the mapping in configuration as an optional `display` key on each generator entry, defaulting to the name.
 
@@ -146,8 +165,12 @@ and report formats, with these explicit differences:
   Coverage-scoped developer selection at t remains its separate existing stage.
 - `raw-coverage` records are projections of the original batch, not second runs.
   `phase: B` identifies the consumer; the membership is the group's whole frozen
-  denominator.
-  A failed coverage observation uses `status: coverage-missing` and no line CSV.
+  population. The line map of a group (`covered`, `covered_passing`) is
+  projected from its methods passing at `t` only, and only their lines decide
+  whether it can be: a method that does not pass at `t` and has no usable
+  `lines` at an index leaves the group's line map as it is.
+  A failed coverage observation of a method passing at `t` uses
+  `status: coverage-missing` and no line CSV.
 - `changed-lines.csv` keeps the legacy header. In the default scope mode, `all_*` and `other_*` values
   are empty/unavailable; `scope_*` values are populated where measured. Exposure
   counts and table 4 use pre-images in the configured universe. Skipped predecessors use the existing
@@ -214,6 +237,9 @@ With `survival.execution: batch` and `coverage.changed_line: true`, `cover`
 also writes three files from the per-method lines already recorded. They need
 no Java run. Legacy execution records one coverage run per group, so it writes
 none of them and no Table 6.
+
+A group is its methods passing at `t`; a frozen method that does not pass at
+`t` forms no pair and is in no row of these files.
 
 A pair is one group method at one evaluated index that has at least one
 executable changed line (post-image; partition `all` under
@@ -533,11 +559,11 @@ The dashboard embeds project, language, anchor, commit count, denominators, per-
 
 ## Report metadata
 
-`results/survival-consistency.json`: `transition_identity` (alive = previous alive − broken + recovered on every row), `alive_within_denominator` (0 ≤ alive ≤ denominator), `never_failed_at_most_alive`, `never_failed_nonincreasing`, `index_zero_equals_denominators`, `raw_records`, `expected_raw_records`, `raw_count_matches`, `missing_records`, `build_fail_indices`. Missing-record entries identify `index` and `group`.
+`results/survival-consistency.json`: `transition_identity` (alive = previous alive − broken + recovered on every row), `alive_within_denominator` (0 ≤ alive ≤ denominator, the methods passing at `t`), `never_failed_at_most_alive`, `never_failed_nonincreasing`, `index_zero_from_anchor` (row 0 holds the denominator as passing and nothing broken or recovered), `frozen` and `passing_at_t` (per-group counts), `frozen_sha256` (digest of the frozen population these counts and `passing-at-t.json` are of), `raw_records`, `expected_raw_records`, `raw_count_matches`, `missing_records`, `build_fail_indices`. Missing-record entries identify `index` and `group`.
 
 `results/coverage-consistency.json`: `coverage_indices`, `production_changes`, `identical_executable_line_sets` (indices), `missing` (index/group entries), `zero_executable_change_commits`, `unavailable_commits`. Report adds `totals`, keyed by all/scope/other with `executable` and group covered counts; `totals_passing_only`, keyed the same way with the per-group passing-only counts (`null` where unavailable); `totals_broken_in_listed_commits`, keyed the same way with the per-group number of methods broken in the listed commits; `baseline` maps scope file to `executable` and per-group covered counts.
 
-`results/final-summary.json`: `status`, `finished`, `denominators`, `final_survivors`, `model_rounds` (group to saved round manifest), `phase_seconds` (completed stage elapsed times), `final_verification`, `survival_consistency`, `coverage_consistency`, `pushed`. Verification includes `transition_identity`, `alive_within_denominator`, `never_failed_at_most_alive`, `never_failed_nonincreasing`, `raw_count_matches`, `missing_survival_records`, and `missing_coverage_records`.
+`results/final-summary.json`: `status`, `finished`, `frozen` (frozen methods per group), `denominators` (methods passing at `t` per group), `final_survivors`, `model_rounds` (group to saved round manifest), `phase_seconds` (completed stage elapsed times), `final_verification`, `survival_consistency`, `coverage_consistency`, `pushed`. Verification includes `transition_identity`, `alive_within_denominator`, `never_failed_at_most_alive`, `never_failed_nonincreasing`, `raw_count_matches`, `missing_survival_records`, and `missing_coverage_records`.
 
 `results/figure1-survival-by-commit.svg` is the mandatory chart. The JDK renderer additionally writes `.png`; `figure-render.json` records its command result and `figure-render.log` contains diagnostics.
 
@@ -819,4 +845,4 @@ Experiments measured before the `control` stage was removed may hold
 `results/control-at-t.json`, `results/control-at-t.md` and, with the removed
 `survival.control_failures: exclude`, `results/control-excluded.json` and
 `results/control-excluded.csv`. The current tool neither writes nor reads them:
-failures at `t` are broken at `#0` in `results/survival.csv`.
+failures at `t` are listed in `results/tests-at-t.csv` and are not followed after `t`.

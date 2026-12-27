@@ -15,14 +15,14 @@ A = 'src/main/java/A.java'
 STATES = {(2,'a'):'fail', (4,'a'):'compile-fail'}
 
 
-def measured(tmp_path, monkeypatch):
+def measured(tmp_path, monkeypatch, states=STATES):
     config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
     jobs = []; setup_worker(monkeypatch, jobs)
     def worker(self, job):
         jobs.append(deepcopy(job))
         methods = []
         for t in job['methods']:
-            state = STATES.get((job['index'], t['method']), 'pass')
+            state = states.get((job['index'], t['method']), 'pass')
             lines = [] if state == 'compile-fail' or t['method'] == 'c' else [[A, 1 if t['method'] == 'a' else 2]]
             methods.append(dict(t, state=state, message='', lines=lines))
         return dict(index=job['index'], sha=job['sha'], status='evaluated', coverage_version=3, coverage_status='complete',
@@ -76,6 +76,38 @@ def test_survival_outcomes_and_tables(tmp_path, monkeypatch):
     row = next(line for line in table5.splitlines() if line.startswith('| Dev |') or line.startswith('| dev |'))
     assert [c.strip() for c in row.split('|')[2:-1]] == ['2', '1 (50.0%)', '1 (50.0%)', '0 (0.0%)', '0', '0', '0', '2', '2', '2']
     assert not (tmp_path/'results/first-failures.csv').exists()
+
+
+def test_a_method_not_passing_at_t_is_in_the_table_at_t_and_in_no_later_table(tmp_path, monkeypatch):
+    """`b` fails at t and passes at every later commit, where it executes line 2.
+    Dev is `a` from t on (child, which is `b` alone, is empty): `b` is not in a
+    survival count, and line 2 is not a line of Dev or of a per-test row."""
+    config, jobs = measured(tmp_path, monkeypatch, {**STATES, (0,'b'):'fail'})
+    assert all(sorted(t['method'] for t in j['methods']) == ['a','b','c'] for j in jobs)  # every frozen method still runs
+    assert [m['state'] for m in read_json(tmp_path/'results/raw/6-dev.json')['methods']] == ['pass', 'pass']
+    curves = read_csv(tmp_path/'results/survival.csv')
+    assert [r['dev_alive'] for r in curves] == ['1','1','0','0','0','0','1']
+    assert {r['child_alive'] for r in curves} == {'0'}
+    coverage = {int(r['index']):r for r in read_csv(tmp_path/'results/changed-lines.csv')}
+    assert [coverage[i]['scope_dev_covered'] for i in (2,4,6)] == ['1','0','1']
+    assert [coverage[i]['scope_dev_covered_passing'] for i in (2,4,6)] == ['0','0','1']
+    assert [coverage[i]['scope_child_covered'] for i in (2,4,6)] == ['0','0','0']
+    pairs = read_csv(tmp_path/'results/per-test-changed-lines.csv')
+    assert sorted((int(r['index']), r['group'], r['id'].rsplit('|',1)[-1]) for r in pairs if r['group'] != 'o') == [(2,'dev','a'), (6,'dev','a')]
+    tests = read_csv(tmp_path/'results/per-test-changed-lines-tests.csv')
+    assert sorted((r['group'], r['id'].rsplit('|',1)[-1]) for r in tests) == [('dev','a'), ('o','c')]
+    tables.build(tmp_path, config)
+    at_t = (tmp_path/'results/tests-at-t.md').read_text().splitlines()
+    assert at_t[4] == '| Group | Methods | Passing at t | Not passing at t | absent | compile-fail | error | fail | timeout |'
+    cells = {line.split('|')[1].strip().lower():[c.strip() for c in line.split('|')[2:-1]] for line in at_t[6:]}
+    assert cells['dev'] == ['2', '1 (50.0%)', '1 (50.0%)', '0', '0', '0', '1', '0']
+    assert cells['child'] == ['1', '0 (0.0%)', '1 (100.0%)', '0', '0', '0', '1', '0']
+    assert cells['o'] == ['1', '1 (100.0%)', '0 (0.0%)', '0', '0', '0', '0', '0']
+    table1 = (tmp_path/'results/table1-survival-by-event.md').read_text()
+    assert '| 1 (100.0%) | 0 (n/a) | 1 (100.0%) |' in table1  # row 0: the methods passing at t are the denominator
+    table5 = (tmp_path/'results/table5-test-outcomes.md').read_text()
+    row = next(line for line in table5.splitlines() if line.lower().startswith('| dev |'))
+    assert [c.strip() for c in row.split('|')[2:6]] == ['1', '0 (0.0%)', '1 (100.0%)', '0 (0.0%)']
 
 
 def test_per_test_files_leave_out_a_row_without_lines(tmp_path, monkeypatch):

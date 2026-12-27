@@ -127,7 +127,7 @@ flowchart TB
 | prepare | Resolves the anchor and the commit range, builds the anchor, freezes the developer tests at `t`, runs them, and records each method's result. |
 | scope | Surveys the production classes, selects the target classes and focal methods, and fixes each developer group's denominator: every developer method the build ran at `t`, passing or not. |
 | generate | Runs each generator group in rounds (model calls happen in this stage). It then counts each group's tests by parsing the generated files, without compiling or running them, removes duplicate bodies, and freezes each group's denominator. A file the parser rejects is counted by its `@Test` annotations. |
-| survive | Judges every frozen method, developer and generated alike, at `t` (row `#0`) and at every evaluated commit of the range. A method that does not compile, does not run, or fails at `t` counts as broken at `#0`. By default each method runs at each commit. With [affected-test selection](docs/experiment-configuration.md#affected-test-selection), a passing method keeps its recorded outcome instead of running again when a commit changes nothing it depends on. |
+| survive | Judges every frozen method, developer and generated alike, at `t` (row `#0`) and at every evaluated commit of the range. A method that does not compile, does not run, or fails at `t` is counted at `t` ([Tests at t](docs/result-formats.md)) and is not followed after it. By default each method runs at each commit. With [affected-test selection](docs/experiment-configuration.md#affected-test-selection), a passing method keeps its recorded outcome instead of running again when a commit changes nothing it depends on. |
 | cover | Computes changed-line coverage for changed production commits and their predecessors. |
 | report | Writes Markdown tables, an SVG figure, consistency checks, and a summary JSON file. |
 
@@ -135,7 +135,7 @@ A later `survival run` skips completed stages whose configuration is unchanged. 
 
 ## What is measured
 
-Survival uses a fixed denominator and judges every method at every evaluated commit. A group's survival at a commit is the number of its methods passing there. A method that does not pass is run again at the next evaluated commit and counts again once it passes, so the curve can rise as well as fall.
+Survival follows the methods of a group that pass at `t`. Every frozen method is run at `t`, where generation ends: `results/tests-at-t.md` reports how many pass and how many do not, per group. From `t` on a group is its methods passing at `t`. They are the fixed denominator of survival, and every one of them is judged at every evaluated commit: a group's survival at a commit is the number of them passing there. A method that does not pass at a commit is run again at the next evaluated commit and counts again once it passes, so the curve can rise as well as fall. A method that does not pass at `t` is counted at `t` only: it is in no survival count and no coverage, also when it passes at a later commit.
 
 ```mermaid
 flowchart LR

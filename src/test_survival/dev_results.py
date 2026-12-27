@@ -8,8 +8,8 @@ import shutil
 
 import yaml
 
-from .denominators import frozen_population
-from .config import survival_inputs, MISSING, ConfigError, UniqueLoader, canonical_hash, runner_inputs, validate, execution_groups
+from .denominators import frozen_population, passing_at_t, PASSING_AT_T
+from .config import FOLLOWED_RULE, survival_inputs, MISSING, ConfigError, UniqueLoader, canonical_hash, runner_inputs, validate, execution_groups
 from .io import compressed_result, logical_glob, open_result, resolve_path, result_exists, result_hash, now, read_csv, read_json, write_json
 from .pipeline import PipelineError, invalidate
 from .progress_evidence import FileMemo
@@ -49,6 +49,20 @@ def check_source_rule(source, name, relatives, plan, wanted, batch=False):
         if state is not None and state.get('status') != 'completed':
             raise PipelineError(f'dev-results refused: coverage of {name} in {source} is not current for its survival results; '
                                 'run the source through cover first')
+        # A group's coverage is of its methods passing at t. A source aggregated
+        # before that rule counted the lines of every frozen method, which is
+        # the same coverage only when every one of them passes at t.
+        anchor = next((r for r in relatives if Path(r).parts[1] in ('raw', 'raw-derived', 'control')
+                       and Path(r).name == f'0-{name}.json'), None)
+        followed = wanted
+        if anchor is not None:
+            followed = {m['id'] for m in (read_json(plan[anchor], {}) or {}).get('methods', []) if m.get('state') == 'pass'} & wanted
+            if followed != wanted and set((read_json(source/PASSING_AT_T) or {}).get(name, wanted)) != followed:
+                raise PipelineError(f'dev-results refused: coverage of {name} in {source} counts methods that do not pass at t; '
+                                    'run the source through survive, cover and report again with this tool')
+        # A legacy coverage run executes the group; a batch projection keeps
+        # every frozen method of its measurement.
+        wanted = wanted if batch else followed
         for relative in coverage:
             if Path(relative).parts[1] == 'raw-coverage' and relative.endswith('.json'):
                 record = read_json(plan[relative], {}) or {}
@@ -303,7 +317,7 @@ def import_results(exp, source, config):
     prepare['dev_baseline'] = dict(status='completed', source=str(source),
                                   source_hash=canonical_hash({p: h for p, h in hashes.items() if p.startswith('dev/')}))
     write_json(prepare_path, prepare)
-    return dict(source=str(source), imported=now(), survival_rule=SURVIVAL_RULE, compatibility=source_identity, groups=groups, scope_selection=scope_selection,
+    return dict(source=str(source), imported=now(), survival_rule=SURVIVAL_RULE, followed_rule=FOLLOWED_RULE, compatibility=source_identity, groups=groups, scope_selection=scope_selection,
                 files=hashes, source_files={target: str(path.relative_to(source)) for target, path in plan.items()},
                 source_sha256=canonical_hash(hashes))
 
@@ -322,9 +336,16 @@ def imported_groups(exp, config, stage=None, *, provenance=None):
     check_identity(identity(exp, config), record['compatibility'], advice=DETACH)
     check_unmapped_audit(exp, record)
     frozen = frozen_population(exp, config, {})
+    followed = passing_at_t(exp, config, {}) if stage == 'cover' else {}
     for name, item in groups.items():
         if current[name]['denominator'] != item['denominator']:
             raise PipelineError(f'dev-results refused: denominator rule changed for {name}')
+        # Coverage imported before a group was its methods passing at t counts
+        # the lines of every frozen method.
+        if (name in followed and len(followed[name]) != len(item['frozen']) and record.get('followed_rule') != FOLLOWED_RULE
+                and any(Path(path).parts[1] in ('raw-coverage', 'coverage') for path in item['files'])):
+            raise PipelineError(f'dev-results refused: imported coverage of {name} counts methods that do not pass at t; '
+                                f'run the source through survive, cover and report again with this tool and import it again{DETACH}')
         if stage and frozen.get(name) != item['frozen']:
             raise PipelineError(f'dev-results refused: frozen denominator changed for {name}; rerun generate')
         if stage:

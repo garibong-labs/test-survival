@@ -1,5 +1,5 @@
 """Read-only baseline access, including pre-framework evidence."""
-from ..denominators import frozen_population
+from ..denominators import frozen_population, passing_at_t, PASSING_AT_T
 from pathlib import Path
 from shlex import quote
 import subprocess
@@ -50,7 +50,13 @@ class Baseline:
             raise ConfigError(f'Baseline was measured with SURVIVAL_JVM_TEST_TIERS={measured}; run its policies with the same value')
         self.repo = Path(self.config['project']['repo']).expanduser().resolve()
         self.groups = self.options['groups']
-        self.frozen = frozen_population(self.path, self.config)
+        # Segment 1 is the baseline's groups: their methods passing at t. A
+        # baseline finished while screen was a stage of its own (accepted
+        # below) has no such record: its groups are its screened populations.
+        followed = passing_at_t(self.path, self.config)
+        if followed is None and (self.path/PASSING_AT_T).exists():
+            raise ConfigError('Baseline survival counts are of another frozen population; run the baseline through survive, cover and report')
+        self.frozen = followed or frozen_population(self.path, self.config)
         if self.frozen is None or set(self.groups) - self.frozen.keys():
             raise ConfigError('policies.groups must be frozen-denominators.json keys')
         self.commits = read_csv(self.path/'results/commits.csv')
@@ -84,10 +90,12 @@ class Baseline:
             if changed and not any(name.endswith('_'+g+'_covered_passing') for name in changed[0]):
                 raise ConfigError('Baseline coverage was measured under the removed cumulative survival rule (last supported by '
                                   'tool commit b1174d6); run the baseline through cover and report again with this tool: '+g)
-            # Every frozen method is judged at t (#0): it passes or is broken there.
+            # Every member is judged at t (#0). A member of a screened
+            # population passes or is broken there; a group that is its
+            # methods passing at t has none broken (alive is the denominator).
             zero = self.curves[0]
             if (int(zero[g+'_alive']) + int(zero[g+'_broken']) != len(self.frozen[g])
-                    or int(zero.get(g+'_recovered') or 0)):
+                    or int(zero.get(g+'_recovered') or 0) or (followed and int(zero[g+'_broken']))):
                 raise ConfigError('Baseline index zero differs from frozen denominator: '+g)
         self.dev = {g['name']: g for g in self.config['dev']['groups']}
         configured = self.dev.keys() | {g['name'] for g in self.config['generators']}

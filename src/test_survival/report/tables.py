@@ -1,6 +1,12 @@
-from ..denominators import denominator_counts
+from ..denominators import followed_population
 from ..config import group_names,group_labels
-"""Report tables retain the reference's ordering, punctuation, and rounding."""
+from ..rules.survival import FAILURES
+"""Report tables retain the reference's ordering, punctuation, and rounding.
+
+Tests at t is the outcome of generation, over every frozen method. Every other
+table is over a group's methods passing at t: the denominator of survival and
+the methods whose lines are the group's coverage.
+"""
 from collections import Counter, defaultdict
 from statistics import median
 from ..io import result_exists, read_csv,read_json,atomic_text,write_json
@@ -14,12 +20,13 @@ def pct(n,d):return f'{n} ({100*n/d:.1f}%)' if d else f'{n} (n/a)'
 def build(exp,config):
     groups=group_names(config)
     labels=group_labels(config)
-    counts=denominator_counts(exp, config)
+    counts={g:len(rows) for g,rows in followed_population(exp, config).items()}
+    tests_at_t(exp,groups,labels)
     curves=read_csv(exp/'results/survival.csv');changes=read_csv(exp/'results/state-changes.csv')
     last=curves[-1]
     events=[r for previous,r in zip([None,*curves],curves) if previous is None or r['index']==last['index']
             or any(r[g+'_alive']!=previous[g+'_alive'] for g in groups)]
-    lines=['# Table 1. Survival by event','','Cells show methods passing at the index. Rows are t, the last index and every index where a count changed.','','| Index | Date | Subject | '+' | '.join(labels[g] for g in groups)+' |','|---:|---|---|'+'---:|'*len(groups)]
+    lines=['# Table 1. Survival by event','','Cells show methods passing at the index, of the group\'s methods passing at t. Rows are t (where every one of them passes), the last index and every index where a count changed.','','| Index | Date | Subject | '+' | '.join(labels[g] for g in groups)+' |','|---:|---|---|'+'---:|'*len(groups)]
     for r in events:lines.append('| '+' | '.join([r['index'],r['date'][:10],md(r['subject']),*[pct(int(r[g+'_alive']),counts[g]) for g in groups]])+' |')
     atomic_text(exp/'results/table1-survival-by-event.md','\n'.join(lines)+'\n')
     notify(exp)
@@ -46,7 +53,7 @@ def build(exp,config):
         for key in row:
             if key.endswith(('_covered','_covered_passing','_executable','_broken')) and row[key]!='':row[key]=int(row[key])
     coverage=read_json(exp/'results/coverage-consistency.json')
-    lines=['# Table 3. Changed-line coverage','','Coverage is the union over every group method executed at the index, passing or failing. "Passing only" restricts the union to methods passing at the index. Changed-line coordinates are the post-image added/modified lines. Build failures and missing coverage remain unavailable.','']
+    lines=['# Table 3. Changed-line coverage','','A group is its methods passing at t. Coverage is the union over every one of them executed at the index, passing or failing there. "Passing only" restricts the union to methods passing at the index. Changed-line coordinates are the post-image added/modified lines. Build failures and missing coverage remain unavailable.','']
     totals={};passing_totals={};broken_totals={}
     for category in ['all','scope','other']:
         lines += ['## '+category.capitalize()+' files','','| Index | Subject | Executable lines | '+' | '.join(labels[g]+' covered' for g in groups)+' | '+' | '.join(labels[g]+' passing only' for g in groups)+' | '+' | '.join(labels[g]+' broken' for g in groups)+' |','|---:|---|---:|'+'---:|'*(3*len(groups))]
@@ -110,9 +117,22 @@ def build(exp,config):
     per_test_table(exp,config,groups,labels)
 
 
+def tests_at_t(exp,groups,labels):
+    """The outcome of generation: every frozen method, by its state at t."""
+    rows=read_csv(exp/'results/tests-at-t.csv')
+    kinds=sorted(FAILURES)
+    lines=['# Tests at t','','Every frozen method is run at t, where generation ends. Methods passing at t are the group from t on: the denominator of survival and the methods whose lines are the group\'s coverage. A method that does not pass at t is counted here only.','',
+           '| Group | Methods | Passing at t | Not passing at t | '+' | '.join(kinds)+' |','|---|---:|---:|---:|'+'---:|'*len(kinds)]
+    for g in groups:
+        states=Counter(r['state'] for r in rows if r['group']==g);total=sum(states.values())
+        lines.append('| '+' | '.join([labels[g],str(total),pct(states['pass'],total),pct(total-states['pass'],total),*[str(states[k]) for k in kinds]])+' |')
+    atomic_text(exp/'results/tests-at-t.md','\n'.join(lines)+'\n')
+    notify(exp)
+
+
 def outcomes(exp,groups,labels,counts):
     rows=read_csv(exp/'results/test-outcomes.csv')
-    lines=['# Table 5. Test outcomes','','Always pass: passes at every evaluated commit. Recovered: did not pass at one or more evaluated commits and passes at the last one. Broken at end: does not pass at the last evaluated commit, split by its state there. Broken commits: evaluated commits where a method did not pass, over methods with at least one.','',
+    lines=['# Table 5. Test outcomes','','Methods are the group\'s methods passing at t. Always pass: passes at every evaluated commit. Recovered: did not pass at one or more evaluated commits and passes at the last one. Broken at end: does not pass at the last evaluated commit, split by its state there. Broken commits: evaluated commits where a method did not pass, over methods with at least one.','',
            '| Group | Methods | Always pass | Recovered | Broken at end | Compile failure | Run failure | Absent | Broken commits: median | min | max |','|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     for g in groups:
         members=[r for r in rows if r['group']==g];kinds=Counter(r['outcome'] for r in members)
@@ -133,7 +153,7 @@ def per_test_table(exp,config,groups,labels):
         path.unlink(missing_ok=True)
         return
     share=lambda value:f'{100*value:.2f}%' if value is not None else 'n/a'
-    lines=['# Table 6. Per-test changed-line coverage','','A pair is one test method at one evaluated commit with at least one executable changed line, where the method ran (passing or failing). A pair touches when the method executes at least one of that commit\'s changed lines.','',
+    lines=['# Table 6. Per-test changed-line coverage','','Methods are the group\'s methods passing at t. A pair is one test method at one evaluated commit with at least one executable changed line, where the method ran (passing or failing). A pair touches when the method executes at least one of that commit\'s changed lines.','',
            '| Group | Union covered / executable | Pairs | Pairs touching | Mean coverage, all pairs | Mean coverage, touching pairs | Best single test, mean over commits | Methods with pairs, none touching | Methods without a pair |','|---|---:|---:|---:|---:|---:|---:|---:|---:|']
     for g in groups:
         v=values[g]

@@ -1,6 +1,6 @@
 # Regeneration policies
 
-Policies run after a completed baseline; both legacy and batch baselines are accepted. The baseline's survival and coverage must both come from the per-commit rule: a baseline whose `survival.csv` or `changed-lines.csv` has the columns of the removed cumulative rule, or whose cover stage is not completed for its current configuration, is refused. A baseline finished while the removed `control` stage measured `t` (up to tool commit `4cc0b43`, with its anchor records in `results/control/`) is accepted with the cover hash of that time, including one whose configuration wrote `survival.control_failures` before the key was removed from it. Row `#0` of the baseline must hold every frozen method of a group, as passing or broken; a method broken at `#0` recovers in segment 1 like at any other commit. Policy outputs use a separate
+Policies run after a completed baseline; both legacy and batch baselines are accepted. The baseline's survival and coverage must both come from the per-commit rule: a baseline whose `survival.csv` or `changed-lines.csv` has the columns of the removed cumulative rule, or whose cover stage is not completed for its current configuration, is refused. A baseline finished while the removed `control` stage measured `t` (up to tool commit `4cc0b43`, with its anchor records in `results/control/`) is accepted with the cover hash of that time, including one whose configuration wrote `survival.control_failures` before the key was removed from it. Row `#0` of the baseline must hold every member of a group: for a baseline of this tool the group's methods passing at `t`, all passing there; for a baseline finished while `screen` was a stage, its screened population, passing or broken (a method broken at `#0` recovers in segment 1 like at any other commit). Policy outputs use a separate
 experiment directory from the read-only baseline. Add a `policies` section to a new experiment's
 `experiment.yaml` (the ordinary experiment settings are still required). Paths in
 `baseline` and `baseline_config` resolve relative to `project.repo`.
@@ -40,8 +40,10 @@ and do not create a checkpoint.
 Thresholds are detected from the baseline `survival.csv` with an inclusive
 comparison: a threshold of 0.5 fires at the first index after `t` where the
 number of baseline methods passing there is at most half of those passing at
-`t` (row `#0`). Methods broken at `#0` never count toward a threshold; a group
-with none passing at `#0` cannot trigger. The passing
+`t` (row `#0`). The baseline follows only the methods passing at `t`
+(`results/passing-at-t.json`), so a frozen method that does not pass at `t` is
+not a member of segment 1 and never counts toward a threshold; a group with
+none passing at `t` cannot trigger. The passing
 count can rise again afterwards, so a group that is broken at a single commit
 and recovers at the next one still triggers. With multiple threshold triggers,
 the baseline population passing at the preceding trigger is the next *planning*
@@ -202,7 +204,12 @@ new entrants with no prior observation are measured afresh. Inside a prefetch
 window the indices do not depend on one another, since every member is required
 at every index, so they are measured in parallel.
 
-Segment 1 imports baseline raw evidence. At a regeneration commit the old segment
+Segment 1 is the baseline's methods passing at `t` and imports their baseline
+raw evidence. A baseline aggregated before that rule (its `survive`, `cover`
+and `report` are stale) has to be run again first. A segment opened by a
+regeneration still holds every member of its pool selection, passing at the
+regeneration commit or not: the rule that follows only the methods passing at
+generation time is applied to the baseline only. At a regeneration commit the old segment
 is evaluated first, then a second `regenerate` row opens the new segment. That
 row counts the members of the new segment that pass at the regeneration commit,
 from their measurement there, and reports no `broken` or `recovered`; a member

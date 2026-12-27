@@ -67,7 +67,7 @@ def record(exp, config):
              'Developer tests are named from the run at t; generated tests are counted by parsing. '
              'A loop that runs one test body several times therefore gives a developer group several tests, '
              'and a generated group one test with a pattern that is judged by every test it matches.', '',
-             '| Group | Tests in the denominator | Developer files: tests by run at t | Same files: tests by parsing | '
+             '| Group | Frozen tests (run at t) | Developer files: tests by run at t | Same files: tests by parsing | '
              'Files where the two differ | Tests with a pattern | Tests they matched at #0 |',
              '|---|---:|---:|---:|---|---:|---:|']
     for group, e in groups.items():

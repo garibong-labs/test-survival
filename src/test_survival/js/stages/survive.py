@@ -22,7 +22,7 @@ def run(exp, config):
                 write_json(exp/f'results/raw/{row["index"]}-{group}.json', dict(index=int(row['index']), sha=row['sha'], group=group,
                                                                                   phase='A', status='skipped-untouched'), compress=True)
     # The anchor t is the first measured index: a test that does not pass
-    # there counts as broken at index 0 (stages/survive.py aggregate).
+    # there is counted at t only (stages/survive.py aggregate).
     evaluated = [dict(index='0', sha=anchor_sha(exp)),
                  *(r for r in commits if int(r['index']) not in skipped and read_json(exp/f'results/builds/{r["index"]}.json')['build'] == 'ok')]
 

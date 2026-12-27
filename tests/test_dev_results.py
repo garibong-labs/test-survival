@@ -512,6 +512,41 @@ def test_refuses_coverage_that_is_older_than_the_survival_results(experiments):
     assert read_json(target/'state/import.json')['dev-results']['survival_rule'] == 'per-commit'
 
 
+def test_refuses_coverage_that_counts_methods_not_passing_at_t(experiments):
+    """A group's coverage is of its methods passing at t. A source aggregated while
+    every frozen method counted is refused when one of them does not pass at t."""
+    from test_survival.dev_results import imported_for
+    source, target, calls = experiments
+    files = lambda: sorted(p for p in target.rglob('*') if p.is_file() and p.name != 'run.lock')
+    before = files()
+    assert read_json(source/'results/passing-at-t.json')['dev-all'] == [m['id'] for m in read_json(source/'results/frozen-denominators.json')['dev-all']]
+    for folder, group in (('raw', 'dev-all'), ('raw-derived', 'dev-scope')):
+        path = source/f'results/{folder}/0-{group}.json'; raw = read_json(path)
+        for m in raw['methods']:
+            if m['method'] == 'two': m['state'] = 'fail'
+        write_json(path, raw)
+    # Written by the earlier tool: no record of the methods passing at t.
+    (source/'results/passing-at-t.json').unlink()
+    with pytest.raises(PipelineError, match='coverage of dev-(all|scope) in .* counts methods that do not pass at t'):
+        import_experiment(target, source, 'dev-results')
+    assert files() == before  # refused before anything was copied
+    # Aggregated and covered again by this tool, the source is its methods passing at t.
+    survive.aggregate(source, load(source)); cover.run(source, load(source))
+    assert read_json(source/'results/passing-at-t.json') == {'dev-all': [m['id'] for m in read_json(source/'results/frozen-denominators.json')['dev-all'][:1]],
+                                                             'dev-scope': [], 'local': read_json(source/'results/passing-at-t.json')['local'], 'llm': []}
+    assert [m['method'] for m in read_json(source/'results/raw-coverage/3-dev-all.json')['methods']] == ['one']
+    import_experiment(target, source, 'dev-results')
+    state = read_json(target/'state/import.json')
+    assert state['dev-results']['followed_rule'] == 'passing-at-t'
+    # An import recorded before the rule is refused where its coverage would be read.
+    write_json(target/'results/passing-at-t.json', read_json(source/'results/passing-at-t.json'))
+    assert imported_for(target, load(target), 'cover')
+    del state['dev-results']['followed_rule']; write_json(target/'state/import.json', state)
+    with pytest.raises(PipelineError, match='imported coverage of dev-(all|scope) counts methods that do not pass at t'):
+        imported_for(target, load(target), 'cover')
+    assert imported_for(target, load(target), 'survive')
+
+
 def test_batch_line_maps_of_the_cumulative_rule_are_refused_without_other_signs(tmp_path):
     """No survival.csv, every method present and passing: only the line map shows the rule."""
     from test_survival.dev_results import check_source_rule
@@ -555,6 +590,7 @@ def test_cover_runner_lifecycle_uses_submitted_jobs_even_with_extra_frozen_group
     write_json(target/'results/frozen-denominators.json', frozen)
     import_experiment(target, source, 'dev-results')
     shutil.copy2(source/'results/survival.csv', target/'results/survival.csv')
+    write_json(target/'results/passing-at-t.json', {g: [t['id'] for t in rows] for g, rows in frozen.items()})
     cover.run(target, load(target))
     assert calls[0] == ('setup',)
     assert [(phase, group) for phase, _, group in calls[1:]] == [('B', 'llm')]*3
@@ -568,7 +604,8 @@ def test_cover_does_not_start_runner_when_no_measurement_jobs_exist(experiments)
     (target/'experiment.yaml').write_text(yaml.safe_dump(settings))
     for index in (1, 3):
         write_json(target/f'results/builds/{index}.json', {'build': 'fail'})
-    shutil.copy2(source/'results/survival.csv', target/'results/survival.csv')
+    for name in ('survival.csv', 'passing-at-t.json'):
+        shutil.copy2(source/'results'/name, target/'results'/name)
     cover.run(target, load(target))
     assert calls == []
 
