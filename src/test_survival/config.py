@@ -451,6 +451,14 @@ CHECKOUT_RULE = 'restored-to-the-build-on-record'
 # survive (which records these lines) and the stages after it for every
 # JavaScript experiment, and of every saved measurement.
 OUTSIDE_RULE = 'lines-outside-tests-kept'
+# The JavaScript KTester repair loop takes a test file as passed when at least
+# nine in ten of its tests pass at t, as the author tool does for a test class
+# (`passrate<0.9` is an execution error in its `post_process.py`), and repairs
+# it no further. Before, it went on until every test passed, so a file the
+# author tool would have left alone was sent to the model again with the
+# failures of its last tests. Part of the identity of what a JavaScript KTester
+# group generated, and so of every stage from generate on.
+KTESTER_REPAIR_RULE = 'passed-at-the-pass-rate-of-the-author-tool'
 LAST_SCREEN_COMMIT = '90066f8'
 
 
@@ -837,6 +845,9 @@ def stage_inputs(c, stage, group=None, *, legacy=False):
             data = {**data, 'outside_rule': OUTSIDE_RULE}
     if index >= 2 and any(g.get('method', 'ktester') == 'ktester' for g in selected):
         data['ktester_post_process_version'] = 1
+    if (index >= 2 and c.get('project', {}).get('language') == 'javascript'
+            and any(g.get('method', 'ktester') == 'ktester' for g in selected)):
+        data['ktester_repair_rule'] = KTESTER_REPAIR_RULE
     return data
 
 

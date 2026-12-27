@@ -14,7 +14,9 @@ JavaScript, Mocha and Node's assert module:
 5. repair: the file runs at t; load errors get rule repairs, then model repairs
    with the error output, up to `fix_tries` attempts; after half the attempts a
    file that still fails to load loses the tests around the error; tests that
-   time out are removed; the version with the highest pass rate is kept.
+   time out are removed; a file is repaired no further once nine in ten of its
+   tests pass, the author tool's pass rate; the version with the highest pass
+   rate is kept, with the tests of it that still fail.
 
 tree-sitter replaces the author tool's AST analysis (see jsast.py).
 
@@ -47,6 +49,9 @@ TEMPLATES = files('test_survival.js.generators').joinpath('templates')
 VIEWS = ('condition', 'io', 'exception')
 MAX_TOKENS = 16384
 PASS, LOAD, RUN = 'pass', 'load-error', 'run-error'
+# The share of a file's tests that pass at t from which the file is taken as passed and repaired no further: the author
+# tool's, which reports a test class as an execution error only when `passrate<0.9` (see KTESTER_REPAIR_RULE).
+PASS_RATE = 0.9
 # The rule that chose a round's targets. A round of another rule is not kept beside a round of this one.
 # A round says its rule in a file of its own, beside its records: a round can have no target and so no record.
 TARGETS = 'functions a test reaches by a name the scope lists or by a path through the package'
@@ -520,8 +525,9 @@ class KTesterJavaScript:
         if not units:
             return RUN, 'No test ran.', 0.0, []
         failing = [u for u in units if u['state'] != 'pass']
-        rate = round((len(units)-len(failing))/len(units), 4)
-        if not failing:
+        share = (len(units)-len(failing))/len(units)
+        rate = round(share, 4)
+        if share >= PASS_RATE:  # the share itself: 0.89996 is no pass for being written 0.9
             return PASS, '', rate, []
         feedback = '\n\n'.join(f'Test "{u["title"]}" failed:\n{u["message"]}' for u in failing)[:6000]
         return RUN, feedback, rate, failing

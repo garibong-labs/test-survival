@@ -4372,3 +4372,69 @@ def test_a_changed_line_that_only_runs_while_the_package_loads_reaches_the_repor
     assert [(r['group'], r['executable'], r['union_covered'], r['touching']) for r in commits] == [
         ('dev', '1', '0', '0'), ('ouedraogo', '1', '0', '0')]
     assert '0 / 1' in (exp/'results/table6-per-test-changed-line-coverage.md').read_text()
+
+
+def test_ktester_repairs_a_file_no_further_at_the_pass_rate_of_the_author_tool(tmp_path, monkeypatch):
+    from test_survival.config import KTESTER_REPAIR_RULE, STAGES, stage_inputs
+    from test_survival.js.generators import ktester
+    results = []
+
+    class Adapter:
+        def place_generated(self, index, group, files):
+            return tmp_path, dict(files)
+
+        def production_files(self, root):
+            return []
+
+        def root(self, index):
+            return tmp_path
+
+        def run_tests(self, *args, **kwargs):
+            passed, failed = results.pop(0)
+            units = {f'p{i}': dict(title=f'suite > p{i}', state='pass', message=None) for i in range(passed)}
+            units.update({f'f{i}': dict(title=f'suite > f{i}', state='fail', message='1 !== 2') for i in range(failed)})
+            return dict(load_errors={}, timeouts={}, crashes={}, units=units)
+
+    generator = object.__new__(ktester.KTesterJavaScript)
+    generator.exp, generator.adapter, generator.params = tmp_path, Adapter(), {'fix_tries': 3}
+    asked = []
+    monkeypatch.setattr(generator, 'call', lambda folder, prompt, calls, temperature=None: asked.append(folder.name) or '```javascript\nrepaired\n```')
+    monkeypatch.setattr(ktester, 'retarget_requires', lambda code, *args, **kwargs: code)
+    values = dict(usage='', variable='stats', loads='stats', specifier="'stats'")
+
+    def repair(*runs):
+        results[:] = runs
+        asked.clear()
+        code, history = generator.repair(tmp_path/'runs'/str(len(runs)), 'a.f', 'first', values, [], [], 'a.js', {}, 'a.f.test.js')
+        return code, history, list(asked)
+
+    # Nine of ten pass: the file passed, as a test class does for the author tool, and its failing test stays.
+    assert repair((9, 1)) == ('first', [dict(flag='pass', passrate=0.9), dict(chosen=0, flag='pass', passrate=0.9)], [])
+    assert repair((10, 0))[1:] == ([dict(flag='pass', passrate=1.0), dict(chosen=0, flag='pass', passrate=1.0)], [])
+    # Below it the model repairs the file, and no more once a version is there: 17 of 19 is written 0.8947, 8999 of 10000 0.8999.
+    code, history, calls = repair((17, 2), (19, 1), (20, 0))
+    assert code.strip() == 'repaired' and calls == ['repair-0']
+    assert history == [dict(flag='run-error', passrate=0.8947), dict(flag='pass', passrate=0.95), dict(chosen=1, flag='pass', passrate=0.95)]
+    results[:] = [(8999, 1001)]
+    assert generator.evaluate('a.f', 'x', 0, 'a.f.test.js')[::2] == ('run-error', 0.8999)
+    results[:] = [(89996, 10004)]
+    assert generator.evaluate('a.f', 'x', 0, 'a.f.test.js')[::2] == ('run-error', 0.9)  # the share decides, not the number as written
+    # A file that never gets there is repaired fix_tries times, and the best version is kept.
+    code, history, calls = repair((5, 5), (8, 2), (7, 3), (8, 2))
+    assert calls == ['repair-0', 'repair-1', 'repair-2'] and history[-1] == dict(chosen=1, flag='run-error', passrate=0.8)
+
+    # The rule is part of what a JavaScript KTester group generated, and of nothing else.
+    project = {'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}
+    groups = [{'name': 'k', 'method': 'ktester', 'impl': 'native'}, {'name': 'o', 'method': 'ouedraogo', 'impl': 'native'}]
+    config = validate(javascript(project=project, generators=groups))
+
+    def stages(config, name=None):
+        return {stage for stage in STAGES
+                if stage_inputs(config, stage, name if stage == 'generate' else None).get('ktester_repair_rule') == KTESTER_REPAIR_RULE}
+
+    assert stages(config, 'k') == set(STAGES)-{'prepare', 'scope'}
+    assert 'generate' not in stages(config, 'o')
+    assert stages(validate(javascript(project=project, generators=groups[1:]))) == set()
+    java = validate({'name': 'j', 'anchor': 't', 'project': {'repo': str(tmp_path)},
+                     'generators': [{'name': 'k', 'method': 'ktester', 'tool_path': str(tmp_path)}]})
+    assert not any('ktester_repair_rule' in stage_inputs(java, stage, 'k' if stage == 'generate' else None) for stage in STAGES)
