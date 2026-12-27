@@ -1,4 +1,4 @@
-from ..denominators import followed_population, frozen_population
+from ..denominators import followed_population, frozen_population, passing_at_t
 from collections import defaultdict, Counter
 from functools import lru_cache
 import re
@@ -60,6 +60,9 @@ def absent_projections(exp, config):
     from .survive import raw_folder
     provenance, imported = imported_for(exp, config, 'cover')
     frozen = frozen_population(exp, config)
+    # The line map is of the methods passing at t (project_coverage): only
+    # their lines have to be on record.
+    members = {g: {t['id'] for t in rows} for g, rows in passing_at_t(exp, config, frozen).items()}
     commits = read_csv(exp/'results/commits.csv')
     skipped = skipped_commits(exp, config, commits)
     absent = []
@@ -76,7 +79,7 @@ def absent_projections(exp, config):
                 continue  # nothing measured: survive reports that
             wanted = {t['id'] for t in frozen[g]}
             rows = [t for t in raw.get('methods', []) if t['id'] in wanted]
-            if {t['id'] for t in rows} == wanted and all(usable_lines(t) for t in rows):
+            if {t['id'] for t in rows} == wanted and all(usable_lines(t) for t in rows if t['id'] in members[g]):
                 absent.append(index)
                 break
     return absent

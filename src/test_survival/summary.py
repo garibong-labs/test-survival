@@ -1,6 +1,4 @@
 """Read saved stage outputs for the CLI without running experiment work."""
-import yaml
-
 from .denominators import denominator_counts
 from .io import read_csv, read_json
 
@@ -34,10 +32,11 @@ def show(exp, stage):
             record = read_json(path)
             rows.append((path.parent.name, len(record.get('rounds', [])), record.get('stopped', '')))
     elif stage in ['survive', 'report']:
-        config_path = exp/'experiment.yaml'
-        config = yaml.safe_load(config_path.read_text()) if config_path.exists() else None
-        counts = (denominator_counts(exp) if config
-                  else read_json(exp/'results/denominators.json', saved.get('denominators', {})))
+        # The saved survival counts are over the methods passing at t, with or
+        # without experiment.yaml beside them.
+        counts = denominator_counts(exp)
+        if counts is None:
+            counts = saved.get('denominators', {})
         headers = ['Group', 'Denominator']
         extra = {}
         if stage in ['survive', 'report'] and (exp/'results/survival.csv').exists():

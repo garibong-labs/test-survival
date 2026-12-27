@@ -9,7 +9,9 @@ denominator of survival and the methods whose executed lines are the group's
 coverage. A method that does not pass at t is not followed: it is in no
 survival count and no coverage, also when it passes at a later commit.
 """
-from .io import read_json
+import json
+
+from .io import read_json, write_json
 
 PASSING_AT_T = 'results/passing-at-t.json'
 
@@ -35,6 +37,19 @@ def passing_at_t(exp, config=None, default=None):
             for members in [set(ids.get(g, ()))]}
 
 
+def fix_frozen(exp, frozen):
+    """Write the frozen population, fixed at the end of generate.
+
+    The methods passing at t belong to the population survive ran. When that
+    population changes they are removed with it: until survive has run the
+    new one, readers see its frozen counts and no denominator of another
+    population.
+    """
+    if json.loads(json.dumps(frozen)) != frozen_population(exp):
+        (exp/PASSING_AT_T).unlink(missing_ok=True)
+    write_json(exp/'results/frozen-denominators.json', frozen)
+
+
 def followed_population(exp, config=None):
     """passing_at_t for the stages after survive, which cannot run without it."""
     population = passing_at_t(exp, config)
@@ -55,4 +70,8 @@ def denominator_counts(exp, config=None):
     followed = passing_at_t(exp, config)
     if followed is not None:
         return {g: len(rows) for g, rows in followed.items()}
+    # Saved results that no longer hold the frozen population.
+    ids = read_json(exp/PASSING_AT_T)
+    if ids is not None:
+        return {g: len(members) for g, members in ids.items()}
     return frozen_counts(exp, config)

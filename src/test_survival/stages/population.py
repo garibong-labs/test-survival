@@ -16,6 +16,7 @@ import re
 from ..adapters.java_maven import JavaMavenAdapter
 from ..importer import rounds
 from ..config import canonical_hash
+from ..denominators import fix_frozen
 from ..io import atomic_text, read_csv, read_json, write_csv, write_json
 from ..pipeline import log
 from ..rules.matching import subsample
@@ -241,7 +242,7 @@ def freeze(exp, config):
             kept = subsample(kept, len(frozen[first_dev]), g['name'])
         write_csv(exp/f'results/llm-{g["name"]}-denominator.csv', [{k: r[k] for k in FIELDS} for r in kept], FIELDS)
         frozen[g['name']] = [{k: r[k] for k in ['class', 'method', 'kind', 'file', 'id']} for r in kept]
-    write_json(exp/'results/frozen-denominators.json', frozen)
+    fix_frozen(exp, frozen)
     sizes = {g: len(rows) for g, rows in frozen.items()}
     write_json(exp/'results/denominators.json', sizes)
     return 'Frozen denominators: '+', '.join(f'{g}={n}' for g, n in sizes.items())

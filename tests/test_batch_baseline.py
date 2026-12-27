@@ -455,6 +455,38 @@ def test_the_batch_module_keeps_its_measurement_key():
     assert frozen_tree_fingerprint(digest)=='a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39'
 
 
+@pytest.mark.parametrize('lineless,dev_cell', [('b', '1'), ('a', '')])
+def test_only_a_method_passing_at_t_can_make_the_groups_coverage_unavailable(tmp_path, monkeypatch, lineless, dev_cell):
+    """b does not pass at t, so no line of it is the group's coverage: its lines
+    missing at an index leave the group's line map as it is. a is followed, and
+    its lines missing there make the group's coverage unavailable as before."""
+    config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
+    jobs = []; setup_worker(monkeypatch, jobs)
+    worker = JavaMavenAdapter.worker
+    def measured(self, job):
+        raw = worker(self, job)
+        for t in raw['methods']:
+            if job['index'] == 0 and t['method'] == 'b': t.update(state='error', message='first line')
+            if job['index'] == 2 and t['method'] == lineless: del t['lines']
+        return raw
+    monkeypatch.setattr(JavaMavenAdapter, 'worker', measured)
+    survive.run(tmp_path, config); cover.run(tmp_path, config)
+    # The measurement lacks lines of a frozen method either way, and says so.
+    assert read_json(tmp_path/'results/raw/2-dev.json')['coverage_status'] == 'missing'
+    record = read_json(tmp_path/'results/raw-coverage/2-dev.json')
+    assert [t['id'].rsplit('|',1)[-1] for t in record['methods']] == ['a', 'b']
+    assert record['coverage_status'] == ('missing' if lineless == 'a' else 'complete')
+    assert result_exists(tmp_path/'results/coverage/2-dev-lines.csv') == (lineless == 'b')
+    # child is b alone: it follows no method, so it has a line map with no covered line.
+    assert [r['covered'] for r in read_csv(tmp_path/'results/coverage/2-child-lines.csv')] == ['no', 'no']
+    row = {int(r['index']): r for r in read_csv(tmp_path/'results/changed-lines.csv')}[2]
+    assert (row['scope_dev_covered'], row['scope_child_covered']) == (dev_cell, '0')
+    missing = read_json(tmp_path/'results/coverage-consistency.json')['missing']
+    assert (dict(index=2, group='dev') in missing) == (lineless == 'a') and dict(index=2, group='child') not in missing
+    # Nothing is left to project: the absent line map of dev is unavailable, not forgotten.
+    assert cover.projections_current(tmp_path, config)
+
+
 def test_cover_is_projected_again_for_records_an_earlier_tool_read_as_unavailable(tmp_path,monkeypatch):
     """The earlier rule needed `lines` on every row: a lineless `absent` left the group
     without a line map. Under the current rule survive is complete, so the completed
@@ -658,6 +690,42 @@ def test_a_method_failing_at_the_anchor_is_counted_at_t_and_not_followed(tmp_pat
                for i in (0, 2)} for g in ('dev', 'child')}
     assert lines['dev'] == {0:[('1','yes','yes'), ('2','no','no')], 2:[('1','yes','no'), ('2','no','no')]}
     assert lines['child'] == {i:[('1','no','no'), ('2','no','no')] for i in (0, 2)}
+    # The saved counts are over the methods passing at t for every reader, with
+    # experiment.yaml beside the results and without it.
+    from test_survival import summary
+    from test_survival.dashboard.build import unified
+    import yaml
+    def readers():
+        table = [sorted(line.split() for line in summary.show(tmp_path, stage).splitlines() if line.split()[:1] in (['dev'], ['child'], ['o']))
+                 for stage in ('survive', 'report')]
+        return table, unified(tmp_path)['denominators']
+    last = rows[-1]
+    expected = ([[['child', '0', '0'], ['dev', '1', last['dev_alive']], ['o', '1', last['o_alive']]]]*2, {'dev':1, 'child':0, 'o':1})
+    assert not (tmp_path/'experiment.yaml').exists() and readers() == expected
+    (tmp_path/'experiment.yaml').write_text(yaml.safe_dump(dict(name='batch', anchor='t', project={'repo':str(tmp_path)})))
+    assert readers() == expected
+    (tmp_path/'experiment.yaml').unlink()
+    # Saved results that kept the passing methods and not the frozen population.
+    (tmp_path/'results/frozen-denominators.json').rename(tmp_path/'frozen.json')
+    assert readers() == expected
+    (tmp_path/'frozen.json').rename(tmp_path/'results/frozen-denominators.json')
+    # Results aggregated before this rule have no such file: their counts are over every frozen method.
+    (tmp_path/'results/passing-at-t.json').unlink()
+    assert readers()[1] == {'dev':2, 'child':1, 'o':1}
+
+
+def test_the_methods_passing_at_t_go_with_the_population_they_were_fixed_for(tmp_path):
+    from test_survival.denominators import denominator_counts, fix_frozen, passing_at_t
+    frozen = {'dev':[dict(id='a', file='T.java'), dict(id='b', file='T.java')]}
+    (tmp_path/'results').mkdir()
+    fix_frozen(tmp_path, frozen)
+    write_json(tmp_path/'results/passing-at-t.json', {'dev':['a']})
+    # Fixed again as it was (a tuple is the list it is saved as): nothing changes.
+    fix_frozen(tmp_path, {'dev':tuple(frozen['dev'])})
+    assert denominator_counts(tmp_path) == {'dev':1}
+    # Another population: its passing methods are not known until survive runs it.
+    fix_frozen(tmp_path, {'dev':[dict(id='c', file='T.java'), dict(id='b', file='T.java')]})
+    assert passing_at_t(tmp_path) is None and denominator_counts(tmp_path) == {'dev':2}
 
 
 def test_status_labels_counts_of_the_removed_cumulative_rule(tmp_path):

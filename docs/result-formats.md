@@ -74,6 +74,7 @@ are written by `survive` when it aggregates. An experiment whose `survive`,
 which kept every frozen method in the denominator as broken at `#0` and in the
 coverage of its group) shows them as stale; the next `run` aggregates them again
 from the saved measurements.
+The file belongs to the frozen population survive ran: when generate fixes another population it is removed, and until survive has run that one, status, `show` and the dashboard give the frozen counts as on results aggregated before this rule. Readers of saved results use this file with or without `experiment.yaml` beside them.
 
 `results/survival.csv`: `index,sha,date,subject,evaluated,` then for every group in column order (Dev groups in `dev.groups` order, then generators in configuration order): `<group>_alive,<group>_broken,<group>_recovered,<group>_never_failed`. The same column order applies to every table. Row 0 is `t` with subject `t = <anchor>`; every followed method passes there, so `<group>_alive` of row 0 is the denominator and its `_broken` and `_recovered` are 0. `evaluated` is `yes`, or `no` for build-failed and skipped commits (which carry the previous row's counts).
 
@@ -165,8 +166,11 @@ and report formats, with these explicit differences:
 - `raw-coverage` records are projections of the original batch, not second runs.
   `phase: B` identifies the consumer; the membership is the group's whole frozen
   population. The line map of a group (`covered`, `covered_passing`) is
-  projected from its methods passing at `t` only.
-  A failed coverage observation uses `status: coverage-missing` and no line CSV.
+  projected from its methods passing at `t` only, and only their lines decide
+  whether it can be: a method that does not pass at `t` and has no usable
+  `lines` at an index leaves the group's line map as it is.
+  A failed coverage observation of a method passing at `t` uses
+  `status: coverage-missing` and no line CSV.
 - `changed-lines.csv` keeps the legacy header. In the default scope mode, `all_*` and `other_*` values
   are empty/unavailable; `scope_*` values are populated where measured. Exposure
   counts and table 4 use pre-images in the configured universe. Skipped predecessors use the existing

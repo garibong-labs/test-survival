@@ -245,7 +245,8 @@ _FROZEN_TREE_EQUIVALENT = {
     # batch.py projecting a group's line map from its methods passing at t
     # only. The projection reads saved rows; what a batch measures, records and
     # is keyed by is unchanged, and every frozen method is still requested.
-    '7b697a4e9b1d45fd7775e119fbbbc3de956d18716f1bcc3f3b811def8cd23d3a':
+    # Whether the line map is unavailable is decided over those methods too.
+    '545d9b9757e9406c41f124a8e69a5eaad0fe3545c49bc319394a88b7101d4773':
         'a29009b0b79370f87bab08fc6b9938f4557d18372c4e3fe3456c14aa0de8dd39',
     # batch.py
     '5a582c2814c3664f72d98ca865b4e51c2fed552e0bb8a587dca0423bbd83cccc':

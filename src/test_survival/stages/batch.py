@@ -310,7 +310,8 @@ def survive(exp, config):
 
 
 def project_coverage(exp, config, index):
-    """No Java and no XML. Missing hits are unavailable, never measured zero.
+    """No Java and no XML. Missing hits of a followed method are unavailable,
+    never measured zero.
 
     A group is its methods passing at t. Covered lines are the union over
     those of them executed at the index, passing or failing there.
@@ -338,7 +339,10 @@ def project_coverage(exp, config, index):
         rows = [t for t in raw['methods'] if t['id'] in wanted]
         if {t['id'] for t in rows} != wanted:
             raise RuntimeError('Batch omitted a group method at the index')
-        missing = any(not usable_lines(t) for t in rows)
+        # Only a followed method's lines are the group's: one that does not
+        # pass at t cannot make the group's coverage unavailable.
+        members = {t['id'] for t in followed[g]}
+        missing = any(not usable_lines(t) for t in rows if t['id'] in members)
         record = {**raw, 'phase':'B', 'methods':rows, 'requested_ids':sorted(wanted),
                   'input_sha256':adapter.run_fingerprint([t for t in frozen[g] if t['id'] in wanted]),
                   'status':'coverage-missing' if missing else 'evaluated',
@@ -350,7 +354,6 @@ def project_coverage(exp, config, index):
             continue
         # The verdict decides: a method judged not to have run contributes no
         # line, also when a coverage repair of that verdict did run it.
-        members = {t['id'] for t in followed[g]}
         hits = {tuple(line) for t in rows if t['id'] in members and t['state'] not in NOT_RUN for line in t['lines']}
         passing = {tuple(line) for t in rows if t['id'] in members and t['state'] == 'pass' for line in t['lines']}
         yes = lambda found: 'yes' if found else 'no'
