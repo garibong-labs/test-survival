@@ -285,20 +285,22 @@ def every(groups):
             'generate with --force and without --group, which generates every group of the experiment again')
 
 
-def check_targets(exp, generator, groups=(), rule=other_rule):
+def check_targets(exp, generator, groups=(), rule=other_rule, did='chose its targets by another rule'):
     """Stop instead of keeping a round of this group whose targets were chosen by another rule.
 
     `groups` names every group of the experiment that has such a round, when the caller
     knows them. One run generates one group again or all of them, so with several such
     groups the rerun to name is the one for all: naming one group would stop at the next.
     The groups can also be ones whose rounds check_runs refuses. `rule` finds the rounds of
-    another rule: this module's for a TestPilot group, KTester's for a KTester group."""
+    another rule: this module's for a TestPilot group, KTester's for a KTester group. A KTester
+    round is also not kept when its files were repaired by another rule: `rule` finds those
+    rounds then, and `did` says it."""
     records = rule(exp, generator)
     if not records:
         return
     if len(groups) > 1:
-        raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule; {every(groups)}')
-    raise RuntimeError(f'Saved generation in {records[0]} chose its targets by another rule; rerun generate with '
+        raise RuntimeError(f'Saved generation in {records[0]} {did}; {every(groups)}')
+    raise RuntimeError(f'Saved generation in {records[0]} {did}; rerun generate with '
                        f'--group {generator["name"]} --force to generate that group again')
 
 
