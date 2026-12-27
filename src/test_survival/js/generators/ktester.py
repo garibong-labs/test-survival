@@ -300,9 +300,19 @@ def repaired_here(directory):
 
 
 def other_repair(exp, generator):
-    """The saved rounds of this group whose files were repaired by another rule: those with a record and not this rule."""
-    return [record for record in sorted((Path(exp)/'generated'/generator['name']).glob('round*/generation.json'))
-            if read_json(record) and not repaired_here(record.parent)]
+    """The saved rounds of this group whose files were repaired by another rule.
+
+    A round that ended is named by its `generation.json`, and is one of them
+    when it has a record: one that found no target repaired nothing. A round
+    that was begun and did not end is named by its folder: it is found here,
+    before any group generates, and not only when its own group is reached.
+    """
+    found = []
+    for directory in sorted(path for path in (Path(exp)/'generated'/generator['name']).glob('round*') if path.is_dir()):
+        ended = directory/'generation.json'
+        if (read_json(ended) if ended.exists() else begun(directory)) and not repaired_here(directory):
+            found.append(ended if ended.exists() else directory)
+    return found
 
 
 def apart(paths):
@@ -437,7 +447,8 @@ class KTesterJavaScript:
                     f'rerun generate with --group {self.group["name"]} --force to generate the group again')
             # Nor is a round gone on with that was begun under another repair rule, with or without records yet: a
             # record of its would be taken as it is, with the file that rule kept, and a target without one would
-            # be repaired by this rule from calls made by that one.
+            # be repaired by this rule from calls made by that one. The generate stage stops at such a round before
+            # any group generates (other_repair); this is for a generator that is run without it.
             if begun(other) and not repaired_here(other):
                 raise RuntimeError(
                     f'{other.relative_to(self.exp)} was begun by a version that repaired its files by another rule (this one '

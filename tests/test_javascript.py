@@ -2941,6 +2941,24 @@ def test_generate_keeps_no_ktester_round_of_another_target_rule(tmp_path, monkey
     assert made == so_far
     assert 'populations fixed' in generate.run(exp, config, group='alpha', force=True)
     assert made == so_far+['alpha'] and read_json(exp/'generated/alpha/round1/targets.json')['repair'] == ktester.KTESTER_REPAIR_RULE
+    # A round of that rule that had not ended (a record, model calls, no generation.json) is found as early: before a
+    # group ahead of it that has nothing yet generates, whatever group is asked for. That group gets no output.
+    so_far = list(made)
+    shutil.rmtree(exp/'generated/alpha')
+    for part in ('records/src.stats.mean.json', 'runs/src.stats.total/init/request.json'):
+        saved('beta', now['ktester'], stopped=None, rule=ktester.TARGETS, repair=None)
+        (exp/'generated/beta/round1/generation.json').unlink()
+        write_json(exp/'generated/beta/round1'/part, {})
+        for arguments in ({}, dict(group='alpha'), dict(group='alpha', force=True), dict(group='beta')):
+            with pytest.raises(RuntimeError, match=r'generated/beta/round1 repaired its files by another rule.*--group beta --force'):
+                generate.run(exp, config, **arguments)
+        assert made == so_far and not (exp/'generated/alpha').exists()
+        shutil.rmtree(exp/'generated/beta/round1')
+    # A round folder with nothing in it was not begun: both groups are generated.
+    (exp/'generated/beta/round1').mkdir()
+    write_json(exp/'generated/beta/round1/targets.json', dict(rule=ktester.TARGETS, targets=1))
+    assert 'populations fixed' in generate.run(exp, config)
+    assert made == so_far+['alpha', 'beta']
 
 
 def test_generate_keeps_no_testpilot_round_this_configuration_would_not_make(tmp_path, monkeypatch):
@@ -4506,8 +4524,7 @@ def test_a_ktester_round_of_another_repair_rule_is_generated_again_and_not_kept(
     held = record.read_text()
     (directory/'generation.json').unlink()
     record.unlink()
-    with pytest.raises(RuntimeError, match=r'generated/ktester/round1 was begun by a version that repaired its files by another rule.*'
-                                             r'--group ktester --force'):
+    with pytest.raises(RuntimeError, match=r'generated/ktester/round1 repaired its files by another rule.*--group ktester --force'):
         pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True)
     (directory/'generation.json').write_text(ended)
     record.write_text(held)
