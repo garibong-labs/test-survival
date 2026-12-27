@@ -714,18 +714,23 @@ def test_a_method_failing_at_the_anchor_is_counted_at_t_and_not_followed(tmp_pat
     assert readers()[1] == {'dev':2, 'child':1, 'o':1}
 
 
-def test_the_methods_passing_at_t_go_with_the_population_they_were_fixed_for(tmp_path):
-    from test_survival.denominators import denominator_counts, fix_frozen, passing_at_t
-    frozen = {'dev':[dict(id='a', file='T.java'), dict(id='b', file='T.java')]}
-    (tmp_path/'results').mkdir()
-    fix_frozen(tmp_path, frozen)
-    write_json(tmp_path/'results/passing-at-t.json', {'dev':['a']})
-    # Fixed again as it was (a tuple is the list it is saved as): nothing changes.
-    fix_frozen(tmp_path, {'dev':tuple(frozen['dev'])})
-    assert denominator_counts(tmp_path) == {'dev':1}
-    # Another population: its passing methods are not known until survive runs it.
-    fix_frozen(tmp_path, {'dev':[dict(id='c', file='T.java'), dict(id='b', file='T.java')]})
-    assert passing_at_t(tmp_path) is None and denominator_counts(tmp_path) == {'dev':2}
+def test_the_methods_passing_at_t_are_of_the_population_survive_ran(tmp_path):
+    """The saved counts stay with the saved curve. For a stage they are the group
+    only while the frozen population is the one survive aggregated."""
+    from test_survival.denominators import denominator_counts, followed_population, passing_at_t, population_digest
+    frozen = {'dev':[dict(id='a', file='T.java'), dict(id='b', file='T.java')], 'o':[dict(id='c', file='G.java')]}
+    write_json(tmp_path/'results/frozen-denominators.json', frozen)
+    write_json(tmp_path/'results/passing-at-t.json', {'dev':['a'], 'o':['c']})
+    write_json(tmp_path/'results/survival-consistency.json', dict(frozen_sha256=population_digest(frozen)))
+    assert {g:[t['id'] for t in rows] for g, rows in passing_at_t(tmp_path).items()} == {'dev':['a'], 'o':['c']}
+    # generate fixes another population of o: until survive has run it, no stage
+    # follows the passing methods of the tests before, also of the group left as it was.
+    write_json(tmp_path/'results/frozen-denominators.json', dict(frozen, o=[dict(id='c', file='G.java'), dict(id='d', file='G.java')]))
+    assert passing_at_t(tmp_path) is None and passing_at_t(tmp_path, default={}) == {}
+    with pytest.raises(RuntimeError, match='run the survive stage first'):
+        followed_population(tmp_path)
+    # The saved curve keeps the denominators it was aggregated with.
+    assert denominator_counts(tmp_path) == {'dev':1, 'o':1}
 
 
 def test_status_labels_counts_of_the_removed_cumulative_rule(tmp_path):

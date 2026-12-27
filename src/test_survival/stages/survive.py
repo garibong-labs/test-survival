@@ -1,4 +1,4 @@
-from ..denominators import frozen_population, PASSING_AT_T
+from ..denominators import frozen_population, population_digest, PASSING_AT_T
 from ..work import release_checkout
 from ..adapters.java_maven import JavaMavenAdapter
 from ..adapters.run_reuse import cached_survival_record
@@ -109,7 +109,7 @@ def aggregate(exp,config):
                      never_failed_at_most_alive=all(r[g+'_never_failed']<=r[g+'_alive'] for r in curves for g in groups),
                      never_failed_nonincreasing=all(a[g+'_never_failed']>=b[g+'_never_failed'] for a,b in steps for g in groups),
                      index_zero_from_anchor=all(curves[0][g+'_alive']==len(followed[g]) and curves[0][g+'_broken']==0 and curves[0][g+'_recovered']==0 for g in groups),
-                     frozen={g:len(frozen[g]) for g in groups},passing_at_t={g:len(followed[g]) for g in groups},
+                     frozen={g:len(frozen[g]) for g in groups},passing_at_t={g:len(followed[g]) for g in groups},frozen_sha256=population_digest(frozen),
                      raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
                      measured_raw_records=counts['raw'],derived_raw_records=counts['raw-derived'],expected_measured_raw_records=expected,expected_derived_raw_records=derived_expected,skipped_indices=sorted(skipped))
     write_json(exp/'results/survival-consistency.json',consistency)

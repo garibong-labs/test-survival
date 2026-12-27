@@ -8,7 +8,7 @@ import shutil
 
 import yaml
 
-from .denominators import fix_frozen, frozen_population, passing_at_t, PASSING_AT_T
+from .denominators import frozen_population, passing_at_t, PASSING_AT_T
 from .config import FOLLOWED_RULE, survival_inputs, MISSING, ConfigError, UniqueLoader, canonical_hash, runner_inputs, validate, execution_groups
 from .io import compressed_result, logical_glob, open_result, resolve_path, result_exists, result_hash, now, read_csv, read_json, write_json
 from .pipeline import PipelineError, invalidate
@@ -305,7 +305,7 @@ def import_results(exp, source, config):
     refresh_unmapped_metadata(exp)
     destination_frozen = read_json(exp/'results/frozen-denominators.json', {})
     destination_frozen.update({name: record['frozen'] for name, record in groups.items()})
-    fix_frozen(exp, destination_frozen)
+    write_json(exp/'results/frozen-denominators.json', destination_frozen)
     counts = read_json(exp/'results/denominators.json', {})
     counts.update({name: len(record['frozen']) for name, record in groups.items()})
     write_json(exp/'results/denominators.json', counts)

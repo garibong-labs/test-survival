@@ -1,5 +1,5 @@
 """Read-only baseline access, including pre-framework evidence."""
-from ..denominators import frozen_population, passing_at_t
+from ..denominators import frozen_population, passing_at_t, PASSING_AT_T
 from pathlib import Path
 from shlex import quote
 import subprocess
@@ -54,6 +54,8 @@ class Baseline:
         # baseline finished while screen was a stage of its own (accepted
         # below) has no such record: its groups are its screened populations.
         followed = passing_at_t(self.path, self.config)
+        if followed is None and (self.path/PASSING_AT_T).exists():
+            raise ConfigError('Baseline survival counts are of another frozen population; run the baseline through survive, cover and report')
         self.frozen = followed or frozen_population(self.path, self.config)
         if self.frozen is None or set(self.groups) - self.frozen.keys():
             raise ConfigError('policies.groups must be frozen-denominators.json keys')

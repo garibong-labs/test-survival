@@ -9,11 +9,13 @@ denominator of survival and the methods whose executed lines are the group's
 coverage. A method that does not pass at t is not followed: it is in no
 survival count and no coverage, also when it passes at a later commit.
 """
+import hashlib
 import json
 
-from .io import read_json, write_json
+from .io import read_json
 
 PASSING_AT_T = 'results/passing-at-t.json'
+CONSISTENCY = 'results/survival-consistency.json'
 
 
 def frozen_population(exp, config=None, default=None):
@@ -22,32 +24,30 @@ def frozen_population(exp, config=None, default=None):
     return read_json(exp/'results/frozen-denominators.json', default)
 
 
+def population_digest(frozen):
+    """Identity of a frozen population. Survive's aggregation saves it beside its
+    counts, which are of that population and of no other."""
+    return hashlib.sha256(json.dumps(frozen, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 def passing_at_t(exp, config=None, default=None):
     """Each group's frozen methods that pass at t, in frozen order.
 
-    Survive's aggregation fixes them (PASSING_AT_T). `default` is returned
-    while they are not fixed, and for results aggregated before this rule,
-    whose tables count every frozen method.
+    Survive's aggregation fixes them (PASSING_AT_T) for the population it ran.
+    `default` is returned while they are not fixed for the current population
+    (generate fixed another one since), and for results aggregated before this
+    rule, whose tables count every frozen method.
     """
     ids = read_json(exp/PASSING_AT_T)
     frozen = frozen_population(exp, config)
     if ids is None or frozen is None:
         return default
+    # Results without the digest were written by hand or copied without it.
+    aggregated = (read_json(exp/CONSISTENCY) or {}).get('frozen_sha256')
+    if aggregated is not None and aggregated != population_digest(frozen):
+        return default
     return {g: [t for t in rows if t['id'] in members] for g, rows in frozen.items()
             for members in [set(ids.get(g, ()))]}
-
-
-def fix_frozen(exp, frozen):
-    """Write the frozen population, fixed at the end of generate.
-
-    The methods passing at t belong to the population survive ran. When that
-    population changes they are removed with it: until survive has run the
-    new one, readers see its frozen counts and no denominator of another
-    population.
-    """
-    if json.loads(json.dumps(frozen)) != frozen_population(exp):
-        (exp/PASSING_AT_T).unlink(missing_ok=True)
-    write_json(exp/'results/frozen-denominators.json', frozen)
 
 
 def followed_population(exp, config=None):
@@ -66,12 +66,16 @@ def frozen_counts(exp, config=None):
 
 def denominator_counts(exp, config=None):
     """The denominators the saved survival counts are over: the methods passing
-    at t, or the whole frozen population for results aggregated before that rule."""
+    at t, or the whole frozen population for results aggregated before that rule.
+
+    They are the counts survive last aggregated, like the curve beside them:
+    after generate has fixed another population and before survive has run it,
+    they are still of the population before, and so is the curve.
+    """
+    ids = read_json(exp/PASSING_AT_T)
+    if ids is None:
+        return frozen_counts(exp, config)
     followed = passing_at_t(exp, config)
     if followed is not None:
         return {g: len(rows) for g, rows in followed.items()}
-    # Saved results that no longer hold the frozen population.
-    ids = read_json(exp/PASSING_AT_T)
-    if ids is not None:
-        return {g: len(members) for g, members in ids.items()}
-    return frozen_counts(exp, config)
+    return {g: len(members) for g, members in ids.items()}

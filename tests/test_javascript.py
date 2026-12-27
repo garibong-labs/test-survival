@@ -3670,30 +3670,42 @@ def test_a_generated_test_failing_at_t_is_counted_at_t_and_an_earlier_experiment
     assert all(f'checkout {index}: it is no longer under work/; it is extracted and built again' in log for index in (0, 2))
     assert read_json(exp/'results/builds/2.json')['build'] == 'ok' and (exp/'work/js/checkouts/2/src/stats.js').is_file()
 
-    # The group is generated again, and its tests are other tests. Which of them pass at t is
-    # not known until survive has run them: no reader pairs them with the tests before.
+    # The group is generated again: other tests, and one more. Until survive has run them, the
+    # saved curve keeps the denominators it was aggregated with, for the group generated again
+    # and for the group left as it was, and the new frozen counts are shown beside them.
     from test_survival.dashboard.build import unified
+    from test_survival.denominators import passing_at_t
     from test_survival.model import openrouter
+    other = (GENERATED_FAILING_AT_T.replace("describe('sum'", "describe('total'").rstrip()[:-len('});')]
+             + "  it('adds', function () { assert.strictEqual(tiny_stats.sum([2, 2]), 4); });\n});\n")
 
     def other_tests(self, directory, body, prompt, key):
-        text = '###Test START##\n'+GENERATED_FAILING_AT_T.replace("describe('sum'", "describe('total'")+'###Test END##'
+        text = '###Test START##\n'+other+'###Test END##'
         (directory/'response.md').write_text(text)
         return dict(status='ok', http_status=200), text
 
+    def saved():
+        card = unified(exp)
+        return card['denominators'], {g: (rows[0]['alive'], rows[-1]['alive']) for g, rows in card['groups'].items()}
+
     monkeypatch.setattr(openrouter.OpenRouter, '_send', other_tests)
     before = read_json(exp/'results/passing-at-t.json')
+    assert saved() == ({'dev': 2, 'ouedraogo': 1}, {'dev': (2, 1), 'ouedraogo': (1, 1)})
     assert pipeline.run(exp, config, stage='generate', group='ouedraogo', force=True, no_panel=True, no_progress=True)[-1] == 'generate'
     config = cfg.load(exp)
     again = [r['id'] for r in read_json(exp/'results/frozen-denominators.json')['ouedraogo']]
-    assert len(again) == 2 and not set(again) & set(before['ouedraogo'])
-    assert not (exp/'results/passing-at-t.json').exists()
+    assert len(again) == 3 and not set(again) & set(before['ouedraogo'])
+    assert passing_at_t(exp, config) is None and read_json(exp/'results/passing-at-t.json') == before
     status = pipeline.status(exp, config)
-    assert 'Denominators: dev=2, ouedraogo=2' in status and 'Passing at t (' not in status
-    assert unified(exp)['denominators'] == {'dev': 2, 'ouedraogo': 2}
+    assert 'survive    stale' in status or 'survive    pending' in status
+    assert 'Frozen methods: dev=2, ouedraogo=3' in status
+    assert 'Passing at t (denominators, of the methods frozen when survive last ran): dev=2, ouedraogo=1' in status
+    assert 'Passing at the last index: dev=1, ouedraogo=1' in status
+    assert saved() == ({'dev': 2, 'ouedraogo': 1}, {'dev': (2, 1), 'ouedraogo': (1, 1)})
     assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
-    assert read_json(exp/'results/passing-at-t.json') == dict(before, ouedraogo=again[:1])
-    assert 'Passing at t (denominators): dev=2, ouedraogo=1' in pipeline.status(exp, config)
-    assert unified(exp)['denominators'] == {'dev': 2, 'ouedraogo': 1}
+    assert read_json(exp/'results/passing-at-t.json') == dict(before, ouedraogo=[again[0], again[2]])
+    assert 'Passing at t (denominators): dev=2, ouedraogo=2' in pipeline.status(exp, config)
+    assert saved() == ({'dev': 2, 'ouedraogo': 2}, {'dev': (2, 1), 'ouedraogo': (2, 2)})
 
 
 def alive_rows(exp):

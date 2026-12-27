@@ -9,7 +9,6 @@ not load, or that does not pass there, counts as broken at #0.
 """
 from pathlib import Path
 
-from ...denominators import fix_frozen
 from ...io import atomic_text, read_json, write_csv, write_json
 from ...pipeline import log
 from ..common import dev_groups
@@ -114,7 +113,7 @@ def freeze(exp, config):
         frozen[name] = [dict(id=r['id'], file=r['file'], title=r['title'], **{k: r[k] for k in ('line', 'column', 'titles', 'patterns') if r.get(k)})
                         for r in kept]
         rows.extend(dict(group=name, file=r['file'], title=r['title'], round=r['round']) for r in kept)
-    fix_frozen(exp, frozen)
+    write_json(exp/'results/frozen-denominators.json', frozen)
     write_csv(exp/'results/llm-tests.csv', rows, ['group', 'file', 'title', 'round'])
     atomic_text(exp/'population/funnel.md', '\n'.join(lines)+'\n')
     return 'Frozen: '+', '.join(f'{g}={len(r)}' for g, r in frozen.items())
