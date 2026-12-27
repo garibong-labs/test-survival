@@ -366,11 +366,18 @@ class JavaScriptAdapter:
         record = self._tree(index)
         if record is not None:
             return record
-        sha = read_json(self.work/'checkout-records'/f'{index}.json', {}).get('sha')
-        if not sha:
-            raise JavaScriptError(f'Checkout {index} is not extracted; run prepare first')
         from ..pipeline import log
-        log(self.exp, f'checkout {index}: the tree its build left is not on record; it is extracted and built again', self.config)
+        sha = read_json(self.work/'checkout-records'/f'{index}.json', {}).get('sha')
+        if sha:
+            log(self.exp, f'checkout {index}: the tree its build left is not on record; it is extracted and built again', self.config)
+        else:
+            # work/ holds no result and can be removed once an experiment is measured. A commit
+            # prepare built is still on record: a stage that needs its checkout builds it again.
+            built = read_json(self.exp/f'results/builds/{index}.json', {})
+            sha = built.get('sha') if built.get('build') == 'ok' else None
+            if not sha:
+                raise JavaScriptError(f'Checkout {index} is not extracted; run prepare first')
+            log(self.exp, f'checkout {index}: it is no longer under work/; it is extracted and built again', self.config)
         build = self.build(index, sha, again=True)
         if build['build'] != 'ok':
             # The build record of prepare stays as it is: a commit that built then is still one

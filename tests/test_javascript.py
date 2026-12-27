@@ -37,6 +37,7 @@ def checkouts_made_by_hand(monkeypatch):
             return self.snapshot_tree(index)
         return recorded(self, index)
 
+    by_hand.adapter = recorded  # for a test of a checkout that is on no record
     monkeypatch.setattr(JavaScriptAdapter, '_recorded', by_hand)
 
 
@@ -3606,6 +3607,67 @@ def before_checkouts_were_put_back(monkeypatch, exp, config, pipeline):
         write_json(store, {k: v for k, v in read_json(store).items() if k != 'installed'})
     for index in (0, 2):
         assert not (exp/f'work/js/checkout-records/{index}-tree.json').exists()
+
+
+# `sum` passes at t. `mean of nothing` fails at t (mean throws) and passes at the last commit,
+# where it runs the changed line (return 0).
+GENERATED_FAILING_AT_T = (GENERATED.rstrip()[:-len('});')]
+                          + "  it('mean of nothing', function () { assert.strictEqual(tiny_stats.mean([]), 0); });\n});\n")
+
+
+@pytest.mark.javascript_integration
+def test_a_generated_test_failing_at_t_is_counted_at_t_and_an_earlier_experiment_is_aggregated_again(tmp_path, monkeypatch):
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg
+    from test_survival.io import read_csv, read_json, write_json
+    from test_survival.js.stages import survive
+    exp, config, repo, pipeline = tiny_experiment(tmp_path, monkeypatch, GENERATED_FAILING_AT_T)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True)[-1] == 'report'
+
+    def results():
+        at_t = [(r['group'], r['id'].split('::')[-1], r['state']) for r in read_csv(exp/'results/tests-at-t.csv')]
+        curve = [(r['dev_alive'], r['ouedraogo_alive'], r['ouedraogo_recovered']) for r in read_csv(exp/'results/survival.csv')]
+        changed = read_csv(exp/'results/changed-lines.csv')[-1]
+        pairs = sorted((r['index'], r['group'], r['id'].split('::')[-1]) for r in read_csv(exp/'results/per-test-changed-lines.csv'))
+        return at_t, curve, (changed['all_executable'], changed['all_dev_covered'], changed['all_ouedraogo_covered']), pairs
+
+    expected = ([('dev', 'mean > averages', 'pass'), ('dev', 'mean > rejects empty input', 'pass'),
+                 ('ouedraogo', "sum > doesn't drop items", 'pass'), ('ouedraogo', 'sum > mean of nothing', 'fail')],
+                # The generated group is `sum` alone: the test that passes at the last commit is not a recovery.
+                [('2', '1', '0'), ('2', '1', '0'), ('1', '1', '0')],
+                # It runs the changed line there, which is still no line of its group.
+                ('1', '1', '0'),
+                [('2', 'dev', 'mean > averages'), ('2', 'dev', 'mean > rejects empty input'), ('2', 'ouedraogo', "sum > doesn't drop items")])
+    assert results() == expected
+    late = read_json(exp/'results/raw/2-ouedraogo.json')['methods'][1]
+    assert (late['id'].split('::')[-1], late['state']) == ('sum > mean of nothing', 'pass') and ['src/stats.js', 3] in late['lines']
+    assert read_json(exp/'results/passing-at-t.json')['ouedraogo'] == [r['id'] for r in read_json(exp/'results/frozen-denominators.json')['ouedraogo'][:1]]
+    table = (exp/'results/tests-at-t.md').read_text()
+    assert '| ouedraogo | 2 | 1 (50.0%) | 1 (50.0%) | 0 | 0 | 0 | 1 | 0 |' in table
+    assert '[Tests at t](results/tests-at-t.md)' in (exp/'README.md').read_text()
+    assert 'Passing at t (denominators): dev=2, ouedraogo=1' in pipeline.status(exp, config)
+
+    # An experiment finished while every frozen test stayed in the denominator, whose work folder
+    # was removed since: survive, cover and report are aggregated again from the saved rows. No
+    # test runs, and the checkouts cover reads the sources from are built again.
+    raw = {p.name: p.read_bytes() for p in (exp/'results/raw').iterdir()}
+    for stage in ('survive', 'cover', 'report'):
+        write_json(exp/f'state/{stage}.json', dict(read_json(exp/f'state/{stage}.json'), config_hash='whole-frozen'))
+    for name in ('passing-at-t.json', 'tests-at-t.csv', 'tests-at-t.md'):
+        (exp/'results'/name).unlink()
+    shutil.rmtree(exp/'work')
+    from test_survival.js.adapter import JavaScriptAdapter
+    monkeypatch.setattr(JavaScriptAdapter, '_recorded', JavaScriptAdapter._recorded.adapter)
+    monkeypatch.setattr(survive, 'run_group', lambda *args, **kwargs: pytest.fail('a saved row was measured again'))
+    config = cfg.load(exp)
+    assert 'survive    stale' in pipeline.status(exp, config)
+    assert pipeline.run(exp, config, no_panel=True, no_progress=True) == ['survive', 'cover', 'report']
+    assert {p.name: p.read_bytes() for p in (exp/'results/raw').iterdir()} == raw
+    assert results() == expected
+    log = (exp/'state/log.txt').read_text()
+    assert all(f'checkout {index}: it is no longer under work/; it is extracted and built again' in log for index in (0, 2))
+    assert read_json(exp/'results/builds/2.json')['build'] == 'ok' and (exp/'work/js/checkouts/2/src/stats.js').is_file()
 
 
 def alive_rows(exp):
