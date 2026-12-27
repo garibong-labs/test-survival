@@ -4,6 +4,7 @@ DEV=['class','method','kind']
 LLM=['file','class','method','kind','body_hash','round','technique']
 STATE_CHANGES=['index','sha','group','id','change','state','flaky']
 TEST_OUTCOMES=['group','id','outcome','broken_commits','first_broken_index','last_state']
+TESTS_AT_T=['group','id','state']
 LINES=['file','line','covered','covered_passing']
 
 

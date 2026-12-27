@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import range_fingerprint, execution_groups, derived_source
-from .denominators import frozen_population
+from .denominators import frozen_population, passing_at_t
 from .display import UTC_DISPLAY
 from .io import result_exists, resolve_path, read_csv, read_json
 from .progress_evidence import FileMemo, file_stamp
@@ -166,6 +166,10 @@ def items(exp, stage, config, state):
             rows = [dict(index='0'), *rows]
         frozen = execution_groups(config, frozen_population(exp, config, {}))
         groups = list(frozen)
+        if stage == 'cover' and config['survival'].get('execution') != 'batch':
+            # A legacy coverage run executes the methods passing at t; a batch
+            # projection is keyed by every frozen method of its measurement.
+            frozen = {**frozen, **execution_groups(config, passing_at_t(exp, config, {}))}
         changes = read_json(exp/'results/commit-paths.json', {})
         fingerprints = {}
         folders = {}
@@ -377,7 +381,7 @@ def panel_items(exp, stage, config, state):
         p = generation_progress(exp, config, state)
         return p['completed'], p['total'], UNITS[stage], p
     if stage == 'report':
-        names = ['table1-survival-by-event.md', 'table2-breaking-commits.md',
+        names = ['tests-at-t.md', 'table1-survival-by-event.md', 'table2-breaking-commits.md',
                  'table3-changed-line-coverage.md', 'table4-exposure-vs-break.md', 'coverage-t.md',
                  'table5-test-outcomes.md']
         # Table 6 is written from the per-test files of the cover stage.

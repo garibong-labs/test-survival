@@ -428,7 +428,13 @@ def status(exp, config, *, display=None):
     if denominators is not None:
         from .config import execution_groups
         denominators = execution_groups(config, denominators)
-        rows.append('Denominators: ' + ', '.join(f'{g}={n}' for g, n in denominators.items()))
+        from .denominators import frozen_counts, passing_at_t
+        if passing_at_t(exp, config) is not None:
+            frozen = execution_groups(config, frozen_counts(exp, config))
+            rows.append('Frozen methods: ' + ', '.join(f'{g}={n}' for g, n in frozen.items()))
+            rows.append('Passing at t (denominators): ' + ', '.join(f'{g}={n}' for g, n in denominators.items()))
+        else:
+            rows.append('Denominators: ' + ', '.join(f'{g}={n}' for g, n in denominators.items()))
     survival = exp / 'results/survival.csv'
     if survival.exists():
         from .io import read_csv

@@ -204,12 +204,12 @@ def test_report_counts_fresh_tables(tmp_path, config):
     (tmp_path/'results').mkdir()
     (tmp_path/'results/table1-survival-by-event.md').write_text('table')
     p = snapshot(tmp_path, 'report', config)
-    assert (p['done'], p['total'], p['unit']) == (1, 6, 'tables')  # Tables 1 to 5 and coverage at t
+    assert (p['done'], p['total'], p['unit']) == (1, 7, 'tables')  # Tests at t, Tables 1 to 5 and coverage at t
     # Table 6 is expected once the cover stage has written the per-test files.
     (tmp_path/'results/per-test-changed-lines-commits.csv').write_text('index\n')
     (tmp_path/'results/table5-test-outcomes.md').write_text('table')
     p = snapshot(tmp_path, 'report', config)
-    assert (p['done'], p['total']) == (2, 7)
+    assert (p['done'], p['total']) == (2, 8)
     (tmp_path/'results/per-test-changed-lines-commits.csv').unlink(); (tmp_path/'results/table5-test-outcomes.md').unlink()
     os.utime(tmp_path/'results/table1-survival-by-event.md', (0, 0))
     assert snapshot(tmp_path, 'report', config)['done'] == 0

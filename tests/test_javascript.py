@@ -4104,6 +4104,36 @@ def test_cover_counts_outside_lines_for_the_tests_of_their_process(tmp_path, mon
     assert [r['covered'] for r in read_csv(exp/'results/coverage/0-g-lines.csv')] == ['yes', 'no', 'no', 'no', 'no']
 
 
+def test_cover_counts_no_line_of_a_test_that_does_not_pass_at_t(tmp_path):
+    """A group from t on is its tests passing at t. A test that is not one of them
+    brings neither its own lines nor the lines its process ran outside every test."""
+    from test_survival.io import read_csv, write_json
+    from test_survival.js.stages import cover
+    from test_survival.rules.coverage import outside_lines
+    exp = tmp_path
+    config = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}))
+
+    class Adapter:
+        def universe(self, index, files):
+            return dict(files={'src/m.js': dict(lines=[1, 2, 3, 4])}, errors={})
+
+    followed = {'g': [dict(id='kept.js::k', file='kept.js')]}
+    raw = dict(methods=[
+        dict(id='kept.js::k', state='fail', lines=[['src/m.js', 1]], ran=True),
+        # Failed at t and passes here: still not a test of the group.
+        dict(id='late.js::l', state='pass', lines=[['src/m.js', 2]], ran=True),
+        dict(id='kept.js::other', state='pass', lines=[['src/m.js', 4]], ran=True)],
+        outside=[dict(files=['kept.js'], lines=[['src/m.js', 3]]),
+                 dict(files=['late.js'], lines=[['src/m.js', 2]])])
+    write_json(exp/'results/raw/5-g.json', raw, compress=True)
+    cover.line_maps(exp, config, Adapter(), 5, ['src/m.js'], ['g'], followed)
+    rows = {int(r['line']): (r['covered'], r['covered_passing']) for r in read_csv(exp/'results/coverage/5-g-lines.csv')}
+    # kept.js::other passed in the process of kept.js, but only the followed test decides for that process.
+    assert rows == {1: ('yes', 'no'), 2: ('no', 'no'), 3: ('yes', 'no'), 4: ('no', 'no')}
+    assert outside_lines(raw, followed['g']) == ({('src/m.js', 3)}, set())
+    assert outside_lines(raw, []) == (set(), set())
+
+
 @pytest.mark.javascript_integration
 def test_an_experiment_measured_before_outside_lines_were_kept_is_measured_again(tmp_path, monkeypatch):
     if not shutil.which('node') or not shutil.which('npm'):

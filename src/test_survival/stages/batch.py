@@ -7,7 +7,7 @@ from collections import defaultdict, OrderedDict
 import hashlib
 from pathlib import Path
 
-from ..denominators import frozen_population
+from ..denominators import followed_population, frozen_population
 from ..adapters.run_reuse import frozen_tree_fingerprint, scope_compatible_fingerprint
 from ..adapters.java_maven import JavaMavenAdapter
 from ..adapters.policy_coverage import COVERAGE_VERSION
@@ -280,7 +280,7 @@ def survive(exp, config):
                 else:
                     write_json(exp/path,dict(index=i,sha=r['sha'],group=g,phase='A',status='skipped-untouched'),compress=True)
     # The anchor t is the first measured index. A method that does not pass
-    # there stays in the denominator and counts as broken at index 0.
+    # there is counted at t only (tests-at-t); it still runs at every index.
     evaluated = [anchor_row(exp), *(r for r in commits if int(r['index']) not in skipped
                                     and read_json(exp/f'results/builds/{r["index"]}.json')['build']=='ok')]
     def prepare(row, pending):
@@ -312,15 +312,19 @@ def survive(exp, config):
 def project_coverage(exp, config, index):
     """No Java and no XML. Missing hits are unavailable, never measured zero.
 
-    Covered lines are the union over every group method executed at the index,
-    passing or failing. `covered_passing` restricts the union to passing methods.
-    Compile failures and absent methods did not run and hold no lines.
+    A group is its methods passing at t. Covered lines are the union over
+    those of them executed at the index, passing or failing there.
+    `covered_passing` restricts the union to the ones passing at the index.
+    Compile failures and absent methods did not run and hold no lines, and a
+    method that does not pass at t brings none. The projected record keeps
+    every frozen method of the measurement.
     """
     from ..dev_results import imported_for, imported_record, require_record
     from .survive import raw_folder
     provenance, imported = imported_for(exp,config,'cover')
     adapter = JavaMavenAdapter(exp, config)
     frozen = frozen_population(exp, config)
+    followed = followed_population(exp, config)
     for g in group_names(config):
         output = exp/f'results/coverage/{index}-{g}-lines.csv'
         wanted = {t['id'] for t in frozen[g]}
@@ -346,8 +350,9 @@ def project_coverage(exp, config, index):
             continue
         # The verdict decides: a method judged not to have run contributes no
         # line, also when a coverage repair of that verdict did run it.
-        hits = {tuple(line) for t in rows if t['state'] not in NOT_RUN for line in t['lines']}
-        passing = {tuple(line) for t in rows if t['state'] == 'pass' for line in t['lines']}
+        members = {t['id'] for t in followed[g]}
+        hits = {tuple(line) for t in rows if t['id'] in members and t['state'] not in NOT_RUN for line in t['lines']}
+        passing = {tuple(line) for t in rows if t['id'] in members and t['state'] == 'pass' for line in t['lines']}
         yes = lambda found: 'yes' if found else 'no'
         write_csv(output,[dict(file=f,line=n,covered=yes((f,n) in hits),covered_passing=yes((f,n) in passing)) for f,n in raw['universe']],
                   ['file','line','covered','covered_passing'],compress=True)

@@ -615,9 +615,10 @@ def test_survive_remeasures_an_anchor_row_without_lines(tmp_path, monkeypatch):
     assert read_json(tmp_path/'results/raw-coverage/0-dev.json')['coverage_status'] == 'complete'
 
 
-def test_failures_at_the_anchor_are_broken_at_index_0(tmp_path, monkeypatch):
-    """No method leaves the denominator after screen: one that does not pass at t
-    is broken at index 0, runs again at every evaluated commit and can recover."""
+def test_a_method_failing_at_the_anchor_is_counted_at_t_and_not_followed(tmp_path, monkeypatch):
+    """A method that does not pass at t is an outcome of generation: it is in the
+    tests-at-t table and in no later count, although it still runs at every
+    evaluated commit (the raw records keep every frozen method)."""
     config = fixture(tmp_path); config['runner']['workers']['survive'] = 1
     original = (tmp_path/'results/frozen-denominators.json').read_bytes()
     jobs = []; setup_worker(monkeypatch, jobs)
@@ -631,16 +632,32 @@ def test_failures_at_the_anchor_are_broken_at_index_0(tmp_path, monkeypatch):
     monkeypatch.setattr(JavaMavenAdapter, 'worker', fail_b_at_anchor)
     survive.run(tmp_path, config); cover.run(tmp_path, config)
     assert all(len(j['methods']) == 3 for j in jobs)
+    assert [(r['group'], r['id'].rsplit('|',1)[-1], r['state']) for r in read_csv(tmp_path/'results/tests-at-t.csv')] == [
+        ('dev','a','pass'), ('dev','b','error'), ('child','b','error'), ('o','c','pass')]
+    followed = read_json(tmp_path/'results/passing-at-t.json')
+    assert {g:[i.rsplit('|',1)[-1] for i in ids] for g, ids in followed.items()} == {'dev':['a'], 'child':[], 'o':['c']}
     rows = read_csv(tmp_path/'results/survival.csv')
-    assert [(r['dev_alive'], r['dev_broken'], r['dev_recovered']) for r in rows[:3]] == [('1','1','0'), ('1','0','0'), ('1','1','1')]
-    assert [(r['child_alive'], r['child_broken']) for r in rows[:3]] == [('0','1'), ('0','0'), ('1','0')]
+    # b passes at index 2, where a fails: b is never alive, broken or recovered.
+    assert [m['state'] for m in read_json(tmp_path/'results/raw/2-dev.json')['methods']] == ['fail', 'pass']
+    assert [(r['dev_alive'], r['dev_broken'], r['dev_recovered']) for r in rows[:3]] == [('1','0','0'), ('1','0','0'), ('0','1','0')]
+    assert {(r['child_alive'], r['child_broken'], r['child_recovered']) for r in rows} == {('0','0','0')}
     changes = [(r['index'], r['group'], r['id'].rsplit('|',1)[-1], r['change']) for r in read_csv(tmp_path/'results/state-changes.csv')]
-    assert changes[:2] == [('0','dev','b','broke'), ('0','child','b','broke')]
-    assert read_json(tmp_path/'results/survival-consistency.json')['index_zero_from_anchor']
+    assert changes == [('2','dev','a','broke')]
+    assert [(r['group'], r['id'].rsplit('|',1)[-1]) for r in read_csv(tmp_path/'results/test-outcomes.csv')] == [('dev','a'), ('o','c')]
+    checks = read_json(tmp_path/'results/survival-consistency.json')
+    assert checks['index_zero_from_anchor'] and checks['alive_within_denominator']
+    assert checks['frozen'] == {'dev':2, 'child':1, 'o':1} and checks['passing_at_t'] == {'dev':1, 'child':0, 'o':1}
     assert (tmp_path/'results/frozen-denominators.json').read_bytes() == original
     assert read_json(tmp_path/'results/denominators.json') == {'dev':2, 'child':1, 'o':1}
     assert not (tmp_path/'results/control').exists() and not (tmp_path/'results/control-at-t.json').exists()
     assert read_json(tmp_path/'results/raw/0-dev.json')['phase'] == 'A'
+    # Coverage of a group is the lines of the methods followed from t: b's line
+    # is in no group, and the raw record keeps the lines of both methods.
+    assert [m.get('lines') for m in read_json(tmp_path/'results/raw/2-dev.json')['methods']] == [[['src/main/java/A.java', 1]], [['src/main/java/A.java', 2]]]
+    lines = {g:{i:[(r['line'], r['covered'], r['covered_passing']) for r in read_csv(tmp_path/f'results/coverage/{i}-{g}-lines.csv')]
+               for i in (0, 2)} for g in ('dev', 'child')}
+    assert lines['dev'] == {0:[('1','yes','yes'), ('2','no','no')], 2:[('1','yes','no'), ('2','no','no')]}
+    assert lines['child'] == {i:[('1','no','no'), ('2','no','no')] for i in (0, 2)}
 
 
 def test_status_labels_counts_of_the_removed_cumulative_rule(tmp_path):

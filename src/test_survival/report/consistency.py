@@ -1,4 +1,4 @@
-from ..denominators import denominator_counts
+from ..denominators import denominator_counts, frozen_counts
 from ..config import group_names,group_labels
 from ..rules.dev_denominator import unmapped_note
 from ..stages.survive import raw_folder
@@ -14,6 +14,7 @@ def build(exp,config):
     labels=group_labels(config)
     survival=read_json(exp/'results/survival-consistency.json');coverage=read_json(exp/'results/coverage-consistency.json')
     counts={g:n for g,n in denominator_counts(exp, config).items() if g in groups};curves=read_csv(exp/'results/survival.csv')
+    frozen={g:n for g,n in frozen_counts(exp, config).items() if g in groups}
     final={g:int(curves[-1][g+'_alive']) for g in groups}
     raw_paths={g:[p for row in curves[1:] if int(row['index']) not in survival.get('build_fail_indices', []) if result_exists(p:=exp/f'results/{raw_folder(g,config,imported)}/{row["index"]}-{g}.json')] for g in groups}
     text='# Consistency checks\n\n```json\n'+json.dumps(survival,indent=2)+'\n```\n'
@@ -29,7 +30,7 @@ def build(exp,config):
     text+=f'\nCoverage: identical executable line sets across all {len(groups)} groups at {len(coverage["identical_executable_line_sets"])} indices. Required indices: {coverage["coverage_indices"]}. Missing measurements: {len(coverage["missing"])} (enumerated in coverage-consistency.json).\n'
     number={3:'Three',4:'Four',5:'Five'}.get(len(groups),str(len(groups)))
     text+='\n## '+number+'-group checks\n\n| Check | '+' | '.join(labels[g] for g in groups)+' |\n|---|'+'---:|'*len(groups)+'\n'
-    for label,values in [('Fixed denominator',[counts[g] for g in groups]),('Passing at the last index',[final[g] for g in groups]),('Survival records',[len(raw_paths[g]) for g in groups]),('Coverage records',[len(list(logical_glob(exp/'results/raw-coverage', f'*-{g}.json'))) for g in groups]),('Matching executable universes',[len(coverage['identical_executable_line_sets'])]*len(groups))]:
+    for label,values in [('Frozen methods',[frozen[g] for g in groups]),('Passing at t (fixed denominator)',[counts[g] for g in groups]),('Passing at the last index',[final[g] for g in groups]),('Survival records',[len(raw_paths[g]) for g in groups]),('Coverage records',[len(list(logical_glob(exp/'results/raw-coverage', f'*-{g}.json'))) for g in groups]),('Matching executable universes',[len(coverage['identical_executable_line_sets'])]*len(groups))]:
         text+='| '+label+' | '+' | '.join(map(str,values))+' |\n'
     atomic_text(exp/'results/consistency.md',text)
     timings={}
@@ -40,7 +41,7 @@ def build(exp,config):
     rounds={g['name']:read_json(exp/f'generated/{g["name"]}/rounds.json',{}) for g in config['generators']}
     environment_reruns={g:sum(m.get('environment_reruns',0) for path in raw_paths[g] for m in read_json(path).get('methods',[])) for g in groups}
     verification=dict(**{k:survival[k] for k in ('transition_identity','alive_within_denominator','never_failed_at_most_alive','never_failed_nonincreasing')},raw_count_matches=survival['raw_count_matches'],missing_survival_records=len(survival['missing_records']),missing_coverage_records=len(coverage['missing']))
-    summary=dict(environment_reruns=environment_reruns,environment_rerun_unit='method attempts; derived groups inherit their source observations',status='completed' if not survival['missing_records'] and not coverage['missing'] else 'completed-with-unavailable-measurements',finished=now(),denominators=counts,final_survivors=final,model_rounds=rounds,phase_seconds=timings,final_verification=verification,survival_consistency=survival,coverage_consistency=coverage,pushed=False)
+    summary=dict(environment_reruns=environment_reruns,environment_rerun_unit='method attempts; derived groups inherit their source observations',status='completed' if not survival['missing_records'] and not coverage['missing'] else 'completed-with-unavailable-measurements',finished=now(),frozen=frozen,denominators=counts,final_survivors=final,model_rounds=rounds,phase_seconds=timings,final_verification=verification,survival_consistency=survival,coverage_consistency=coverage,pushed=False)
     if config['survival'].get('execution') == 'batch':
         universe = config['coverage'].get('universe', 'scope')
         if universe == 'production':

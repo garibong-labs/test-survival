@@ -1,9 +1,10 @@
 """Changed-line coverage of individual test methods, from recorded lines only.
 
-No Java is launched. A (method, index) pair exists for every group method that
-ran at an evaluated index with at least one executable changed line: passing
-or failing, executed there or carried by affected selection. Compile failures
-and absent methods did not run and form no pair.
+No Java is launched. A group is its methods passing at t. A (method, index)
+pair exists for every one of them that ran at an evaluated index with at
+least one executable changed line: passing or failing, executed there or
+carried by affected selection. Compile failures and absent methods did not
+run and form no pair, and a method that does not pass at t forms none.
 
 A JavaScript group's changed-line coverage also holds the lines that ran
 outside every test (rules/coverage.py outside_lines). They are no method's
@@ -26,7 +27,7 @@ from statistics import median
 import tempfile
 
 from ..config import group_names
-from ..denominators import frozen_population
+from ..denominators import followed_population
 from ..io import read_csv, read_json, resolve_path, write_csv
 from ..rules.coverage import coordinates, outside_lines
 from ..rules.survival import NOT_RUN
@@ -79,10 +80,10 @@ def build(exp, config):
             resolve_path(results/name).unlink(missing_ok=True)
         return None
     groups=group_names(config);part=partition(config)
-    provenance=load_provenance(exp);frozen=frozen_population(exp, config)
+    provenance=load_provenance(exp);followed=followed_population(exp, config)
     scope={r['file'] for r in read_json(exp/'population/scope.json')['classes']}
     commits=[];pairs=0
-    totals={g:{t['id']:[0,0,0.0] for t in frozen[g]} for g in groups}
+    totals={g:{t['id']:[0,0,0.0] for t in followed[g]} for g in groups}
     # Only a pair where the method broke is looked up again after the scan.
     breaks=[(c['group'],c['id'],int(c['index']),c['state']) for c in read_csv(results/'state-changes.csv') if c['change'] == 'broke']
     wanted={b[:3] for b in breaks}
@@ -112,7 +113,7 @@ def build(exp, config):
                 raw=read_json(results/f'{raw_folder(g,config,provenance)}/{index}-{g}.json')
                 union=set();covered=[]
                 for t in raw['methods']:
-                    if t['state'] in NOT_RUN:
+                    if t['id'] not in totals[g] or t['state'] in NOT_RUN:
                         continue
                     if 'lines' not in t:
                         unknown.add((g,t['id'],index))
@@ -126,7 +127,7 @@ def build(exp, config):
                         total[1]+=1
                         if (g,t['id'],index) in wanted:
                             touched.add((g,t['id'],index))
-                beside={(f,n) for f,n in outside_lines(raw,frozen[g])[0] if n in executable.get(f,())}
+                beside={(f,n) for f,n in outside_lines(raw,followed[g])[0] if n in executable.get(f,())}
                 if len(union|beside) != int(row[f'{part}_{g}_covered']):
                     raise RuntimeError(f'Per-test union differs from changed-lines.csv at index {index} for {g}')
                 touching=[n for n in covered if n]

@@ -212,9 +212,15 @@ before `survive`: the JDK parser reads it, a file the parser rejects is counted 
 its `@Test`-style annotations, and a file where neither finds a test is listed as
 uncountable in the round's funnel.
 
-`survive` measures every frozen method at the anchor `t` as row `#0`. A method that
-does not compile, does not run, or does not pass there counts as broken at `#0`; it stays in the denominator and counts
-again once it passes at a later commit. Earlier versions had a separate `control`
+`survive` measures every frozen method at the anchor `t` as row `#0`. That run is
+the outcome of generation: `results/tests-at-t.md` reports how many methods of
+each group pass at `t` and how many do not. A method that does not compile, does
+not run, or does not pass there is counted at `t` only. The methods passing at
+`t` are the group from `t` on: the denominator of survival and the methods whose
+lines are the group's coverage. Results aggregated by a tool version that kept
+every frozen method in the denominator (up to `6987a5d`) are stale: `survive`,
+`cover` and `report` run again on the next `run` and reuse the saved
+measurements. Earlier versions had a separate `control`
 stage that ran every frozen method once more at `t` and either stopped or, with
 `survival.control_failures: exclude`, removed the failing methods from the
 denominator. Both the stage and the setting were removed; a configuration that
@@ -313,7 +319,7 @@ The end of `generate` counts every generated test method and removes exact white
 
 ## Survival and coverage rules
 
-Survival uses a fixed denominator and judges every method at every evaluated commit. A group's survival at a commit is the number of its methods passing there. A method that does not pass is run again at the next evaluated commit and counts again once it passes, so the curve can rise as well as fall. Build failures and skipped commits carry the counts forward. `survival.csv` holds `<group>_alive` (passing), `<group>_broken` (newly broken), `<group>_recovered` and the check column `<group>_never_failed`; `state-changes.csv` lists every break and recovery, and `test-outcomes.csv` classifies each method as `always-pass`, `recovered` or `broken-at-end`.
+Survival follows the methods of a group that pass at `t`. Every frozen method is run at `t`, where generation ends: `results/tests-at-t.md` reports how many pass and how many do not, per group. From `t` on a group is its methods passing at `t`. They are the fixed denominator of survival, and every one of them is judged at every evaluated commit: a group's survival at a commit is the number of them passing there. A method that does not pass at a commit is run again at the next evaluated commit and counts again once it passes, so the curve can rise as well as fall. A method that does not pass at `t` is counted at `t` only: it is in no survival count and no coverage, also when it passes at a later commit. Build failures and skipped commits carry the counts forward. `survival.csv` holds `<group>_alive` (passing), `<group>_broken` (newly broken), `<group>_recovered` and the check column `<group>_never_failed`; `state-changes.csv` lists every break and recovery, and `test-outcomes.csv` classifies each method as `always-pass`, `recovered` or `broken-at-end`.
 
 This rule (`survival.definition: per-commit-fixed-denominator`) replaced the earlier cumulative rule, under which a method that failed once stayed lost. A configuration that still writes `survival.definition: cumulative-fixed-denominator` or `coverage.groups: alive-entering` fails validation; the last tool commit supporting them is `b1174d6`. Survival values measured under the two rules are not comparable. Generated tests and developer baselines of earlier experiments stay importable (`survival import --what generated,dev-baseline`), because each generator group's generation hash and the prepare hash did not change (scope and the counting at the end of `generate` run again); developer results (`--what dev-results`) measured under the cumulative rule are refused. Survival and coverage are checked separately: a source whose survival was measured again but whose cover stage has not completed since, or whose coverage records do not hold every method of the group, is refused before anything is copied; so is a batch source whose line maps lack the `covered_passing` column. Records beyond the last commit of the source's range, left over from a longer range, are neither checked nor copied.
 

@@ -1,4 +1,4 @@
-from ..denominators import frozen_population
+from ..denominators import frozen_population, PASSING_AT_T
 from ..work import release_checkout
 from ..adapters.java_maven import JavaMavenAdapter
 from ..adapters.run_reuse import cached_survival_record
@@ -7,7 +7,7 @@ from ..io import read_json,read_csv,write_json,write_csv,result_exists,resolve_p
 from ..pipeline import log
 from ..runner import measurement_session
 from ..runner.dispatch import dispatch
-from ..rules.survival import transition, outcome, retire_cumulative
+from ..rules.survival import FAILURES, transition, outcome, retire_cumulative
 from .. import formats
 from ..rules.commits import skip_reason, coverage_indices
 from ..rules.dev_denominator import derive_record,validate_derived_subsets
@@ -35,14 +35,21 @@ def raw_folder(group,config,provenance=None):
 
 
 def aggregate(exp,config):
+    """Survival of each group's methods passing at t, from the saved records.
+
+    Index 0 is the anchor t, where generation ends: every frozen method is run
+    there, and its state is the outcome of generation (tests-at-t.csv). The
+    methods that pass there are the group from t on (passing-at-t.json). Only
+    they are counted at the later commits, where every one of them is judged
+    again; a method that does not pass at t is in no count, also when it
+    passes later.
+    """
     from ..dev_results import load_provenance
     provenance = load_provenance(exp)
     commits=read_csv(exp/'results/commits.csv');anchor=read_json(exp/'results/anchor.json')
     groups=group_names(config);skipped=skipped_commits(exp,config,commits)
     frozen=frozen_population(exp, config)
-    passing={g:{r['id'] for r in frozen[g]} for g in groups}
-    never={g:set(ids) for g,ids in passing.items()}
-    history={g:{r['id']:dict(broken_commits=0,first_broken_index='',last_state='pass') for r in frozen[g]} for g in groups}
+    at_t={};followed={};passing={};never={};history={}
     zero=dict(index='0',sha=anchor['sha'],date=anchor['date'],subject='t = '+config['anchor'])
     curves=[];changes=[];missing=[];failed=[]
     for commit in [zero,*commits]:
@@ -53,8 +60,6 @@ def aggregate(exp,config):
         row={k:commit[k] for k in ['index','sha','date','subject']};row['evaluated']='yes' if ok else 'no'
         for g in groups:
             broken=[];recovered=[]
-            # Index 0 is the anchor t. Every frozen method enters passing; one
-            # that does not pass at t is broken there, like at any later commit.
             if build_ok:
                 raw=read_json(exp/f'results/{raw_folder(g,config,provenance)}/{i}-{g}.json')
                 if raw is None:
@@ -64,34 +69,48 @@ def aggregate(exp,config):
                 else:
                     if {r['id'] for r in raw['methods']}!={r['id'] for r in frozen[g]}:
                         raise RuntimeError('Raw methods differ from the frozen denominator')
-                    passing[g],broken,recovered=transition(passing[g],raw['methods'])
-                    never[g]&=passing[g]
+                    if i==0:
+                        at_t[g]={m['id']:m['state'] for m in raw['methods']}
+                        followed[g]=[r['id'] for r in frozen[g] if at_t[g][r['id']]=='pass']
+                        passing[g]=set(followed[g]);never[g]=set(followed[g])
+                        history[g]={name:dict(broken_commits=0,first_broken_index='',last_state='pass') for name in followed[g]}
+                    if g not in history:continue  # no record at t: reported as missing below
                     for m in raw['methods']:
+                        if m['state']!='pass' and m['state'] not in FAILURES:raise ValueError('Unknown method state: '+m['state'])
+                    methods=[m for m in raw['methods'] if m['id'] in history[g]]
+                    passing[g],broken,recovered=transition(passing[g],methods)
+                    never[g]&=passing[g]
+                    for m in methods:
                         seen=history[g][m['id']];seen['last_state']=m['state']
                         if m['state']!='pass':
                             seen['broken_commits']+=1
                             if seen['first_broken_index']=='':seen['first_broken_index']=i
                     changes.extend(dict(index=i,sha=commit['sha'],group=g,id=m['id'],change=change,state=m['state'],flaky=m.get('flaky',False))
                                    for change,rows in (('broke',broken),('recovered',recovered)) for m in rows)
+            if g not in passing:continue
             row[g+'_alive']=len(passing[g]);row[g+'_broken']=len(broken);row[g+'_recovered']=len(recovered);row[g+'_never_failed']=len(never[g])
         curves.append(row)
     if missing:
         write_json(exp/'results/missing-survival-records.json',missing)
         raise RuntimeError('Missing survival records; resume survive stage')
+    write_csv(exp/'results/tests-at-t.csv',[dict(group=g,id=r['id'],state=at_t[g][r['id']]) for g in groups for r in frozen[g]],formats.TESTS_AT_T)
+    write_json(exp/PASSING_AT_T,followed)
     write_csv(exp/'results/survival.csv',curves,formats.survival(groups))
     write_csv(exp/'results/state-changes.csv',changes,formats.STATE_CHANGES)
-    write_csv(exp/'results/test-outcomes.csv',[dict(group=g,id=r['id'],outcome=outcome(seen['broken_commits'],seen['last_state']),**seen)
-                                               for g in groups for r in frozen[g] for seen in [history[g][r['id']]]],formats.TEST_OUTCOMES)
+    write_csv(exp/'results/test-outcomes.csv',[dict(group=g,id=name,outcome=outcome(seen['broken_commits'],seen['last_state']),**seen)
+                                               for g in groups for name,seen in history[g].items()],formats.TEST_OUTCOMES)
     counts={folder:sum(result_exists(exp/f'results/{folder}/{r["index"]}-{g}.json') for g in groups if raw_folder(g,config,provenance)==folder for r in [zero,*commits] if int(r['index']) not in failed) for folder in ['raw','raw-derived']}
     n=len(commits)+1-len(failed)
     expected=sum(raw_folder(g,config,provenance)=='raw' for g in groups)*n
     derived_expected=sum(raw_folder(g,config,provenance)=='raw-derived' for g in groups)*n
     steps=list(zip(curves,curves[1:]))
     consistency=dict(transition_identity=all(b[g+'_alive']==a[g+'_alive']-b[g+'_broken']+b[g+'_recovered'] for a,b in steps for g in groups),
-                     alive_within_denominator=all(0<=r[g+'_alive']<=len(frozen[g]) for r in curves for g in groups),
+                     alive_within_denominator=all(0<=r[g+'_alive']<=len(followed[g]) for r in curves for g in groups),
                      never_failed_at_most_alive=all(r[g+'_never_failed']<=r[g+'_alive'] for r in curves for g in groups),
                      never_failed_nonincreasing=all(a[g+'_never_failed']>=b[g+'_never_failed'] for a,b in steps for g in groups),
-                     index_zero_from_anchor=all(curves[0][g+'_alive']+curves[0][g+'_broken']==len(frozen[g]) and curves[0][g+'_recovered']==0 for g in groups),raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
+                     index_zero_from_anchor=all(curves[0][g+'_alive']==len(followed[g]) and curves[0][g+'_broken']==0 and curves[0][g+'_recovered']==0 for g in groups),
+                     frozen={g:len(frozen[g]) for g in groups},passing_at_t={g:len(followed[g]) for g in groups},
+                     raw_records=counts['raw'],expected_raw_records=expected,raw_count_matches=counts['raw']==expected and counts['raw-derived']==derived_expected,missing_records=[],build_fail_indices=failed,
                      measured_raw_records=counts['raw'],derived_raw_records=counts['raw-derived'],expected_measured_raw_records=expected,expected_derived_raw_records=derived_expected,skipped_indices=sorted(skipped))
     write_json(exp/'results/survival-consistency.json',consistency)
     retire_cumulative(exp/'results')

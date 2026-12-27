@@ -1,4 +1,4 @@
-from ..denominators import frozen_population
+from ..denominators import followed_population, frozen_population
 from collections import defaultdict, Counter
 from functools import lru_cache
 import re
@@ -191,9 +191,14 @@ def run(exp,config):
     write_json(exp/'results/coverage-index-aliases.json',aliases)
     write_csv(exp/'results/coverage-commits.csv',[dict(index=i) for i in sorted(indices)],['index'])
     frozen=execution_groups(config, frozen_population(exp, config))
+    batch=config['survival'].get('execution') == 'batch'
+    # A group is its methods passing at t. A legacy coverage run executes them
+    # only; a batch projection keeps every frozen method of the measurement and
+    # counts the lines of those (stages/batch.py project_coverage).
+    followed=execution_groups(config, followed_population(exp, config))
     def job(i,g):
-        # Every group method runs: failing methods execute lines too.
-        raw=adapter.coverage(i,[],frozen[g],group=g)
+        # Every followed method runs: one failing at the index executes lines too.
+        raw=adapter.coverage(i,[],followed[g],group=g)
         if raw['status']!='evaluated':raise RuntimeError('Coverage report failed')
         log(exp,f'cover: {i} {g} recorded',config)
     shas = {int(r['index']): r['sha'] for r in commits}
@@ -201,17 +206,17 @@ def run(exp,config):
     buildable = [i for i in sorted(indices) if i == 0 or read_json(exp/f'results/builds/{i}.json')['build'] == 'ok']
     for i in buildable:
         for g in imported:
-            raw = imported_record(exp, f'results/raw-coverage/{i}-{g}.json', sha=shas[i], method_ids=[m['id'] for m in frozen[g]], provenance=provenance)
+            raw = imported_record(exp, f'results/raw-coverage/{i}-{g}.json', sha=shas[i], method_ids=[m['id'] for m in (frozen if batch else followed)[g]], provenance=provenance)
             if raw.get('status') != 'evaluated':
                 raise RuntimeError('Imported coverage report failed')
             require_record(exp, provenance, f'results/coverage/{i}-{g}-lines.csv')
-    if config['survival'].get('execution') == 'batch':
+    if batch:
         from .batch import project_coverage
         # Also an index the changed-line report does not consume: a later import of
         # these results needs the line map of every evaluated index.
         for i in sorted({*buildable, *absent_projections(exp, config)}):
             project_coverage(exp, config, i)
-    pending = [(i, g) for i in buildable for g in frozen if g not in imported and config['survival'].get('execution') != 'batch']
+    pending = [(i, g) for i in buildable for g in frozen if g not in imported and not batch]
     for i in buildable:
         if all(g in imported for g in frozen):
             validate_index(exp, i, frozen)
