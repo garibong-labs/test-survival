@@ -641,6 +641,23 @@ def _model_request(request):
         json.dumps(request, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f'model.request: expected values that JSON can hold ({exc})') from exc
+    _string_keys(request, 'model.request')
+
+
+def _string_keys(value, path):
+    """Every key of every mapping in a request field is a string, as JSON has them.
+
+    YAML reads an unquoted `123:` as a number. JSON would write it as "123", so the
+    request would hold what the configuration does not say, two keys could become one,
+    and a mapping with keys of both kinds has no order to be hashed in."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if type(key) is not str:
+                raise ConfigError(f'{path}: the key {key!r} is not a string; write it in quotes')
+            _string_keys(inner, f'{path}.{key}')
+    elif isinstance(value, (list, tuple)):
+        for index, inner in enumerate(value):
+            _string_keys(inner, f'{path}[{index}]')
 
 
 def _javascript(c, data):

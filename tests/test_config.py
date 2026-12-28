@@ -518,6 +518,10 @@ def test_model_request_is_sent_as_written_and_hashed_only_when_written(minimal):
     assert [stage_hash(absent, s) != stage_hash(written, s) for s in STAGES] == [False]*2+[True]*4
     other = validate({**minimal, 'model': {'request': {**fields, 'provider': {'quantizations': ['bf16']}}}})
     assert stage_hash(other, 'generate') != stage_hash(written, 'generate')
+    # Keys that are numbers in quotes are strings: sent and hashed as written, at any depth.
+    quoted = validate({**minimal, 'model': {'request': {'logit_bias': {'123': 4, '456': 2}, 'stop': [{'7': [{'8': 1}]}]}}})
+    assert quoted['model']['request']['logit_bias'] == {'123': 4, '456': 2}
+    assert stage_hash(quoted, 'generate') != stage_hash(absent, 'generate')
 
 
 @pytest.mark.parametrize('request_fields, message', [
@@ -530,6 +534,11 @@ def test_model_request_is_sent_as_written_and_hashed_only_when_written(minimal):
     ({' ': 'x'}, 'model.request: keys must be nonempty strings'),
     ({'seed': float('nan')}, 'model.request: expected values that JSON can hold'),
     ('fp8', 'model.request'),
+    # YAML reads an unquoted 123 as a number: JSON would send it as "123", and a mapping of both kinds cannot be hashed.
+    ({'logit_bias': {123: 4, '456': 2}}, r'model\.request\.logit_bias: the key 123 is not a string; write it in quotes'),
+    ({'logit_bias': {123: 4, '123': 2}}, r'model\.request\.logit_bias: the key 123 is not a string'),
+    ({'provider': {'order': [{'name': 'a'}, {'limits': {True: 1}}]}}, r'model\.request\.provider\.order\[1\]\.limits: the key True'),
+    ({'metadata': {None: 'x'}}, r'model\.request\.metadata: the key None'),
 ])
 def test_model_request_refuses_what_a_generator_sets_and_what_json_cannot_hold(minimal, request_fields, message):
     with pytest.raises(ConfigError, match=message):

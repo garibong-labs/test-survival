@@ -5,6 +5,7 @@ from ..generators.ktester_tool import KTesterTool, verified_archives
 from ..generators.ouedraogo_native import OuedraogoNative
 from ..generators.testpilot_native import TestPilotNative
 from ..io import read_csv,read_json,write_json
+from ..model.request import bind, check_groups
 from ..pipeline import log
 from ..rules.stop import decision
 from ..tool_source import verify as verify_tools
@@ -19,6 +20,10 @@ def run(exp,config,group=None,force=False,population=True):
     saved=read_json(exp/'state/generate.json',{})
     stage_current=saved.get('status')=='completed' and saved.get('config_hash')==stage_hash(config,'generate')
     summaries=[]
+    if force or not stage_current:
+        # Before this run generates or keeps anything: no group has rounds that were generated with
+        # other model.request fields, except those this run generates again from nothing.
+        check_groups(exp, config, [g['name'] for g in config['generators'] if force and group in (None, g['name'])])
     for g in config['generators']:
         if group and group!=g['name']:continue
         if force:
@@ -39,6 +44,7 @@ def run(exp,config,group=None,force=False,population=True):
         if verified and (trusted or old.get('config_hash') in (digest, legacy_stage_hash(config, 'generate', g['name']))) and old.get('stopped'):
             summaries.append(g['name']+': already generated');continue
         if not force:verify_tools(exp,config,g['name'])
+        bind(exp, config, g['name'])
         history=[];entries=[];kept=[];round_no=1
         while True:
             implementation = {'ktester': KTesterTool, 'ouedraogo': OuedraogoNative, 'testpilot': TestPilotNative}

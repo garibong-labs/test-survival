@@ -127,7 +127,12 @@ class TestPilotJavaScript:
         extra = request_options(self.config['model'])
         if extra:
             variables[REQUEST_OPTIONS] = json.dumps(extra)
-        return self.adapter.environment(variables)
+        environment = self.adapter.environment(variables)
+        if not extra:
+            # The tool reads this variable itself: one set where test-survival was started is not
+            # a setting of the experiment, and what it held would be sent with no record of it.
+            environment.pop(REQUEST_OPTIONS, None)
+        return environment
 
     def run_tool(self, tool, package, output, key, extra, log_name, timeout, **how):
         command = ['node', str(tool/'benchmark/run.js'), '--outputDir', str(output), '--package', str(package),
