@@ -66,8 +66,18 @@ def test_a_group_says_its_fields_before_its_first_round_and_keeps_no_round_of_ot
     with pytest.raises(RuntimeError, match=r'saved rounds of one, two .*--force and without --group') as stopped:
         request.check_groups(tmp_path, bf16)
     assert '--group one' not in str(stopped.value) and '--group two' not in str(stopped.value)
-    with pytest.raises(RuntimeError, match='--group two --force'):
-        request.check_groups(tmp_path, bf16, forced=['one'])
+    # Also for the run that generates one of them again: it stops for the other and has then generated nothing,
+    # so the rerun of the other alone would stop in turn, each error naming the other group.
+    for forced in (['one'], ['two']):
+        with pytest.raises(RuntimeError, match=r'saved rounds of one, two .*--force and without --group') as stopped:
+            request.check_groups(tmp_path, bf16, forced=forced)
+        assert '--group one' not in str(stopped.value) and '--group two' not in str(stopped.value)
+    request.check_groups(tmp_path, bf16, forced=['one', 'two'])
+    # The other group is of these fields: only one is named, also to a run that generates the other again.
+    for forced in ([], ['two']):
+        with pytest.raises(RuntimeError, match='--group one --force'):
+            request.check_groups(tmp_path, plain, forced=forced)
+    request.check_groups(tmp_path, plain, forced=['one'])
 
 
 @pytest.fixture(params=['java', 'javascript'])
@@ -139,9 +149,12 @@ def test_generate_keeps_no_round_of_other_request_fields(stage, before, after):
                                                   r'--force and without --group'):
             stage.run(after, **how)
     # One group generated again from nothing would leave the other with the hash of fields it was not generated with.
-    for name, kept in (('one', 'two'), ('two', 'one')):
-        with pytest.raises(RuntimeError, match=rf'saved rounds of {kept} .*--group {kept} --force'):
+    # The run stops before it generates, so both groups are still of the old fields and the rerun named is the one
+    # for all groups: the rerun of the other group alone would stop the same way.
+    for name in ('one', 'two'):
+        with pytest.raises(RuntimeError, match=r'saved rounds of one, two .*--force and without --group') as stopped:
             stage.run(after, group=name, force=True)
+        assert '--group one' not in str(stopped.value) and '--group two' not in str(stopped.value)
     assert stage.made == made and stage.hashes() == hashes
     assert stage.asked('one') == stage.asked('two') == (before or {})
     # Every group generated again is generated with the new fields, and says so.
@@ -178,3 +191,25 @@ def test_generate_adds_no_round_of_other_request_fields_to_an_interrupted_group(
     assert 'populations fixed' in stage.run(FP8)
     assert stage.made == [('one', 1), ('one', 2), ('two', 1), ('two', 2)]
     assert all(stage.asked(name, round_no) == FP8 for name in ('one', 'two') for round_no in (1, 2))
+
+
+def test_the_rerun_an_error_names_is_one_that_works(stage):
+    # Only group one was generated, with fp8. Under bf16 neither group is generated beside it, and the error names
+    # the one group to generate again; that rerun works, and the other group follows.
+    assert 'not yet: two' in stage.run(FP8, group='one') or stage.language == 'java'
+    for how in ({}, dict(group='two'), dict(group='two', force=True)):
+        with pytest.raises(RuntimeError, match=r'saved rounds of one were generated with other model.request fields.*'
+                                                  r'--group one --force'):
+            stage.run(BF16, **how)
+    assert stage.made == [('one', 1)]
+    stage.run(BF16, group='one', force=True)
+    assert 'populations fixed' in stage.run(BF16)
+    assert stage.made == [('one', 1), ('one', 1), ('two', 1)] and stage.asked('one') == stage.asked('two') == BF16
+    # Both groups are of bf16 now. Under fp8 each rerun of one group names the rerun of all, and that one works.
+    stage.completed(BF16)
+    for how in ({}, dict(group='one', force=True), dict(group='two', force=True)):
+        with pytest.raises(RuntimeError, match=r'--force and without --group'):
+            stage.run(FP8, **how)
+    assert len(stage.made) == 3
+    assert 'populations fixed' in stage.run(FP8, force=True)
+    assert stage.made[3:] == [('one', 1), ('two', 1)] and stage.asked('one') == stage.asked('two') == FP8

@@ -8,6 +8,7 @@ from .config import load, stage_hash, canonical_hash, UniqueLoader
 from .display import load_display_settings
 import yaml
 from .io import now, read_json, write_json
+from .model.request import BOUND, begun, bound, request_options
 from .pipeline import PipelineError, invalidate, log, run_lock
 
 
@@ -58,12 +59,32 @@ def import_experiment(exp, source, what, *, display=None):
                         for directory in rounds(source/'generated'/g['name'], g['rounds']['max']):
                             if not reusable_round(directory, read_json(directory/'run.json', {})):
                                 raise PipelineError(f'Cannot import an unverified KTester post-process: {directory}. Generate this group again.')
+                # The imported rounds get the hash of this configuration, so they are rounds generated with its
+                # model.request fields (model/request.py; a group that says none was generated with none), and
+                # they are not laid over rounds of other fields. Every group is looked at before a file is copied.
+                fields=request_options(config['model'])
+                for g in config['generators']:
+                    name=g['name']
+                    if name not in names:
+                        continue
+                    made=bound(source,name)
+                    if made!=fields:
+                        raise PipelineError(f'Cannot import generated/{name}: its rounds were generated with other model.request fields than '
+                                            f'this experiment configures ({source/"generated"/name/BOUND} says which; without that file, none). '
+                                            'Nothing was imported.')
+                    if begun(exp,name) and bound(exp,name)!=made:
+                        raise PipelineError(f'Cannot import generated/{name} over the rounds this experiment has of that group: they were '
+                                            f'generated with other model.request fields ({exp/"generated"/name/BOUND} says which; without '
+                                            f'that file, none). Move {exp/"generated"/name} away first. Nothing was imported.')
                 imported=[]
                 for g in config['generators']:
                     name=g['name']
                     if name not in names:
                         continue
                     src=source/'generated'/name;dest=exp/'generated'/name
+                    if not fields:
+                        # What a run that stopped before its first round said is not what the imported rounds say.
+                        (dest/BOUND).unlink(missing_ok=True)
                     for f in sorted(src.rglob('*')):
                         if f.is_file():
                             copy(f,dest/f.relative_to(src))
