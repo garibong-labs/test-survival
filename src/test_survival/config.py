@@ -234,7 +234,10 @@ SCHEMA = {
             'groups': Field(list, []), 'unmapped': enum('error', 'error', 'exclude'), 'exclude': Field(list, [])},
     'model': {'provider': enum('openrouter', 'openrouter'), 'name': Field(str, 'openai/gpt-oss-120b'),
               'env_file': Field(str, None, nullable=True),
-              'env_key': Field(str, 'OPENROUTER_API_KEY')},
+              'env_key': Field(str, 'OPENROUTER_API_KEY'),
+              # Further fields of every model request's body (model/request.py). Empty by
+              # default: nothing more is sent and no hash sees it.
+              'request': Field(dict, {})},
     'generators': Field(list, []),
     'population': {'dedup': enum('exact-body', 'exact-body'),
                    'matching': enum('none', 'none', 'subsample-to-dev'), 'exclude': Field(dict, {})},
@@ -617,7 +620,27 @@ def validate(data):
             raise ConfigError(f'runner.jvm.{key}: expected a positive JVM memory size, such as 512m or 1g')
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', c['model']['env_key']):
         raise ConfigError('model.env_key: expected an environment variable name')
+    _model_request(c['model']['request'])
     return _expand_paths(Configuration(c, data))
+
+
+# Request fields a generator or its tool sets itself: a second value for one of them
+# would be sent by some generators and not by others.
+MODEL_REQUEST_RESERVED = ('model', 'messages', 'temperature', 'max_tokens', 'max_completion_tokens',
+                          'response_format', 'top_p', 'n', 'stream')
+
+
+def _model_request(request):
+    for key in request:
+        if type(key) is not str or not key.strip():
+            raise ConfigError('model.request: keys must be nonempty strings')
+        if key in MODEL_REQUEST_RESERVED:
+            raise ConfigError(f'model.request.{key}: set by the generators themselves; '
+                              f'not allowed here: {", ".join(MODEL_REQUEST_RESERVED)}')
+    try:
+        json.dumps(request, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f'model.request: expected values that JSON can hold ({exc})') from exc
 
 
 def _javascript(c, data):
@@ -753,6 +776,11 @@ def omit_import_hints(group):
 
 def _written_hash_inputs(config):
     c = as_written(config)
+    if not c.get('model', {}).get('request', True):
+        # An empty mapping sends what no mapping sends.
+        c['model'].pop('request')
+        if not c['model']:
+            c.pop('model')
     for group in c.get('generators', []):
         # Where the author tool must come from is checked before it runs
         # (tool_source.py); stating it never repeats a stage.

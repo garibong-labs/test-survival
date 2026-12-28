@@ -25,6 +25,7 @@ from ...generators.base import RoundResult
 from ...io import atomic_text, now, read_json, write_json
 from ...model.credentials import _read
 from ...model.openrouter import ENDPOINT
+from ...model.request import request_options
 from ...pipeline import log
 from ..adapter import JavaScriptAdapter, JavaScriptError
 from .context import check_saved, explored_access, fingerprint, focal
@@ -35,10 +36,13 @@ from .context import check_saved, explored_access, fingerprint, focal
 # in a test title, a reply without a choice); the experiment builds the checkout unchanged. A null completion crashes
 # upstream testpilot2, so a checkout without that change is refused. Upstream sends one
 # request for a prompt whatever --numCompletions says, so a checkout without that change is
-# refused when more than one completion is asked for.
+# refused when more than one completion is asked for. Upstream has no way to add a field to
+# its requests, so a checkout without that change is refused when model.request is configured.
 RUNTIME = 'tool/testpilot2-runtime branch of https://github.com/Hamjoon/testpilot2'
 NULL_HANDLED = 'content === null'
 EACH_COMPLETION_REQUESTED = 'checkNrCompletions'
+# The environment variable the runtime branch reads the fields of model.request from.
+REQUEST_OPTIONS = 'TESTPILOT_LLM_REQUEST_OPTIONS'
 # What testpilot2 prints, once, for a request that got no answer after its attempts.
 FAILED_REQUEST = 'Failed to get completions: '
 # What testpilot2 prints when its time limit ends the run before every function was taken.
@@ -84,6 +88,8 @@ class TestPilotJavaScript:
         if self.params['completions'] > 1 and EACH_COMPLETION_REQUESTED not in (source/'src/chatmodel.ts').read_text():
             raise JavaScriptError(f'testpilot2 at {commit[:7]} gets one completion for a prompt whatever params.completions '
                                   f'({self.params["completions"]}) says; use the {RUNTIME}')
+        if request_options(self.config['model']) and REQUEST_OPTIONS not in (source/'src/chatmodel.ts').read_text():
+            raise JavaScriptError(f'testpilot2 at {commit[:7]} cannot send the fields of model.request; use the {RUNTIME}')
         marker = read_json(target/'survival-build.json', {})
         # A build is reused only when it came unchanged from this clean checkout. Builds made
         # before the runtime branch carry the adapter's own patch ("changes") and are rebuilt.
@@ -116,8 +122,12 @@ class TestPilotJavaScript:
         return target
 
     def environment(self, key):
-        return self.adapter.environment({'TESTPILOT_LLM_API_ENDPOINT': ENDPOINT,
-                                         'TESTPILOT_LLM_AUTH_HEADERS': json.dumps({'Authorization': 'Bearer '+key})})
+        variables = {'TESTPILOT_LLM_API_ENDPOINT': ENDPOINT,
+                     'TESTPILOT_LLM_AUTH_HEADERS': json.dumps({'Authorization': 'Bearer '+key})}
+        extra = request_options(self.config['model'])
+        if extra:
+            variables[REQUEST_OPTIONS] = json.dumps(extra)
+        return self.adapter.environment(variables)
 
     def run_tool(self, tool, package, output, key, extra, log_name, timeout, **how):
         command = ['node', str(tool/'benchmark/run.js'), '--outputDir', str(output), '--package', str(package),
@@ -268,6 +278,7 @@ class TestPilotJavaScript:
                       processes=len(reports), time_limit=self.params.get('time_limit', 18000),
                       **(dict(report=reports[0]) if len(reports) == 1 else dict(reports=reports, repeated_sources=repeated)),
                       **(dict(out_of_time=left) if left else {}),
+                      **(dict(request=request_options(self.config['model'])) if request_options(self.config['model']) else {}),
                       context=fingerprint(context))
         write_json(directory/'generation.json', record)
         return RoundResult(files=[self.exp/f for f in files], calls=calls)

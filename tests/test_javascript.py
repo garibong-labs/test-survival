@@ -3267,6 +3267,20 @@ def test_testpilot_tool_is_built_unchanged_from_the_runtime_branch(tmp_path, mon
     commit = _tool_checkout(each, handled+'export function checkNrCompletions(value) { return value; }\n')
     several['generators'][0]['tool_path'] = str(each)
     assert TestPilotJavaScript(tmp_path/'exp', several, several['generators'][0]).tool()[1]['commit'] == commit
+    # model.request reaches testpilot2 through an environment variable only the runtime branch reads.
+    fields = {'provider': {'quantizations': ['fp8']}}
+    pinned = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, model={'request': fields},
+                                 generators=[{'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(each)}]))
+    with pytest.raises(JavaScriptError, match='cannot send the fields of model.request.*tool/testpilot2-runtime'):
+        TestPilotJavaScript(tmp_path/'exp', pinned, pinned['generators'][0]).tool()
+    reads = tmp_path/'reads'
+    commit = _tool_checkout(reads, handled+'const extra = process.env.TESTPILOT_LLM_REQUEST_OPTIONS;\n')
+    pinned['generators'][0]['tool_path'] = str(reads)
+    generator = TestPilotJavaScript(tmp_path/'exp', pinned, pinned['generators'][0])
+    assert generator.tool()[1]['commit'] == commit
+    assert json.loads(generator.environment('k')['TESTPILOT_LLM_REQUEST_OPTIONS']) == fields
+    plain = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0])
+    assert 'TESTPILOT_LLM_REQUEST_OPTIONS' not in plain.environment('k')
 
 
 def test_javascript_testpilot_completions_are_checked_for_every_group():

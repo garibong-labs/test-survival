@@ -37,6 +37,24 @@ Set `anchor` to the starting tag or commit. Set `range.end` to a fixed endpoint 
 
 Choose your generator groups and model settings. The template includes KTester; configure its tool path, its source (below) and Compose override, or replace it with a supported native generator.
 
+## Model request fields
+
+A model request carries the model name, the generator's `temperature` and, where the generator sets one, its output limit. Everything else is left to the API's defaults: which provider serves the request, at which quantization, with how much reasoning. `model.request` adds fields to the body of every request, whichever generator sends it:
+
+```yaml
+model:
+  provider: openrouter
+  name: qwen/qwen4-35b-a3b
+  request:
+    provider: {quantizations: [fp8]}   # OpenRouter: only providers that serve the model at 8-bit floating point
+```
+
+The mapping is sent as written, so its keys are those of the API (for OpenRouter, for example, `provider` for [provider routing](https://openrouter.ai/docs/features/provider-routing) and `reasoning`). The fields a generator sets itself are refused: `model`, `messages`, `temperature`, `max_tokens`, `max_completion_tokens`, `response_format`, `top_p`, `n` and `stream`.
+
+Without `model.request`, or with an empty one, requests are what they were before the setting existed, and no stage hash changes. With it, the fields are part of the model settings: adding or changing them for an experiment that has generated makes `generate` and the stages after it stale. Each native call's `request.json`, each KTester call's `request.json` and the testpilot2 round's `generation.json` record the fields that were sent; the provider that answered is in the call's record where the API reports it.
+
+One model served by several providers is not one set of weights: providers may serve it at different quantizations, and the API chooses among them for each request. Without a filter, the tests of one group come from a mixture of them.
+
 ## Author-tool source
 
 A generator with `impl: author-tool` runs code from the checkout at `tool_path`. Name where that code must come from, so that a checkout of another repository or commit (the original project instead of your fork, or a fork without its fixes) cannot run by mistake:

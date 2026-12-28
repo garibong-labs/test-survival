@@ -8,6 +8,7 @@ from ..config import generator_config
 from ..adapters.java_maven import JavaMavenAdapter
 from ..io import read_json,write_json
 from ..model.credentials import _read
+from ..model.request import request_options
 from ..lifecycle import launch
 from ..rules.ktester_round import reusable_round
 from ..importer import rounds
@@ -66,7 +67,7 @@ class KTesterTool:
             return round_result(directory, reuse=True)
         project_name=Path(self.config['project']['repo']).name
         script=Path(__file__).parents[1]/'adapters/ktester_worker.py'
-        job=dict(experiment=self.adapter.runner.path(self.exp),module=self.config['project']['module'],tool=self.adapter.runner.path(self.group['tool_path']),project_name=project_name,group=self.group['name'],round=round_no,retry=0,label=label,params=self.group['params'],model=self.config['model']['name'],env_key=self.config['model']['env_key'])
+        job=dict(experiment=self.adapter.runner.path(self.exp),module=self.config['project']['module'],tool=self.adapter.runner.path(self.group['tool_path']),project_name=project_name,group=self.group['name'],round=round_no,retry=0,label=label,params=self.group['params'],model=self.config['model']['name'],env_key=self.config['model']['env_key'],request=request_options(self.config['model']))
         if stale:
             # A regenerated archive may exist before its replacement screening is published.
             manifest = directory.parent/'rounds.json'
