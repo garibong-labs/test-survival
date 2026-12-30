@@ -9,6 +9,7 @@ import urllib.request
 from . import calls
 from ..lifecycle import owner_experiment
 from .credentials import _read
+from .request import request_options
 from ..io import now,read_json,write_json,atomic_text,well_formed
 
 ENDPOINT='https://openrouter.ai/api/v1/chat/completions'
@@ -27,7 +28,7 @@ class OpenRouter:
         self.resend_interrupted = bool(self.run_id and run.get('resend_interrupted'))
 
     def request(self,prompt,params):
-        return dict(model=self.model['name'],temperature=params['temperature'],max_tokens=params['max_tokens'],messages=[dict(role='user',content=well_formed(prompt))])
+        return dict(model=self.model['name'],temperature=params['temperature'],max_tokens=params['max_tokens'],messages=[dict(role='user',content=well_formed(prompt))],**request_options(self.model))
 
     def verify(self,prompt,params,directory):
         """Reject a recorded call whose request ledger does not match this request."""

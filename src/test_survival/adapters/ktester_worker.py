@@ -438,10 +438,14 @@ def generate():
     original_create=Completions.create
     counter=itertools.count(1);lock=threading.Lock()
     raw=out/'raw-responses';raw.mkdir()
+    # model.request of the experiment: sent with every request of the tool, and recorded with it.
+    extra=JOB.get('request') or {}
     def create(self,*a,**kw):
         with lock:number=next(counter)
         call=raw/f'{number:04d}';call.mkdir()
+        if extra:kw['extra_body']={**(kw.get('extra_body') or {}),**extra}
         body={k:v for k,v in kw.items() if k in ['model','messages','temperature','max_tokens','response_format'] and not isinstance(v,(openai.Omit,openai.NotGiven))}
+        body.update(extra)
         write_json(call/'request.json',body)
         start=time.monotonic()
         try:
@@ -498,7 +502,7 @@ def generate():
             post['error'] = post['error'].replace(key, 'KEY_REDACTED')
         if post['status'] != 'completed':
             status = 'failed'
-        result=dict(post_process=post,round=args.round,status=status,error_type=error,seconds=round(time.monotonic()-start,3),model_calls=len(list(raw.glob('*/call.json'))),model=LS.MODEL,temperature=LS.TEMPERATURE,fix_tries=TS.FIX_TRIES,workers=TS.MAX_WORKERS,prompts_unmodified=True,provider_pinned=False)
+        result=dict(post_process=post,round=args.round,status=status,error_type=error,seconds=round(time.monotonic()-start,3),model_calls=len(list(raw.glob('*/call.json'))),model=LS.MODEL,temperature=LS.TEMPERATURE,fix_tries=TS.FIX_TRIES,workers=TS.MAX_WORKERS,prompts_unmodified=True,provider_pinned='provider' in extra,**({'request':extra} if extra else {}))
         write_json(out/'run.json',result)
         if status == 'failed':
             write_json(out/'funnel.json', dict(post_process=post))

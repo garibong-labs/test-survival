@@ -221,3 +221,31 @@ def test_half_of_a_surrogate_pair_from_parsed_json_is_written_sent_and_saved(tmp
     assert read_json(tmp_path/'call/request.json')['messages'][0]['content'] == well_formed(prompt)
     assert (tmp_path/'call/response.md').read_text(encoding='utf-8') == text
     assert client.complete(prompt, params, tmp_path/'call') == (record, text) and len(sent) == 1
+
+
+def test_configured_request_fields_are_sent_and_bound_to_the_ledger(tmp_path, monkeypatch):
+    from test_survival.config import validate
+    monkeypatch.setenv('SURVIVAL_TEST_KEY', 'fake-credential-for-unit-test')
+    sent = []
+    def request(req, timeout):
+        sent.append(json.loads(req.data))
+        return Response({'provider': 'P', 'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]})
+    monkeypatch.setattr('urllib.request.urlopen', request)
+    base = {'name': 'sample', 'project': {'repo': '/project'}, 'anchor': 'v1'}
+    model = lambda **more: validate({**base, 'model': {'name': 'test/model', 'env_key': 'SURVIVAL_TEST_KEY', **more}})['model']
+    params = {'temperature': 0.7, 'max_tokens': 10}
+    # Without the setting the body is the four fields it always was.
+    OpenRouter(model()).complete('prompt', params, tmp_path/'plain')
+    assert set(sent[-1]) == {'model', 'temperature', 'max_tokens', 'messages'}
+    fields = {'provider': {'quantizations': ['fp8']}, 'reasoning': {'effort': 'high'}}
+    client = OpenRouter(model(request=fields))
+    record, _ = client.complete('prompt', params, tmp_path/'pinned')
+    assert sent[-1] == {'model': 'test/model', 'temperature': 0.7, 'max_tokens': 10,
+                        'messages': [{'role': 'user', 'content': 'prompt'}], **fields}
+    assert json.loads((tmp_path/'pinned/request.json').read_text()) == sent[-1] and record['provider'] == 'P'
+    # A saved call answers only the request it was made with.
+    assert client.complete('prompt', params, tmp_path/'pinned')[0] == record and len(sent) == 2
+    with pytest.raises(RuntimeError, match='different request'):
+        OpenRouter(model()).complete('prompt', params, tmp_path/'pinned')
+    with pytest.raises(RuntimeError, match='different request'):
+        client.complete('prompt', params, tmp_path/'plain')

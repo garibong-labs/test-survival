@@ -3267,6 +3267,31 @@ def test_testpilot_tool_is_built_unchanged_from_the_runtime_branch(tmp_path, mon
     commit = _tool_checkout(each, handled+'export function checkNrCompletions(value) { return value; }\n')
     several['generators'][0]['tool_path'] = str(each)
     assert TestPilotJavaScript(tmp_path/'exp', several, several['generators'][0]).tool()[1]['commit'] == commit
+    # model.request reaches testpilot2 through an environment variable only the runtime branch reads.
+    fields = {'provider': {'quantizations': ['fp8']}}
+    pinned = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, model={'request': fields},
+                                 generators=[{'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(each)}]))
+    with pytest.raises(JavaScriptError, match='cannot send the fields of model.request.*tool/testpilot2-runtime'):
+        TestPilotJavaScript(tmp_path/'exp', pinned, pinned['generators'][0]).tool()
+    reads = tmp_path/'reads'
+    commit = _tool_checkout(reads, handled+'const extra = process.env.TESTPILOT_LLM_REQUEST_OPTIONS;\n')
+    pinned['generators'][0]['tool_path'] = str(reads)
+    generator = TestPilotJavaScript(tmp_path/'exp', pinned, pinned['generators'][0])
+    assert generator.tool()[1]['commit'] == commit
+    assert json.loads(generator.environment('k')['TESTPILOT_LLM_REQUEST_OPTIONS']) == fields
+    plain = TestPilotJavaScript(tmp_path/'exp', config, config['generators'][0])
+    assert 'TESTPILOT_LLM_REQUEST_OPTIONS' not in plain.environment('k')
+    # The tool reads the variable itself, so one set where test-survival runs is not passed on: the tool
+    # gets the fields of the experiment and no others, which is what the hash and the records say.
+    monkeypatch.setenv('TESTPILOT_LLM_REQUEST_OPTIONS', '{"provider": {"quantizations": ["int4"]}}')
+    assert 'TESTPILOT_LLM_REQUEST_OPTIONS' not in plain.environment('k')
+    empty = validate(javascript(project={'repo': str(tmp_path), 'language': 'javascript', 'build': 'npm'}, model={'request': {}},
+                                generators=[{'name': 't', 'method': 'testpilot', 'impl': 'author-tool', 'tool_path': str(reads)}]))
+    assert 'TESTPILOT_LLM_REQUEST_OPTIONS' not in TestPilotJavaScript(tmp_path/'exp', empty, empty['generators'][0]).environment('k')
+    assert json.loads(generator.environment('k')['TESTPILOT_LLM_REQUEST_OPTIONS']) == fields
+    # Other variables of that environment are passed on as before.
+    monkeypatch.setenv('SURVIVAL_TEST_PASSED_ON', 'yes')
+    assert plain.environment('k')['SURVIVAL_TEST_PASSED_ON'] == 'yes'
 
 
 def test_javascript_testpilot_completions_are_checked_for_every_group():
@@ -4676,6 +4701,114 @@ def test_a_ktester_round_of_another_repair_rule_is_generated_again_and_not_kept(
     was = saved(exp)
     pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True)
     assert sent == [] and saved(exp) == was and measured(exp) == now
+
+
+def test_an_experiment_generated_without_request_fields_is_not_taken_for_one_generated_with_them(tmp_path, monkeypatch):
+    # An experiment that has generated and measured gets model.request: the hash of generate changes, and the
+    # generator would keep every record it has, ask the model nothing and hand its unfiltered tests to the new
+    # configuration. The pipeline stops instead, and the group generated again sends the fields with every request.
+    pytest.importorskip('tree_sitter_javascript')
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg, pipeline
+    from test_survival.io import read_json
+    from test_survival.js.generators import ktester
+    from test_survival.model import openrouter
+    repo = tmp_path/'repo'
+    (repo/'src').mkdir(parents=True)
+    (repo/'test').mkdir()
+    (repo/'package.json').write_text(json.dumps(PACKAGE))
+    (repo/'src/stats.js').write_text(SOURCE_V1)
+    (repo/'index.js').write_text('module.exports = require("./src/stats.js");\n')
+    (repo/'test/mean.test.js').write_text(DEV_TEST)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(repo)], check=True)
+    for message, tag in (('t', 'v1'), ('empty input returns 0', None)):
+        subprocess.run(['git', '-C', str(repo), 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', message], check=True)
+        if tag:
+            subprocess.run(['git', '-C', str(repo), 'tag', tag], check=True)
+            (repo/'src/stats.js').write_text(SOURCE_V2)
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'no-call-is-made-0f3a')
+    sent = []
+
+    def fake_send(self, directory, body, prompt, key):
+        sent.append(body.get('provider'))
+        head = "```javascript\nconst assert = require('assert');\ndescribe('told', function () {\n"
+        if directory.name.startswith('cases-'):
+            text = '```json\n[{"group": "plain", "cases": [{"input": [[1, 3]], "expected": "a number"}]}]\n```'
+        else:
+            text = head+"  it('holds', function () { assert.strictEqual(1, 1); });\n});\n```"
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+    exp = tmp_path/'exp'
+    exp.mkdir()
+
+    def configured(fields=None):
+        (exp/'experiment.yaml').write_text(json.dumps({
+            'name': 'fields', 'project': {'repo': str(repo), 'language': 'javascript', 'build': 'npm'}, 'anchor': 'v1',
+            'range': {'branch': 'main'}, 'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
+            'scope': {'rule': 'explicit', 'classes': ['src/stats.js']}, 'survival': {'execution': 'batch'},
+            'coverage': {'universe': 'production'}, **({'model': {'request': fields}} if fields is not None else {}),
+            'generators': [{'name': 'ktester', 'method': 'ktester', 'impl': 'native', 'params': {'fix_tries': 2, 'workers': 1}}]}))
+        return cfg.load(exp)
+
+    def state():
+        return {path.relative_to(exp).as_posix(): path.read_bytes() for folder in ('generated', 'state', 'results')
+                for path in sorted((exp/folder).rglob('*')) if path.is_file() and path.name not in ('run.json', 'run.lock')
+                and 'logs' not in path.parts}
+
+    fp8, bf16 = ({'provider': {'quantizations': [value]}} for value in ('fp8', 'bf16'))
+    pipeline.run(exp, configured(), no_panel=True, no_progress=True)
+    without = len(sent)
+    assert without and set(map(str, sent)) == {'None'} and not (exp/'generated/ktester/model-request.json').exists()
+    hashes = {stage: read_json(exp/f'state/{stage}.json')['config_hash'] for stage in ('generate', 'survive', 'report')}
+    assert read_json(exp/'generated/ktester/rounds.json')['config_hash'] == cfg.stage_hash(configured(), 'generate', 'ktester')
+    was, tests = state(), sorted((exp/'generated/ktester/round1/sources').rglob('*.test.js'))
+    sent.clear()
+    # The fields are added: no request, no record and no test of the experiment is taken for one made with them.
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=r'saved rounds of ktester were generated with other model.request fields.*'
+                                                 r'--group ktester --force'):
+            pipeline.run(exp, configured(fp8), no_panel=True, no_progress=True)
+    assert sent == []
+    # (The rounds keep the hash of the configuration they were generated with: rounds.json is one of the files.)
+    assert {path: data for path, data in state().items() if path.startswith(('generated/', 'results/'))} == \
+        {path: data for path, data in was.items() if path.startswith(('generated/', 'results/'))}
+    # The group generated again asks for every target again, with the fields in every request, and says so.
+    assert pipeline.run(exp, configured(fp8), stage='generate', group='ktester', force=True, no_panel=True, no_progress=True)[-1] == 'generate'
+    assert len(sent) == without and all(provider == fp8['provider'] for provider in sent)
+    assert read_json(exp/'generated/ktester/model-request.json') == fp8
+    assert all(read_json(path)['provider'] == fp8['provider'] for path in (exp/'generated/ktester/round1/runs').rglob('request.json'))
+    pipeline.run(exp, configured(fp8), no_panel=True, no_progress=True)
+    assert read_json(exp/'state/generate.json')['config_hash'] != hashes['generate'] and len(sent) == without
+    assert sorted((exp/'generated/ktester/round1/sources').rglob('*.test.js')) == tests
+    # A run that stopped between two targets, before the second asked anything, is not gone on with under other
+    # fields: the round would have the tests of one target from 8-bit providers and those of the other from 16-bit ones.
+    sent.clear()
+    process, begun = ktester.KTesterJavaScript.process, []
+
+    def stopping(self, *arguments):
+        begun.append(True)
+        if len(begun) == 2:
+            raise KeyboardInterrupt
+        return process(self, *arguments)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(ktester.KTesterJavaScript, 'process', stopping)
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.run(exp, configured(fp8), stage='generate', group='ktester', force=True, no_panel=True, no_progress=True)
+    one = len(sent)
+    assert 0 < one < without and len(list((exp/'generated/ktester/round1/records').iterdir())) == 1
+    for fields in (bf16, None):
+        with pytest.raises(RuntimeError, match=r'saved rounds of ktester were generated with other model.request fields.*'
+                                                 r'--group ktester --force'):
+            pipeline.run(exp, configured(fields), no_panel=True, no_progress=True)
+    assert len(sent) == one
+    # With its own fields the round is gone on with: the second target is asked for, the first is kept.
+    pipeline.run(exp, configured(fp8), no_panel=True, no_progress=True)
+    assert len(sent) == without and all(provider == fp8['provider'] for provider in sent)
 
 
 def test_ktester_repairs_a_file_no_further_at_the_pass_rate_of_the_author_tool(tmp_path, monkeypatch):

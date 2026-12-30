@@ -4,6 +4,7 @@ import shutil
 
 from ...config import legacy_stage_hash, stage_hash
 from ...io import read_csv, read_json, write_json
+from ...model.request import bind, check_groups
 from ...pipeline import log
 from ...rules.stop import decision
 from ...tool_source import verify as verify_tools
@@ -74,6 +75,8 @@ def run(exp, config, group=None, force=False):
         # for several all groups, since generating one again would stop at the next.
         if not checked:
             checked.append(True)
+            # Nor is a round kept that was generated with other model.request fields, of any method.
+            check_groups(exp, config, [other['name'] for other in config['generators'] if force and group in (None, other['name'])])
             chose, repaired = 'chose its targets by another rule', 'repaired its files by another rule'
             rules = dict(testpilot=[(other_rule, chose)], ktester=[(ktester_other_rule, chose), (ktester_other_repair, repaired)])
             ruled = [other for other in config['generators'] if other['method'] in rules]
@@ -129,6 +132,7 @@ def run(exp, config, group=None, force=False):
         if not force:
             verify_tools(exp, config, g['name'])
         retained()
+        bind(exp, config, g['name'])
         while True:
             result = IMPLEMENTATIONS[g['method']](exp, config, g).generate(round_no)
             label = f'round{round_no}'
