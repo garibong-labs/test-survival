@@ -4,7 +4,7 @@ from ..adapters.java_maven import JavaMavenAdapter
 from ..io import read_csv, read_json, write_json, write_csv, atomic_text, now
 from ..pipeline import log
 from ..config import range_fingerprint
-from ..rules.commits import skip_reason
+from ..rules.commits import date_and_subject, skip_reason
 from ..tool_source import verify as verify_tools
 
 
@@ -54,7 +54,7 @@ def run(exp, config):
     for index, sha in enumerate(shas, 1):
         paths = adapter.git('diff','--no-renames','--name-only',sha+'^1',sha).splitlines()
         touches[str(index)] = paths
-        date, subject = adapter.git('show','-s','--format=%cI%n%s',sha).split('\n',1)
+        date, subject = date_and_subject(adapter.git('show','-s','--format=%cI%n%s',sha))
         commits.append(dict(index=index, sha=sha, date=date, subject=subject,
                             **{'changes-src-main': 'yes' if any(p.startswith(prefix+'src/main/java/') for p in paths) else 'no',
                                'changes-pom': 'yes' if prefix+'pom.xml' in paths else 'no'}))

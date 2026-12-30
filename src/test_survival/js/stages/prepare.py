@@ -7,6 +7,7 @@ import shutil
 from ...config import range_fingerprint
 from ...io import atomic_text, now, read_json, write_csv, write_json
 from ...pipeline import log
+from ...rules.commits import date_and_subject
 from ...tool_source import verify as verify_tools
 from ..common import adapter as make_adapter, is_dependency_path, is_source_path, rewrite_imports, skip_reason
 from ..common import dev_test_files
@@ -87,7 +88,7 @@ def run(exp, config):
     for index, sha in enumerate(shas, 1):
         paths = adapter.git('diff', '--no-renames', '--name-only', sha+'^1', sha).splitlines()
         touches[str(index)] = paths
-        date, subject = adapter.git('show', '-s', '--format=%cI%n%s', sha).split('\n', 1)
+        date, subject = date_and_subject(adapter.git('show', '-s', '--format=%cI%n%s', sha))
         commits.append({'index': index, 'sha': sha, 'date': date, 'subject': subject,
                         'changes-src-main': 'yes' if any(is_source_path(config, p) for p in paths) else 'no',
                         'changes-pom': 'yes' if any(is_dependency_path(config, p) for p in paths) else 'no'})

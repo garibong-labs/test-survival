@@ -106,3 +106,12 @@ def test_runner_setup_finishes_before_parallel_builds(tmp_path, monkeypatch, set
         anchor = read_json(tmp_path/'results/anchor.json')
         assert anchor['dev_unmapped_excluded'] == (0 if has_import else 1)
         assert bool(anchor['deviations']) == (not has_import)
+
+
+@pytest.mark.parametrize('shown,expected', [
+    ('2026-05-30T20:08:42+02:00\nFix the parser', ('2026-05-30T20:08:42+02:00', 'Fix the parser')),
+    ('2026-05-30T20:08:42+02:00', ('2026-05-30T20:08:42+02:00', '')),
+])
+def test_date_and_subject_of_a_commit_with_and_without_a_message(shown, expected):
+    from test_survival.rules.commits import date_and_subject
+    assert date_and_subject(shown) == expected

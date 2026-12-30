@@ -190,3 +190,18 @@ def test_eager_prepare_retry_keeps_policy_guard_until_range_is_published(tmp_pat
     assert main([*args, '--until', 'survive']) == 0
     assert (exp/'results/commits-check.md').exists()
     assert not (exp/'state/range-builds.json').exists()
+
+
+def test_prepare_lists_a_commit_written_without_a_message(tmp_path, project):
+    """`git show --format=%cI%n%s` prints the date alone for such a commit."""
+    config, _ = project
+    repo = config['project']['repo']
+    (tmp_path/'repo/src/main/java/A.java').write_text('class A { int i, j; }')
+    subprocess.run(['git', '-C', repo, 'commit', '-a', '--allow-empty-message', '-m', ''],
+                   check=True, capture_output=True)
+    exp = tmp_path/'exp'
+    write_json(exp/'experiment.yaml', config)
+    assert main(['run', str(exp), '--no-panel', '--until', 'prepare']) == 0
+    rows = read_csv(exp/'results/commits.csv')
+    assert [row['subject'] for row in rows] == ['production change', 'untouched', '']
+    assert rows[-1]['date'] and rows[-1]['changes-src-main'] == 'yes'
