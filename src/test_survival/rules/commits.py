@@ -20,6 +20,15 @@ def coverage_indices(commits, skipped, coverage):
     return indices - set(skipped), aliases
 
 
+def date_and_subject(shown):
+    """Split the output of `git show -s --format=%cI%n%s`.
+
+    A commit written without a message has no subject line: the output is the date alone.
+    """
+    date, _, subject = shown.partition('\n')
+    return date, subject
+
+
 def skip_reason(paths, module, mode):
     if mode == 'none':
         return None
