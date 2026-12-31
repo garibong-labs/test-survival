@@ -4811,6 +4811,25 @@ def test_an_experiment_generated_without_request_fields_is_not_taken_for_one_gen
     assert len(sent) == without and all(provider == fp8['provider'] for provider in sent)
 
 
+def test_ktester_sends_the_configured_answer_length(tmp_path):
+    from test_survival.config import stage_hash
+    from test_survival.js.generators.ktester import KTesterJavaScript
+    def settings(**params):
+        return validate(javascript(generators=[{'name': 'k', 'method': 'ktester', 'impl': 'native', 'params': params}]))
+    def sent(config):
+        return KTesterJavaScript(tmp_path, config, config['generators'][0]).request()['max_tokens']
+    plain, longer = settings(), settings(max_tokens=65536)
+    assert (sent(plain), sent(longer)) == (16384, 65536)
+    # Left out it stays out of the configuration, so experiments made before it keep their hashes.
+    assert 'max_tokens' not in plain['generators'][0]['params']
+    assert stage_hash(plain, 'generate') != stage_hash(longer, 'generate')
+    with pytest.raises(ConfigError, match=r'params.max_tokens'):
+        settings(max_tokens=0)
+    with pytest.raises(ConfigError, match=r'params.max_tokens: for the native JavaScript KTester only'):
+        validate({'name': 'j', 'project': {'repo': '/p'}, 'anchor': 'v1',
+                  'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'author-tool', 'tool_path': '/t', 'params': {'max_tokens': 65536}}]})
+
+
 def test_ktester_repairs_a_file_no_further_at_the_pass_rate_of_the_author_tool(tmp_path, monkeypatch):
     from test_survival.config import KTESTER_REPAIR_RULE, STAGES, stage_inputs
     from test_survival.js.generators import ktester

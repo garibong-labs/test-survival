@@ -270,7 +270,8 @@ PARAMS = {
 }
 # Execution-only parameters kept out of the validated config unless written,
 # so adding them does not change stage hashes of existing experiments.
-OPTIONAL_PARAMS = {'ouedraogo': ('workers',), 'testpilot': ('workers', 'template', 'time_limit')}
+OPTIONAL_PARAMS = {'ouedraogo': ('workers',), 'ktester': ('max_tokens',), 'testpilot': ('workers', 'template', 'time_limit')}
+PARAMS['ktester'].update(max_tokens=integer(16384))
 PARAMS['testpilot'].update(template=enum('singletest', 'singletest', 'suite'), time_limit=integer(18000))
 # Implemented (method, impl) pairs per project language.
 IMPLEMENTED = {'java': (('ktester', 'author-tool'), ('ouedraogo', 'native'), ('testpilot', 'native')),
@@ -591,6 +592,8 @@ def validate(data):
         for key in OPTIONAL_PARAMS.get(g['method'], ()):
             if key not in given:
                 g['params'].pop(key)
+        if g['method'] == 'ktester' and g['impl'] == 'author-tool' and 'max_tokens' in given:
+            raise ConfigError(prefix + 'params.max_tokens: for the native JavaScript KTester only; the author tool sends no limit')
         if g['params']['temperature'] > 2:
             raise ConfigError(prefix + 'params.temperature: must be <= 2')
         if language == 'javascript' and g['method'] == 'testpilot' and g['params']['completions'] > 100:

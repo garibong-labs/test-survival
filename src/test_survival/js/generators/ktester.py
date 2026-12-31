@@ -49,7 +49,7 @@ from .extraction import code_block, json_block
 
 TEMPLATES = files('test_survival.js.generators').joinpath('templates')
 VIEWS = ('condition', 'io', 'exception')
-MAX_TOKENS = 16384
+MAX_TOKENS = 16384  # when params.max_tokens is not written
 PASS, LOAD, RUN = 'pass', 'load-error', 'run-error'
 # The share of a file's tests that pass at t from which the file is taken as passed and repaired no further: the author
 # tool's, which reports a test class as an execution error only when `passrate<0.9` (see KTESTER_REPAIR_RULE).
@@ -403,7 +403,8 @@ class KTesterJavaScript:
         self.adapter = JavaScriptAdapter(exp, config)
 
     def request(self, temperature=None):
-        return dict(temperature=self.params['temperature'] if temperature is None else temperature, max_tokens=MAX_TOKENS)
+        return dict(temperature=self.params['temperature'] if temperature is None else temperature,
+                    max_tokens=self.params.get('max_tokens', MAX_TOKENS))
 
     def generate(self, round_no):
         label = f'round{round_no}'
