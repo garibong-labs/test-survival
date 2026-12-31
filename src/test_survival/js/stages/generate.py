@@ -8,7 +8,8 @@ from ...model.request import bind, check_groups
 from ...pipeline import log
 from ...rules.stop import decision
 from ...tool_source import verify as verify_tools
-from ..generators.ktester import KTesterJavaScript, other_repair as ktester_other_repair, other_rule as ktester_other_rule
+from ..generators.ktester import (KTesterJavaScript, other_limit as ktester_other_limit, other_repair as ktester_other_repair,
+                                  other_rule as ktester_other_rule)
 from ..generators.ouedraogo import OuedraogoJavaScript
 from ..generators.testpilot import TestPilotJavaScript, check_runs, check_targets, other_rule
 from .population import count_round, freeze, generated_files
@@ -68,7 +69,8 @@ def run(exp, config, group=None, force=False):
     def retained():
         # Once, before this run makes or fixes anything: the TestPilot and KTester rounds it
         # keeps, of every group and not only the one asked for, chose their targets by the
-        # rule of this version, the KTester ones repaired their files by its rule, and the
+        # rule of this version, the KTester ones repaired their files by its rule and asked
+        # for answers of the length configured now, and the
         # TestPilot ones were made as this configuration makes them (the number of processes,
         # the time limit). A group this run generates again from nothing has no round to keep.
         # The error names a rerun that works: for one group with such a round that group,
@@ -78,7 +80,8 @@ def run(exp, config, group=None, force=False):
             # Nor is a round kept that was generated with other model.request fields, of any method.
             check_groups(exp, config, [other['name'] for other in config['generators'] if force and group in (None, other['name'])])
             chose, repaired = 'chose its targets by another rule', 'repaired its files by another rule'
-            rules = dict(testpilot=[(other_rule, chose)], ktester=[(ktester_other_rule, chose), (ktester_other_repair, repaired)])
+            rules = dict(testpilot=[(other_rule, chose)], ktester=[(ktester_other_rule, chose), (ktester_other_repair, repaired),
+                                                                      (ktester_other_limit, 'was generated with another params.max_tokens')])
             ruled = [other for other in config['generators'] if other['method'] in rules]
 
             def unkept(other):

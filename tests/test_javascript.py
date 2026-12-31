@@ -1555,7 +1555,7 @@ def test_ktester_targets_a_function_only_a_package_path_names(tmp_path, monkeypa
     monkeypatch.setattr(ktester.KTesterJavaScript, 'process', record)
     generator.generate(2)
     assert read_json(tmp_path/'generated/ktester/round2/generation.json') == []
-    assert read_json(tmp_path/'generated/ktester/round2/targets.json') == dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, targets=0, files={})
+    assert read_json(tmp_path/'generated/ktester/round2/targets.json') == dict(rule=ktester.TARGETS, repair=ktester.KTESTER_REPAIR_RULE, max_tokens=16384, targets=0, files={})
     assert ktester.other_rule(tmp_path, dict(name='ktester')) == []
     for number, legacy in ((3, []), (4, [dict(id='src.stats.mean', file=None, calls=[])])):
         write_json(tmp_path/f'generated/ktester/round{number}/generation.json', legacy)
@@ -4890,6 +4890,104 @@ def test_an_experiment_generated_without_request_fields_is_not_taken_for_one_gen
     # With its own fields the round is gone on with: the second target is asked for, the first is kept.
     pipeline.run(exp, configured(fp8), no_panel=True, no_progress=True)
     assert len(sent) == without and all(provider == fp8['provider'] for provider in sent)
+
+
+def test_ktester_sends_the_configured_answer_length(tmp_path):
+    from test_survival.config import stage_hash
+    from test_survival.js.generators.ktester import KTesterJavaScript
+    def settings(**params):
+        return validate(javascript(generators=[{'name': 'k', 'method': 'ktester', 'impl': 'native', 'params': params}]))
+    def sent(config):
+        return KTesterJavaScript(tmp_path, config, config['generators'][0]).request()['max_tokens']
+    plain, longer = settings(), settings(max_tokens=65536)
+    assert (sent(plain), sent(longer)) == (16384, 65536)
+    # Left out it stays out of the configuration, so experiments made before it keep their hashes.
+    assert 'max_tokens' not in plain['generators'][0]['params']
+    assert stage_hash(plain, 'generate') != stage_hash(longer, 'generate')
+    with pytest.raises(ConfigError, match=r'params.max_tokens'):
+        settings(max_tokens=0)
+    with pytest.raises(ConfigError, match=r'params.max_tokens: for the native JavaScript KTester only'):
+        validate({'name': 'j', 'project': {'repo': '/p'}, 'anchor': 'v1',
+                  'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'author-tool', 'tool_path': '/t', 'params': {'max_tokens': 65536}}]})
+
+
+def test_a_ktester_round_of_another_answer_length_is_not_kept(tmp_path, monkeypatch):
+    # Each answer at 16,384 is cut off before its test, each at 65,536 has it.
+    pytest.importorskip('tree_sitter_javascript')
+    if not shutil.which('node') or not shutil.which('npm'):
+        pytest.skip('Node.js and npm are required')
+    from test_survival import config as cfg, pipeline
+    from test_survival.io import read_json, write_json
+    from test_survival.model import openrouter
+    repo = tmp_path/'repo'
+    for name, text in {'package.json': json.dumps(PACKAGE), 'src/stats.js': SOURCE_V1, 'test/mean.test.js': DEV_TEST,
+                       'index.js': 'module.exports = require("./src/stats.js");\n'}.items():
+        (repo/name).parent.mkdir(parents=True, exist_ok=True)
+        (repo/name).write_text(text)
+    for command in (['init', '-q', '-b', 'main'], ['add', '-A'],
+                    ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 't'], ['tag', 'v1']):
+        subprocess.run(['git', '-C', str(repo), *command], check=True)
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'no-call-is-made-0f3a')
+    sent = []
+
+    def fake_send(self, directory, body, prompt, key):
+        sent.append(body['max_tokens'])
+        head = "```javascript\nconst assert = require('assert');\ndescribe('told', function () {\n"
+        if directory.name.startswith('cases-'):
+            text = '```json\n[{"group": "plain", "cases": [{"input": [[1, 3]], "expected": "a number"}]}]\n```'
+        elif directory.name == 'init' or body['max_tokens'] == 16384:
+            text = head+'});\n```'
+        else:
+            text = head+"  it('works', function () { assert.strictEqual(1, 1); });\n});\n```"
+        (directory/'response.md').write_text(text)
+        return dict(status='ok', http_status=200), text
+
+    monkeypatch.setattr(openrouter.OpenRouter, '_send', fake_send)
+    exp = tmp_path/'exp'
+    exp.mkdir()
+
+    def run(limit=None, **options):
+        sent.clear()
+        (exp/'experiment.yaml').write_text(json.dumps({
+            'name': 'longer', 'project': {'repo': str(repo), 'language': 'javascript', 'build': 'npm'}, 'anchor': 'v1',
+            'range': {'branch': 'main'}, 'javascript': {'dev_runner': 'mocha', 'import_rewrite': {'../index.js': 'tiny-stats'}},
+            'scope': {'rule': 'explicit', 'classes': ['src/stats.js']}, 'survival': {'execution': 'batch'},
+            'coverage': {'universe': 'production'},
+            'generators': [{'name': 'k', 'method': 'ktester', 'impl': 'native',
+                            'params': {'fix_tries': 0, 'workers': 1, **({'max_tokens': limit} if limit else {})}}]}))
+        pipeline.run(exp, cfg.load(exp), no_panel=True, no_progress=True, **(options or dict(until='generate')))
+        return list(sent)
+
+    directory = exp/'generated/k/round1'
+
+    def refused(limit=None):
+        was = {path: path.read_bytes() for path in sorted((exp/'generated').rglob('*')) if path.is_file()}
+        with pytest.raises(RuntimeError, match=r'generated/k/round1 was generated with another params.max_tokens.*--group k --force'):
+            run(limit)
+        assert sent == [] and was == {path: path.read_bytes() for path in sorted((exp/'generated').rglob('*')) if path.is_file()}
+
+    first = run()
+    assert set(first) == {16384} and read_json(directory/'targets.json')['max_tokens'] == 16384
+    # An ended round, also one of the version before, which did not say its limit.
+    refused(65536)
+    said = {key: value for key, value in read_json(directory/'targets.json').items() if key != 'max_tokens'}
+    write_json(directory/'targets.json', said)
+    refused(65536)
+    # The limit written out is the one it had without the option: the round is kept.
+    assert run(16384) == [] and run() == []
+    # One that stopped after its first target.
+    ended = [directory/'generation.json', exp/'generated/k/rounds.json', sorted((directory/'records').iterdir())[-1]]
+    for path in ended:
+        path.unlink()
+    refused(65536)
+    again = run(65536, stage='generate', group='k', force=True)
+    assert again == [65536]*len(first) and all(record['integrated_tests'] == 1 for record in read_json(directory/'generation.json'))
+    assert run(65536) == []
+    # And with the option removed again.
+    refused()
+    # A round that says no limit but has its requests goes by those.
+    write_json(directory/'targets.json', said)
+    assert run(65536) == []
 
 
 def test_ktester_repairs_a_file_no_further_at_the_pass_rate_of_the_author_tool(tmp_path, monkeypatch):
