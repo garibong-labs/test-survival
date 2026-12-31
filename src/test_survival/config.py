@@ -679,8 +679,8 @@ def _javascript(c, data):
         raise ConfigError('survival.selection: affected is implemented for Java only')
     if c['policies'] is not None:
         raise ConfigError('policies: regeneration policies are implemented for Java only')
-    if c['population']['matching'] != 'none' or c['population'].get('exclude'):
-        raise ConfigError('population.matching and population.exclude are implemented for Java only')
+    if c['population'].get('exclude'):
+        raise ConfigError('population.exclude is implemented for Java only')
     if c['range']['skip_untouched'] == 'module':
         raise ConfigError('range.skip_untouched: for JavaScript use none or main-sources')
     if c['dev']['discovery'] != 'source' or c['dev']['exclude']:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ...io import atomic_text, read_json, write_csv, write_json
 from ...pipeline import log
+from ...rules.matching import subsample
 from ..common import dev_groups
 from ..generators.jsast import test_paths
 
@@ -86,11 +87,18 @@ def generated(exp, config):
 
 
 def freeze(exp, config):
+    """Fix every group's denominator: developer groups from scope, generated groups from the counted tests.
+
+    With `population.matching: subsample-to-dev` a generated group with more
+    tests than the first developer group keeps a fixed sample of that size, as
+    for Java. The sample is drawn before any test runs, and each round's
+    population.json keeps the full count.
+    """
     frozen = {}
     developer = read_json(exp/'dev/js-dev-units.json')
     for name in dev_groups(config):
         frozen[name] = developer[name]
-    rows = []
+    rows, sampled = [], []
     lines = ['# Generated tests counted at t', '', '| Group | Round | Files | Files with tests | Tests |', '|---|---|---:|---:|---:|']
     for generator in config['generators']:
         name = generator['name']
@@ -110,10 +118,17 @@ def freeze(exp, config):
             kept.extend(r for r in counted['kept'] if r['id'] not in known)
             f = counted['funnel']
             lines.append(f'| {name} | {entry["directory"]} | {f["files"]} | {f["files_with_tests"]} | {f["tests"]} |')
+        counted_tests = len(kept)
+        if config['population']['matching'] == 'subsample-to-dev':
+            kept = subsample(kept, len(frozen[dev_groups(config)[0]]), name)
+        if len(kept) < counted_tests:
+            sampled.append(f'- {name}: {len(kept)} of {counted_tests} counted tests kept (`population.matching: subsample-to-dev`)')
         frozen[name] = [dict(id=r['id'], file=r['file'], title=r['title'], **{k: r[k] for k in ('line', 'column', 'titles', 'patterns') if r.get(k)})
                         for r in kept]
         rows.extend(dict(group=name, file=r['file'], title=r['title'], round=r['round']) for r in kept)
     write_json(exp/'results/frozen-denominators.json', frozen)
     write_csv(exp/'results/llm-tests.csv', rows, ['group', 'file', 'title', 'round'])
+    if sampled:
+        lines += ['', *sampled]
     atomic_text(exp/'population/funnel.md', '\n'.join(lines)+'\n')
     return 'Frozen: '+', '.join(f'{g}={len(r)}' for g, r in frozen.items())
