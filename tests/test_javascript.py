@@ -2652,6 +2652,87 @@ def test_testpilot_deals_its_functions_out_to_several_processes(tmp_path, monkey
     assert not (directory/'api-parts').exists() and not (directory/'testpilot-output/part-01').exists()
 
 
+def test_matching_keeps_a_fixed_sample_of_developer_size(tmp_path):
+    from test_survival.config import STAGES, stage_hash
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages.population import count_round, freeze
+    generators = [{'name': 'big', 'method': 'ouedraogo', 'impl': 'native'}, {'name': 'small', 'method': 'ktester', 'impl': 'native'}]
+    plain = validate(javascript(generators=generators))
+    matched = validate(javascript(generators=generators, population={'matching': 'subsample-to-dev'}))
+    # A change of the setting fixes the populations again and generates nothing again.
+    assert [stage_hash(plain, s) != stage_hash(matched, s) for s in STAGES] == [False]*2+[True]*4
+    assert all(stage_hash(plain, 'generate', g['name']) == stage_hash(matched, 'generate', g['name']) for g in generators)
+    with pytest.raises(ConfigError, match='population.exclude'):
+        validate(javascript(generators=generators, population={'exclude': {'big': ['a.test.js']}}))
+
+    write_json(tmp_path/'dev/js-dev-units.json', {'dev': [dict(id=f'd::{n}', file='d.test.js', title=str(n)) for n in range(4)]})
+    for name, count in (('big', 10), ('small', 3)):
+        sources = tmp_path/'generated'/name/'round1/sources'
+        sources.mkdir(parents=True)
+        (sources/'a.test.js').write_text(''.join(f"it('t{n}', () => {{}});\n" for n in range(count)))
+        count_round(tmp_path, plain, {'name': name}, sources.parent, [])
+        write_json(tmp_path/'generated'/name/'rounds.json', dict(rounds=[dict(round=1, directory='round1')], stopped='max-rounds'))
+
+    freeze(tmp_path, plain)
+    everything = read_json(tmp_path/'results/frozen-denominators.json')
+    assert {g: len(rows) for g, rows in everything.items()} == {'dev': 4, 'big': 10, 'small': 3}
+    assert 'kept' not in (tmp_path/'population/funnel.md').read_text()
+
+    assert freeze(tmp_path, matched) == 'Frozen: dev=4, big=4, small=3'
+    frozen = read_json(tmp_path/'results/frozen-denominators.json')
+    assert frozen['big'] == [row for row in everything['big'] if row in frozen['big']]  # order and content as counted
+    assert frozen['dev'] == everything['dev'] and frozen['small'] == everything['small']
+    with (tmp_path/'results/llm-tests.csv').open() as stream:
+        listed = list(csv.DictReader(stream))
+    assert [r['title'] for r in listed if r['group'] == 'big'] == [r['title'] for r in frozen['big']]
+    assert '- big: 4 of 10 counted tests kept' in (tmp_path/'population/funnel.md').read_text()
+    assert len(read_json(tmp_path/'generated/big/round1/population.json')['kept']) == 10
+    freeze(tmp_path, matched)
+    assert read_json(tmp_path/'results/frozen-denominators.json') == frozen
+
+
+def test_matching_uses_the_first_configured_developer_group_frozen_or_not(tmp_path):
+    from test_survival.config import stage_hash
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages.population import count_round, freeze
+    def settings(frozen, *others):
+        return validate(javascript(generators=[{'name': 'big', 'method': 'ouedraogo', 'impl': 'native'}],
+                                   population={'matching': 'subsample-to-dev'},
+                                   dev={'groups': [{'name': 'project', 'denominator': 'project', 'frozen': frozen}, *others]}))
+    targeted = {'name': 'targeted', 'denominator': 'scope-targeted'}
+    units = {name: [dict(id=f'd::{n}', file='d.test.js', title=str(n)) for n in range(count)] for name, count in (('project', 3), ('targeted', 1))}
+    write_json(tmp_path/'dev/js-dev-units.json', units)
+    sources = tmp_path/'generated/big/round1/sources'
+    sources.mkdir(parents=True)
+    (sources/'a.test.js').write_text(''.join(f"it('t{n}', () => {{}});\n" for n in range(5)))
+    count_round(tmp_path, settings(True), {'name': 'big'}, sources.parent, [])
+    write_json(tmp_path/'generated/big/rounds.json', dict(rounds=[dict(round=1, directory='round1')], stopped='max-rounds'))
+
+    # The generate hash leaves `frozen` out, so both settings have to give one sample.
+    assert stage_hash(settings(True, targeted), 'generate') == stage_hash(settings(False, targeted), 'generate')
+    freeze(tmp_path, settings(True, targeted))
+    sample = read_json(tmp_path/'results/frozen-denominators.json')['big']
+    assert len(sample) == 3
+    assert freeze(tmp_path, settings(False, targeted)) == 'Frozen: targeted=1, big=3'
+    assert read_json(tmp_path/'results/frozen-denominators.json')['big'] == sample
+    assert freeze(tmp_path, settings(False)) == 'Frozen: big=3'
+    assert read_json(tmp_path/'results/frozen-denominators.json')['big'] == sample
+
+
+def test_tests_left_out_of_a_sample_do_not_judge_the_kept_ones():
+    from test_survival.js.stages.population import units
+    text = "for (const n of [1, 2]) it(`adds ${n}`, () => {});\nit('adds 3', () => {});\nit('other', () => {});\n"
+    loop, literal, _ = units('a.test.js', text)
+    run = dict(units={}, load_errors={}, timeouts=[], crashes={})
+    for title, line, column, state in (('adds 1', loop['line'], loop['column'], 'pass'), ('adds 2', loop['line'], loop['column'], 'pass'),
+                                       ('adds 3', literal['line'], literal['column'], 'fail')):
+        run['units'][f'a.test.js::{title}'] = dict(id=f'a.test.js::{title}', file='a.test.js', title=title, titles=[title],
+                                                   line=line, column=column, state=state)
+    # `adds 3` fits the loop's pattern and is not in the sample; it was declared elsewhere, so the loop keeps passing.
+    [kept] = classify([loop], run)
+    assert kept['state'] == 'pass' and kept['instances'] == 2
+
+
 def test_testpilot_processes_freeze_the_tests_one_process_would(tmp_path, monkeypatch):
     from test_survival.io import read_json, write_json
     from test_survival.js.adapter import JavaScriptAdapter
