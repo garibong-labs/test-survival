@@ -315,6 +315,34 @@ def other_repair(exp, generator):
     return found
 
 
+def answer_limit(generator):
+    """The longest answer this group asks for in one request."""
+    return generator['params'].get('max_tokens', MAX_TOKENS)
+
+
+def answered_within(directory, limit):
+    """Whether every model call of a saved round was sent with this answer limit.
+
+    The saved requests say it. A round without any says it in its rule file, and
+    one of a version whose limit was fixed says nothing: it was made with that limit.
+    """
+    sent = {(read_json(path) or {}).get('max_tokens') for path in (directory/'runs').rglob('request.json')}
+    if not sent:
+        said = read_json(directory/RULE)
+        sent = {said.get('max_tokens', MAX_TOKENS) if isinstance(said, dict) else MAX_TOKENS}
+    return sent == {limit}
+
+
+def other_limit(exp, generator):
+    """The saved rounds of this group, ended or not, that were generated with another answer limit.
+
+    An answer cut off at the limit of then would be taken for one of the limit of now.
+    """
+    limit = answer_limit(generator)
+    return [directory for directory in sorted((Path(exp)/'generated'/generator['name']).glob('round*'))
+            if directory.is_dir() and begun(directory) and not answered_within(directory, limit)]
+
+
 def apart(paths):
     """Whether no two of these test files (from a round's folder) are one, also for a file system that does not tell case apart."""
     places = [(stored(Path(path).parent.name), stored(Path(path).name)) for path in paths if path]
@@ -404,7 +432,7 @@ class KTesterJavaScript:
 
     def request(self, temperature=None):
         return dict(temperature=self.params['temperature'] if temperature is None else temperature,
-                    max_tokens=self.params.get('max_tokens', MAX_TOKENS))
+                    max_tokens=answer_limit(self.group))
 
     def generate(self, round_no):
         label = f'round{round_no}'
@@ -456,7 +484,13 @@ class KTesterJavaScript:
                     'repairs a file no further once nine in ten of its tests pass), so the files it kept and the model calls it '
                     f'made are not those of this rule; rerun generate with --group {self.group["name"]} --force to generate '
                     'the group again')
-        write_json(directory/RULE, dict(rule=TARGETS, repair=KTESTER_REPAIR_RULE, targets=len(targets), files=placed))
+            # Nor is one whose answers had another limit (other_limit, for a generator run without the stage).
+            if begun(other) and not answered_within(other, answer_limit(self.group)):
+                raise RuntimeError(
+                    f'{other.relative_to(self.exp)} was generated with another params.max_tokens; rerun generate with '
+                    f'--group {self.group["name"]} --force to generate the group again')
+        write_json(directory/RULE, dict(rule=TARGETS, repair=KTESTER_REPAIR_RULE, max_tokens=answer_limit(self.group),
+                                        targets=len(targets), files=placed))
         # A generation is reused only for the same source and the same way of reaching
         # the function. Every saved one is checked before the first model call.
         jobs = []
