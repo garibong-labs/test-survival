@@ -90,7 +90,7 @@ def freeze(exp, config):
     """Fix every group's denominator: developer groups from scope, generated groups from the counted tests.
 
     With `population.matching: subsample-to-dev` a generated group with more
-    tests than the first developer group keeps a fixed sample of that size, as
+    tests than the first configured developer group keeps a fixed sample of that size, as
     for Java. The sample is drawn before any test runs, and each round's
     population.json keeps the full count.
     """
@@ -120,7 +120,8 @@ def freeze(exp, config):
             lines.append(f'| {name} | {entry["directory"]} | {f["files"]} | {f["files_with_tests"]} | {f["tests"]} |')
         counted_tests = len(kept)
         if config['population']['matching'] == 'subsample-to-dev':
-            kept = subsample(kept, len(frozen[dev_groups(config)[0]]), name)
+            # The first configured group, also when it is not frozen, as for Java and dev-denominator.csv.
+            kept = subsample(kept, len(developer[config['dev']['groups'][0]['name']]), name)
         if len(kept) < counted_tests:
             sampled.append(f'- {name}: {len(kept)} of {counted_tests} counted tests kept (`population.matching: subsample-to-dev`)')
         frozen[name] = [dict(id=r['id'], file=r['file'], title=r['title'], **{k: r[k] for k in ('line', 'column', 'titles', 'patterns') if r.get(k)})

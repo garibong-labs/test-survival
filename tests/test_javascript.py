@@ -2691,6 +2691,34 @@ def test_matching_keeps_a_fixed_sample_of_developer_size(tmp_path):
     assert read_json(tmp_path/'results/frozen-denominators.json') == frozen
 
 
+def test_matching_uses_the_first_configured_developer_group_frozen_or_not(tmp_path):
+    from test_survival.config import stage_hash
+    from test_survival.io import read_json, write_json
+    from test_survival.js.stages.population import count_round, freeze
+    def settings(frozen, *others):
+        return validate(javascript(generators=[{'name': 'big', 'method': 'ouedraogo', 'impl': 'native'}],
+                                   population={'matching': 'subsample-to-dev'},
+                                   dev={'groups': [{'name': 'project', 'denominator': 'project', 'frozen': frozen}, *others]}))
+    targeted = {'name': 'targeted', 'denominator': 'scope-targeted'}
+    units = {name: [dict(id=f'd::{n}', file='d.test.js', title=str(n)) for n in range(count)] for name, count in (('project', 3), ('targeted', 1))}
+    write_json(tmp_path/'dev/js-dev-units.json', units)
+    sources = tmp_path/'generated/big/round1/sources'
+    sources.mkdir(parents=True)
+    (sources/'a.test.js').write_text(''.join(f"it('t{n}', () => {{}});\n" for n in range(5)))
+    count_round(tmp_path, settings(True), {'name': 'big'}, sources.parent, [])
+    write_json(tmp_path/'generated/big/rounds.json', dict(rounds=[dict(round=1, directory='round1')], stopped='max-rounds'))
+
+    # The generate hash leaves `frozen` out, so both settings have to give one sample.
+    assert stage_hash(settings(True, targeted), 'generate') == stage_hash(settings(False, targeted), 'generate')
+    freeze(tmp_path, settings(True, targeted))
+    sample = read_json(tmp_path/'results/frozen-denominators.json')['big']
+    assert len(sample) == 3
+    assert freeze(tmp_path, settings(False, targeted)) == 'Frozen: targeted=1, big=3'
+    assert read_json(tmp_path/'results/frozen-denominators.json')['big'] == sample
+    assert freeze(tmp_path, settings(False)) == 'Frozen: big=3'
+    assert read_json(tmp_path/'results/frozen-denominators.json')['big'] == sample
+
+
 def test_tests_left_out_of_a_sample_do_not_judge_the_kept_ones():
     from test_survival.js.stages.population import units
     text = "for (const n of [1, 2]) it(`adds ${n}`, () => {});\nit('adds 3', () => {});\nit('other', () => {});\n"
